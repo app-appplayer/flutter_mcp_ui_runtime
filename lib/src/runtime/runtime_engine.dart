@@ -1500,6 +1500,24 @@ class RuntimeEngine with ChangeNotifier {
       enableDebugMode: enableDebugMode,
       actionHandler: _actionHandler,
       stateManager: _stateManager,
+      paramsResolver: (params) =>
+          _resolveBindingsDeep(params) as Map<String, dynamic>,
     );
+  }
+
+  /// Resolves `{{…}}` bindings in [value] (strings, maps and lists, nested)
+  /// against the root context.
+  dynamic _resolveBindingsDeep(dynamic value) {
+    if (value is String) {
+      return _renderer.createRootContext(null).resolve(value);
+    }
+    if (value is Map) {
+      return <String, dynamic>{
+        for (final e in value.entries)
+          e.key.toString(): _resolveBindingsDeep(e.value),
+      };
+    }
+    if (value is List) return [for (final e in value) _resolveBindingsDeep(e)];
+    return value;
   }
 }

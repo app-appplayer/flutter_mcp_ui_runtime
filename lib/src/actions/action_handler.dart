@@ -1963,7 +1963,9 @@ class DialogActionExecutor extends ActionExecutor {
           // uses `onTap` as the canonical handler; legacy authors may pass
           // `action` with the same meaning.
           final dialogActions = actions?.map((actionDef) {
-            final label = actionDef['label'] as String? ?? '';
+            // The label is a value position like `title` and `content`, so
+            // `{{i18n.…}}` and other bindings are resolved here too.
+            final label = context.resolve(actionDef['label'])?.toString() ?? '';
             final handler = actionDef['onTap'] ?? actionDef['action'];
             final primary = actionDef['primary'] as bool? ?? false;
 
@@ -2009,7 +2011,7 @@ class DialogActionExecutor extends ActionExecutor {
             final onSelect = dialog['onSelect'] as Map<String, dynamic>?;
             final simpleActions = options.map((opt) {
               final optMap = opt as Map<String, dynamic>;
-              final label = optMap['label']?.toString() ?? '';
+              final label = context.resolve(optMap['label'])?.toString() ?? '';
               final value = optMap['value'];
               return DialogAction(
                 text: label,

@@ -475,17 +475,23 @@ class I18nManager extends ChangeNotifier {
 
   /// Get value from locale with keys path
   dynamic _getFromLocale(String locale, List<String> keys) {
-    dynamic value = _translations[locale];
+    return _lookup(_translations[locale], keys, 0);
+  }
 
-    for (final key in keys) {
-      if (value is Map) {
-        value = value[key];
-      } else {
-        return null;
-      }
+  /// Resolve [keys] from index [i] inside [node]. A catalogue may be nested
+  /// (`{"nav": {"home": …}}`) or flat (`{"nav.home": …}`, spec 12 §12.1: a map
+  /// of key to translated string), or a mix, so every split of the remaining
+  /// path is tried, longest key first.
+  dynamic _lookup(dynamic node, List<String> keys, int i) {
+    if (i >= keys.length) return node;
+    if (node is! Map) return null;
+    for (var j = keys.length; j > i; j--) {
+      final k = keys.sublist(i, j).join('.');
+      if (!node.containsKey(k)) continue;
+      final found = _lookup(node[k], keys, j);
+      if (found != null) return found;
     }
-
-    return value;
+    return null;
   }
 
   /// Interpolate parameters into string

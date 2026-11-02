@@ -31,7 +31,8 @@ class DropdownWidgetFactory extends WidgetFactory {
             as List<dynamic>?) ??
         [];
     // Canonical `placeholder`; `hint` kept as legacy alias.
-    final hint = (properties['placeholder'] ?? properties['hint']) as String?;
+    final hint = context
+        .resolve<String?>(properties['placeholder'] ?? properties['hint']);
     final disabledHint = stringOf(properties['disabledHint'], context);
     final isExpanded = boolOf(properties['isExpanded'], context) ?? false;
     final iconSize = numberOf(properties['iconSize'], context) ?? 18.0;

@@ -32,7 +32,7 @@ class SimpleDialogWidgetFactory extends WidgetFactory {
     if (optionsData != null) {
       children = optionsData.map((option) {
         if (option is Map<String, dynamic>) {
-          final label = option['label'] as String? ?? '';
+          final label = context.resolve<String?>(option['label']) ?? '';
           final value = option['value'];
           final iconData = option['icon'] as String?;
 

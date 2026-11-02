@@ -23,7 +23,7 @@ class TabBarWidgetFactory extends WidgetFactory {
         // A tab naming neither a label nor an icon is empty, not illegal.
         // Flutter's `Tab` asserts on all-null, so give it an empty label
         // rather than refusing the document.
-        final label = (tab['label'] ?? tab['text']) as String?;
+        final label = context.resolve<String?>(tab['label'] ?? tab['text']);
         final hasIcon = tab['icon'] != null;
         return Tab(
           // Canonical 'label', legacy alias 'text'.

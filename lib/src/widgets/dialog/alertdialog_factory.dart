@@ -31,7 +31,7 @@ class AlertDialogWidgetFactory extends WidgetFactory {
     if (actionsData != null) {
       actions = actionsData.map((action) {
         if (action is Map<String, dynamic>) {
-          final label = action['label'] as String? ?? 'OK';
+          final label = context.resolve<String?>(action['label']) ?? 'OK';
           final isDefaultAction = action['isDefault'] as bool? ?? false;
           final isDestructiveAction = action['isDestructive'] as bool? ?? false;
 

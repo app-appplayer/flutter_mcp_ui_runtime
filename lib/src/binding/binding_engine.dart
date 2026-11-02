@@ -710,6 +710,17 @@ class BindingEngine {
       case ExpressionType.indexAccess:
         return _evaluateIndexAccess(expr, context);
 
+      case ExpressionType.arrayLiteral:
+        return [
+          for (final e in expr.arguments!) _evaluateExpressionInner(e, context),
+        ];
+
+      case ExpressionType.objectLiteral:
+        return {
+          for (var i = 0; i < expr.arguments!.length; i++)
+            expr.keys![i]: _evaluateExpressionInner(expr.arguments![i], context),
+        };
+
       case ExpressionType.lambda:
         // Lambda expressions are not directly evaluated; they are used by
         // filter/reduce as predicates. Return the expression itself as a

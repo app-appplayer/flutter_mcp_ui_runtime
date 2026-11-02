@@ -712,7 +712,9 @@ class BackgroundServiceDefinition {
       constraints: json['constraints'] as Map<String, dynamic>?,
       runInBackground: json['runInBackground'] as bool? ?? true,
       priority: json['priority'] as String? ?? 'normal',
-      resultPath: json['resultPath'] as String?,
+      // Spec 01 §1.2.1 names the result target `binding`; `resultPath` is the
+      // runtime's older spelling.
+      resultPath: (json['resultPath'] ?? json['binding']) as String?,
       retryOnError: json['retryOnError'] as bool?,
       retryDelay: json['retryDelay'] as int?,
       stopOnError: json['stopOnError'] as bool?,

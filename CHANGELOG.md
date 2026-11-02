@@ -1,3 +1,27 @@
+## [0.8.7] - 2026-11-02
+
+Requires `flutter_mcp_ui_core` 0.6.13 (`slots` declared as an object, `state`
+schema with `computed` and `watchers`).
+
+### Fixed
+- Expressions: array and object literals (spec 03 §3.2.1). `x ?? []` failed with
+  `Array index without property name` once `x` was null, because `[]` was read as
+  a path. `[1, a, 'x']`, `{a: 1}` and nested forms evaluate, and an array
+  argument keeps its commas (`f([1, 2], 3)`).
+- Bindings in text-valued properties are resolved where they were drawn as
+  written: `dialog` action button labels (alert and simple), `navigationRail`
+  and `bottomNavigation` labels and tooltips, `select` placeholder, `tabbar`
+  labels, `alertDialog` / `simpleDialog` widget actions and options, the
+  `appBar` close tooltip and the chip avatar text.
+- `iconButton` reads icon names through the same resolver as `icon` (names such
+  as `chat` and `restart_alt` drew the error icon), and accepts a binding or the
+  codepoint / name-object forms.
+- Template slot with `fallback: null` renders nothing; it drew the slot node.
+- i18n: a flat dotted key (`"nav.home"`) resolves as well as nested objects
+  (spec 12 §12.1: a map of key to string); nested and flat may be mixed.
+- Services: `params` bindings are resolved at each call, and the result target
+  is read from `binding` (spec) as well as `resultPath`.
+
 ## [0.8.6] - 2026-10-13
 
 ### Fixed

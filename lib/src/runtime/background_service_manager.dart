@@ -10,6 +10,10 @@ class BackgroundServiceManager {
   final Map<String, BackgroundServiceRunner> _runningServices = {};
   final ActionHandler? actionHandler;
   final StateManager? stateManager;
+
+  /// Resolves `{{…}}` bindings inside a service's `params` before each call.
+  final Map<String, dynamic> Function(Map<String, dynamic> params)?
+      paramsResolver;
   final MCPLogger _logger;
   bool _isDisposed = false;
 
@@ -17,6 +21,7 @@ class BackgroundServiceManager {
     this.enableDebugMode = false,
     this.actionHandler,
     this.stateManager,
+    this.paramsResolver,
   }) : _logger = MCPLogger('BackgroundServiceManager',
             enableLogging: enableDebugMode) {
     _logger.debug('BackgroundServiceManager initialized');
@@ -45,6 +50,7 @@ class BackgroundServiceManager {
       enableDebugMode: enableDebugMode,
       actionHandler: actionHandler,
       stateManager: stateManager,
+      paramsResolver: paramsResolver,
     );
 
     _runningServices[id] = runner;
@@ -100,6 +106,8 @@ class BackgroundServiceRunner {
   final bool enableDebugMode;
   final ActionHandler? actionHandler;
   final StateManager? stateManager;
+  final Map<String, dynamic> Function(Map<String, dynamic> params)?
+      paramsResolver;
   final MCPLogger _logger;
 
   Timer? _timer;
@@ -113,6 +121,7 @@ class BackgroundServiceRunner {
     this.enableDebugMode = false,
     this.actionHandler,
     this.stateManager,
+    this.paramsResolver,
   }) : _logger = MCPLogger('BackgroundService[${definition.id}]',
             enableLogging: enableDebugMode);
 
@@ -299,8 +308,11 @@ class BackgroundServiceRunner {
         return;
       }
 
-      // Execute the tool with the params
-      final result = await toolExecutor(definition.params ?? {});
+      // Execute the tool with the params, bindings resolved at call time so a
+      // polled service sees the current state each round.
+      final declared = definition.params ?? <String, dynamic>{};
+      final params = paramsResolver?.call(declared) ?? declared;
+      final result = await toolExecutor(params);
 
       _logger.debug('Tool execution completed: $result');
       _retryCount = 0; // Reset retry count on success

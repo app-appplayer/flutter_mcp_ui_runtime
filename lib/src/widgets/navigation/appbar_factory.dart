@@ -62,7 +62,7 @@ class AppBarWidgetFactory extends WidgetFactory {
           ? exitButtonConfig
           : const <String, dynamic>{};
       final iconName = buttonCfg['icon'] as String? ?? 'close';
-      final tooltip = buttonCfg['tooltip'] as String? ?? 'Close';
+      final tooltip = context.resolve<String?>(buttonCfg['tooltip']) ?? 'Close';
       final colorStr = buttonCfg['color'];
       actions = [
         ...(actions ?? const <Widget>[]),

@@ -36,7 +36,7 @@ class ChipWidgetFactory extends WidgetFactory {
     // Build avatar widget
     Widget? avatarWidget;
     if (avatar != null) {
-      final avatarText = avatar['text'] as String?;
+      final avatarText = context.resolve<String?>(avatar['text']);
       final avatarIcon = avatar['icon'] as String?;
       final avatarImage = avatar['image'] as String?;
 

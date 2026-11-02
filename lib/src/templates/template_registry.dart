@@ -738,8 +738,12 @@ class TemplateRegistry {
         if (slotName != null && slots.containsKey(slotName)) {
           return slots[slotName];
         }
-        // Return fallback if defined
-        return value['fallback'] ?? value;
+        // An explicit `fallback: null` means "render nothing" (09 §9.4.1).
+        // Returning the slot node itself drew a literal `null`.
+        if (value.containsKey('fallback')) {
+          return value['fallback'] ?? <String, dynamic>{'type': 'sizedBox'};
+        }
+        return value;
       }
       return _substituteParams(value, params, slots);
     } else if (value is List) {

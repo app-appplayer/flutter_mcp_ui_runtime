@@ -98,7 +98,7 @@ class NavigationRailWidgetFactory extends WidgetFactory {
       if (destData['label'] != null) {
         final labelData = destData['label'];
         if (labelData is String) {
-          label = Text(labelData);
+          label = Text(context.resolve<String?>(labelData) ?? '');
         } else if (labelData is Map<String, dynamic>) {
           label = context.buildWidget(labelData);
         } else {

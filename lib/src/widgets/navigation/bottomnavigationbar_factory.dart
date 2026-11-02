@@ -55,8 +55,8 @@ class BottomNavigationBarWidgetFactory extends WidgetFactory {
               ? _buildIcon(item['activeIcon'], context)
               : null,
           // Canonical 'label', legacy alias 'title'.
-          label: (item['label'] ?? item['title']) as String?,
-          tooltip: item['tooltip'] as String?,
+          label: context.resolve<String?>(item['label'] ?? item['title']),
+          tooltip: context.resolve<String?>(item['tooltip']),
           backgroundColor: parseColor(context.resolve(item['backgroundColor']), context),
         );
       }

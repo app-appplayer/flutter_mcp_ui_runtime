@@ -1,17 +1,21 @@
 import 'package:flutter/material.dart';
 import '../widget_factory.dart';
 import '../../renderer/render_context.dart';
+import '../../utils/icon_resolver.dart';
 
 /// Factory for icon button widget
 class IconButtonWidgetFactory extends WidgetFactory {
   @override
   Widget build(Map<String, dynamic> definition, RenderContext context) {
     final properties = extractProperties(definition);
-    // Resolve icon
-    final icon = properties['icon'];
+    // Resolve icon through the shared resolver, so every widget reads an icon
+    // name (and the codepoint / name-object forms) the same way. A private
+    // name table here left names such as `chat` and `restart_alt` drawing the
+    // error icon on an `iconButton` while the `icon` widget drew them.
+    final icon = context.resolve(properties['icon']);
     IconData? iconData;
-    if (icon is String) {
-      iconData = _resolveIconData(icon);
+    if (icon is String || icon is Map) {
+      iconData = resolveIconRef(icon);
     } else if (icon is int) {
       // Runtime codepoint + family — not const-able.
       // ignore: non_const_argument_for_const_parameter
@@ -49,61 +53,5 @@ class IconButtonWidgetFactory extends WidgetFactory {
       splashRadius: numberOf(properties['splashRadius'], context),
       enableFeedback: properties['enableFeedback'] ?? true,
     );
-  }
-
-  IconData _resolveIconData(String iconName) {
-    // Use the same icon resolution logic as in Renderer
-    switch (iconName.toLowerCase()) {
-      case 'add':
-        return Icons.add;
-      case 'remove':
-        return Icons.remove;
-      case 'edit':
-        return Icons.edit;
-      case 'delete':
-        return Icons.delete;
-      case 'save':
-        return Icons.save;
-      case 'close':
-        return Icons.close;
-      case 'menu':
-        return Icons.menu;
-      case 'search':
-        return Icons.search;
-      case 'home':
-        return Icons.home;
-      case 'settings':
-        return Icons.settings;
-      case 'person':
-        return Icons.person;
-      case 'favorite':
-        return Icons.favorite;
-      case 'share':
-        return Icons.share;
-      case 'info':
-        return Icons.info;
-      case 'warning':
-        return Icons.warning;
-      case 'error':
-        return Icons.error;
-      case 'check':
-        return Icons.check;
-      case 'arrow_back':
-        return Icons.arrow_back;
-      case 'arrow_forward':
-        return Icons.arrow_forward;
-      case 'arrow_upward':
-        return Icons.arrow_upward;
-      case 'arrow_downward':
-        return Icons.arrow_downward;
-      case 'refresh':
-        return Icons.refresh;
-      case 'more_vert':
-        return Icons.more_vert;
-      case 'more_horiz':
-        return Icons.more_horiz;
-      default:
-        return Icons.help_outline;
-    }
   }
 }

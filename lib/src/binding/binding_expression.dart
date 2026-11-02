@@ -15,6 +15,9 @@ class BindingExpression {
   final String? methodName;
   final List<BindingExpression>? arguments;
 
+  /// Property names of an object literal, parallel to [arguments] (its values).
+  final List<String>? keys;
+
   /// Lambda parameter name (e.g., 'item' in `item => item.price > 100`)
   final String? parameterName;
 
@@ -41,6 +44,7 @@ class BindingExpression {
     this.hasValue = false,
     this.methodName,
     this.arguments,
+    this.keys,
     this.parameterName,
     this.parameterName2,
     this.source,
@@ -66,6 +70,7 @@ class BindingExpression {
       hasValue: result.hasValue,
       methodName: result.methodName,
       arguments: result.arguments,
+      keys: result.keys,
       parameterName: result.parameterName,
       parameterName2: result.parameterName2,
       source: expression,
@@ -91,6 +96,48 @@ class BindingExpression {
         baseExpr = expression.substring(0, pipeIndex).trim();
         transform = expression.substring(pipeIndex + 1).trim();
       }
+    }
+
+    // Array and object literals (grammar `Literal := … | Array | Object`).
+    // Checked before any operator scan: the scans below do not track `[` and
+    // `{`, so `[]` used to fall through to a path lookup and `x ?? []` failed
+    // with a path-syntax error once the left side was null.
+    if (_wrapsWhole(baseExpr, '[', ']')) {
+      final inner = baseExpr.substring(1, baseExpr.length - 1);
+      return BindingExpression(
+        type: ExpressionType.arrayLiteral,
+        path: '',
+        arguments: [
+          for (final part in _splitTopLevel(inner)) _parseValue(part),
+        ],
+        transform: transform,
+      );
+    }
+    if (_wrapsWhole(baseExpr, '{', '}')) {
+      final inner = baseExpr.substring(1, baseExpr.length - 1);
+      final keys = <String>[];
+      final values = <BindingExpression>[];
+      for (final part in _splitTopLevel(inner)) {
+        final colon = _topLevelIndex(part, ':');
+        if (colon <= 0) {
+          throw FormatException('Object literal entry without key: $part');
+        }
+        var key = part.substring(0, colon).trim();
+        if (key.length >= 2 &&
+            (key.startsWith("'") || key.startsWith('"')) &&
+            key.endsWith(key[0])) {
+          key = key.substring(1, key.length - 1);
+        }
+        keys.add(key);
+        values.add(_parseValue(part.substring(colon + 1)));
+      }
+      return BindingExpression(
+        type: ExpressionType.objectLiteral,
+        path: '',
+        arguments: values,
+        keys: keys,
+        transform: transform,
+      );
     }
 
     // Remove outer parentheses if they wrap the entire expression.
@@ -552,6 +599,85 @@ class BindingExpression {
     return false;
   }
 
+  /// Whether [expr] opens with [open] and that bracket's match is its last
+  /// character, so the whole expression is one bracketed literal.
+  static bool _wrapsWhole(String expr, String open, String close) {
+    if (expr.length < 2 || expr[0] != open || expr[expr.length - 1] != close) {
+      return false;
+    }
+    var depth = 0;
+    String? quote;
+    for (var i = 0; i < expr.length; i++) {
+      final char = expr[i];
+      if (quote != null) {
+        if (char == quote && expr[i - 1] != '\\') quote = null;
+        continue;
+      }
+      if (char == '"' || char == "'") {
+        quote = char;
+      } else if (char == '(' || char == '[' || char == '{') {
+        depth++;
+      } else if (char == ')' || char == ']' || char == '}') {
+        depth--;
+        if (depth == 0 && i < expr.length - 1) return false;
+      }
+    }
+    return depth == 0;
+  }
+
+  /// Index of the first [target] outside quotes and brackets, or -1.
+  static int _topLevelIndex(String expr, String target) {
+    var depth = 0;
+    String? quote;
+    for (var i = 0; i < expr.length; i++) {
+      final char = expr[i];
+      if (quote != null) {
+        if (char == quote && expr[i - 1] != '\\') quote = null;
+        continue;
+      }
+      if (char == '"' || char == "'") {
+        quote = char;
+      } else if (char == '(' || char == '[' || char == '{') {
+        depth++;
+      } else if (char == ')' || char == ']' || char == '}') {
+        depth--;
+      } else if (depth == 0 && char == target) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  /// Split [expr] at commas outside quotes and brackets; empty parts dropped.
+  static List<String> _splitTopLevel(String expr) {
+    final parts = <String>[];
+    var depth = 0;
+    var start = 0;
+    String? quote;
+    for (var i = 0; i < expr.length; i++) {
+      final char = expr[i];
+      if (quote != null) {
+        if (char == quote && expr[i - 1] != '\\') quote = null;
+        continue;
+      }
+      if (char == '"' || char == "'") {
+        quote = char;
+      } else if (char == '(' || char == '[' || char == '{') {
+        depth++;
+      } else if (char == ')' || char == ']' || char == '}') {
+        depth--;
+      } else if (depth == 0 && char == ',') {
+        parts.add(expr.substring(start, i));
+        start = i + 1;
+      }
+    }
+    parts.add(expr.substring(start));
+    return [
+      for (final p in parts)
+        if (p.trim().isNotEmpty) p.trim(),
+    ];
+  }
+
   /// Parse function/method arguments
   static List<BindingExpression> _parseArguments(String argsString) {
     if (argsString.trim().isEmpty) return [];
@@ -577,9 +703,9 @@ class BindingExpression {
 
       if (char == '"' || char == "'") {
         quote = char;
-      } else if (char == '(') {
+      } else if (char == '(' || char == '[' || char == '{') {
         depth++;
-      } else if (char == ')') {
+      } else if (char == ')' || char == ']' || char == '}') {
         depth--;
       } else if (char == ',' && depth == 0) {
         // Found argument separator at top level
@@ -604,6 +730,11 @@ class BindingExpression {
   /// Parse a value (could be a literal or another expression)
   static BindingExpression _parseValue(String value) {
     value = value.trim();
+
+    // Array and object literals are whole expressions of their own.
+    if (_wrapsWhole(value, '[', ']') || _wrapsWhole(value, '{', '}')) {
+      return _parse(value);
+    }
 
     // Check for lambda expression: param => body, or (acc, item) => body
     final arrowIndex = value.indexOf('=>');
@@ -772,5 +903,7 @@ enum ExpressionType {
   functionCall, // Function call: {{func(args)}}
   optionalChaining, // Optional chaining: {{a?.b?.c}}
   indexAccess, // Index access: {{items[0]}}, {{data['key']}}
+  arrayLiteral, // Array literal: {{[]}}, {{[1, a, 'x']}}
+  objectLiteral, // Object literal: {{{}}}, {{{a: 1, b: x}}}
   lambda, // Lambda: item => item.price > 100
 }
