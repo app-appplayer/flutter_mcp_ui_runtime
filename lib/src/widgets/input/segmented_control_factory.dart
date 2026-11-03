@@ -33,7 +33,7 @@ class SegmentedControlFactory extends WidgetFactory {
 
         // Check for icon
         final iconName = option['icon'] as String?;
-        final label = option['label']?.toString() ?? value;
+        final label = context.resolve(option['label'])?.toString() ?? value;
 
         if (iconName != null) {
           // Try to parse icon

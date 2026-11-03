@@ -1,3 +1,12 @@
+## [0.8.8] - 2026-11-03
+
+### Fixed
+- Option and item labels written as `{{binding}}` or `i18n:` strings are resolved
+  in `segmentedControl` (all three variants), `checkboxGroup`, `radioGroup` and
+  `popupMenuButton`. These read their list verbatim and drew the expression as
+  written, so a localised app could not translate the choices; the other choice
+  widgets already resolved the whole list first.
+
 ## [0.8.7] - 2026-11-02
 
 Requires `flutter_mcp_ui_core` 0.6.13 (`slots` declared as an object, `state`

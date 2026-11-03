@@ -134,7 +134,9 @@ class PopupMenuButtonWidgetFactory extends WidgetFactory {
           parseEdgeInsets(itemData['padding']) ?? tokens.itemPadding;
       final dslTextStyle = _parseTextStyle(itemData['textStyle'], context);
       final label =
-          itemData['text']?.toString() ?? itemData['label']?.toString() ?? value;
+          context.resolve(itemData['text'])?.toString() ??
+              context.resolve(itemData['label'])?.toString() ??
+              value;
 
       final Widget child = itemData['child'] != null
           ? context.renderer

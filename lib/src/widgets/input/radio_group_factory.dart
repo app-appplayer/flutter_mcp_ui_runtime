@@ -29,7 +29,7 @@ class RadioGroupFactory extends WidgetFactory {
 
       if (option is Map<String, dynamic>) {
         value = option['value']?.toString() ?? '';
-        label = option['label']?.toString() ?? value;
+        label = context.resolve(option['label'])?.toString() ?? value;
       } else {
         value = option.toString();
         label = value;
