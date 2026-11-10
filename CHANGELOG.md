@@ -1,3 +1,17 @@
+## [0.8.9] - 2026-11-10
+
+### Fixed
+- A binding expression whose condition held `??` or `?.` before the ternary
+  `?` (`{{(a ?? 0) > 0 ? x : y}}`) was split at the first `?` of `??`, so the
+  condition was cut short and the value came out null (a progress bar fed
+  such a value drew as indeterminate). The ternary split now takes the first
+  conditional `?` at the top level, skipping `??`, `?.`, string literals and
+  parentheses, and the matching colon is found by the same rule (spec 03
+  §3.2.3: `?:` binds loosest, below `??`).
+
+### Changed (dependency)
+- `mcp_bundle` floor `^0.4.14` (the current release).
+
 ## [0.8.8] - 2026-11-03
 
 ### Fixed

@@ -77,6 +77,45 @@ class BindingExpression {
     );
   }
 
+  /// Whether the `?` at [i] in [s] is a conditional operator: not the first
+  /// or second character of `??`, and not the `?` of `?.`.
+  static bool _isConditionalQuestion(String s, int i) {
+    if (i + 1 < s.length && (s[i + 1] == '?' || s[i + 1] == '.')) {
+      return false;
+    }
+    if (i > 0 && s[i - 1] == '?') return false;
+    return true;
+  }
+
+  /// Index of the first conditional `?` of [s] at parenthesis depth zero and
+  /// outside string literals, searching from [from]; -1 when there is none.
+  static int _topLevelTernaryQuestion(String s, int from) {
+    int parenDepth = 0;
+    bool inString = false;
+    String? stringDelimiter;
+    for (int i = from; i < s.length; i++) {
+      final char = s[i];
+      if ((char == '"' || char == "'") && (i == 0 || s[i - 1] != '\\')) {
+        if (!inString) {
+          inString = true;
+          stringDelimiter = char;
+        } else if (char == stringDelimiter) {
+          inString = false;
+          stringDelimiter = null;
+        }
+      }
+      if (inString) continue;
+      if (char == '(' || char == '[') {
+        parenDepth++;
+      } else if (char == ')' || char == ']') {
+        parenDepth--;
+      } else if (char == '?' && parenDepth == 0) {
+        if (_isConditionalQuestion(s, i)) return i;
+      }
+    }
+    return -1;
+  }
+
   /// Internal recursive parser (does not set [source]).
   static BindingExpression _parse(String expression) {
     // Remove whitespace
@@ -165,10 +204,14 @@ class BindingExpression {
       baseExpr = baseExpr.substring(1, baseExpr.length - 1).trim();
     }
 
-    // Check for ternary operator
-    final questionIndex = baseExpr.indexOf('?');
+    // Check for ternary operator. `?:` binds loosest of all (spec 03 §3.2.3),
+    // so the first conditional `?` at the top level splits the expression.
+    // The `?` of `??` and of `?.` is not a conditional, nor is a `?` inside
+    // a string or parentheses.
+    final questionIndex = _topLevelTernaryQuestion(baseExpr, 0);
     if (questionIndex != -1) {
-      // Find matching colon for this question mark (handle nested ternaries, parentheses, and strings)
+      // Find the matching colon: every further conditional `?` at this level
+      // opens a nested ternary whose own colon comes first.
       int colonIndex = -1;
       int depth = 0;
       int parenDepth = 0;
@@ -199,7 +242,11 @@ class BindingExpression {
           parenDepth--;
         } else if (parenDepth == 0) {
           if (char == '?') {
-            depth++;
+            if (_isConditionalQuestion(baseExpr, i)) {
+              depth++;
+            } else if (i + 1 < baseExpr.length && baseExpr[i + 1] == '?') {
+              i++; // the second `?` of `??`
+            }
           } else if (char == ':') {
             if (depth == 0) {
               colonIndex = i;
@@ -221,8 +268,8 @@ class BindingExpression {
           path: '',
           left: _parse(condition),
           trueValue: _parse(trueVal), // Parse both values recursively
-          falseValue:
-              _parse(falseVal), // Parse recursively to handle nested expressions
+          falseValue: _parse(
+              falseVal), // Parse recursively to handle nested expressions
           transform: transform,
         );
       }
@@ -742,7 +789,8 @@ class BindingExpression {
       final paramPart = value.substring(0, arrowIndex).trim();
       final bodyPart = value.substring(arrowIndex + 2).trim();
       // Validate parameter name is a simple identifier
-      if (RegExp(r'^[a-zA-Z_]\w*$').hasMatch(paramPart) && bodyPart.isNotEmpty) {
+      if (RegExp(r'^[a-zA-Z_]\w*$').hasMatch(paramPart) &&
+          bodyPart.isNotEmpty) {
         return BindingExpression(
           type: ExpressionType.lambda,
           path: '',
