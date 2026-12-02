@@ -6,12 +6,12 @@ import 'app_metadata.dart';
 /// Core models for MCP UI DSL.
 ///
 /// This file defines the data structures used by the runtime to parse
-/// application / page definitions. The DSL carries a version stamp on the
-/// root (resolved via [core.MCPUIDSLVersion]), but the runtime does not
-/// gate features on the version today — feature availability is decided
-/// by the presence of the relevant block (e.g. `channels`,
-/// `permissions`). Version-based negotiation logic will be added when a
-/// real breaking-change pivot requires it.
+/// application / page definitions. The root `version` declares the DSL
+/// contract a document targets (spec §1.7), resolved via
+/// [core.MCPUIDSLVersion]; it is not the application's release number,
+/// which comes from `ui://app/info` or the bundle manifest (§11.6.2).
+/// Feature availability is decided by the presence of the relevant block
+/// (e.g. `channels`, `permissions`).
 
 /// Type of UI definition
 enum UIDefinitionType {
@@ -49,9 +49,10 @@ class UIDefinition {
   final Map<String, dynamic>? services;
   final Map<String, dynamic>? content;
 
-  /// DSL version tag that appeared in the root `"version"` field,
-  /// resolved against [core.MCPUIDSLVersion.supported]. Unknown or
-  /// missing stamps collapse to [core.MCPUIDSLVersion.current].
+  /// DSL version the document declares in its root `"version"`, resolved by
+  /// [core.MCPUIDSLVersion.resolve] (spec §1.7.1): a supported version is
+  /// kept, a missing or unrecognised one is `1.0`. A definition built in code
+  /// rather than parsed targets [core.MCPUIDSLVersion.current].
   final String dslVersion;
 
   /// Permission configuration for client actions.
@@ -261,7 +262,8 @@ class ApplicationDefinition extends core.ApplicationConfig {
 
     return ApplicationDefinition(
       title: props['title'] as String? ?? 'MCP Application',
-      version: props['version'] as String? ?? '1.0.0',
+      // DSL version as declared; omitted means 1.0 (spec §1.7.1).
+      version: props['version'] as String? ?? core.MCPUIDSLVersion.minimum,
       initialRoute: props['initialRoute'] as String? ?? '/',
       // NOT Map<String, String>: since v1.4 a route value may be a
       // DefinitionSource object (`{$ref, from}`) naming another origin, not
@@ -307,7 +309,11 @@ class ApplicationDefinition extends core.ApplicationConfig {
     };
     final hasAny = metadataKeys.any(props.containsKey);
     if (!hasAny) return null;
-    return DslAppMetadata.fromJson(props);
+    // The root `version` is the DSL version (spec §1.7), not the
+    // application's release number, so it never becomes metadata `version`
+    // (§11.6.2). The release number arrives with `ui://app/info`.
+    return DslAppMetadata.fromJson(
+        Map<String, dynamic>.from(props)..remove('version'));
   }
 
   NavigationDefinition? get navigationDefinition => navigationDef;

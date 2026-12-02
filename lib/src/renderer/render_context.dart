@@ -718,7 +718,10 @@ class RenderContext {
     final allowedKeys = {...ffKeys, 'default'};
     if (value.isEmpty) return null;
     final hasFf = value.keys.any((k) => ffKeys.contains(k));
-    if (!hasFf) return null;
+    // `{default: 3}` alone is a responsive value too: §14.2.1 step 3 uses
+    // `default` when no class key is present, which is every class here.
+    final onlyDefault = value.length == 1 && value.containsKey('default');
+    if (!hasFf && !onlyDefault) return null;
     final allKeysAllowed =
         value.keys.every((k) => allowedKeys.contains(k));
     if (!allKeysAllowed) return null;

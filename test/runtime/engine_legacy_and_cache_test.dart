@@ -251,7 +251,9 @@ void main() {
           reason: 'the lookup reads `domain`/`id` from the top level, so the '
               'write has to file it there too — otherwise the cache is '
               'write-only and every launch refetches');
-      expect(cached!.version, '1.0.0');
+      // The root `version` is the DSL version, not a release number; the
+      // definition alone carries none (spec §11.6.2 · §11.6.3).
+      expect(cached!.version, isEmpty);
       expect(cached.definition['title'], 'Jobs');
     });
 

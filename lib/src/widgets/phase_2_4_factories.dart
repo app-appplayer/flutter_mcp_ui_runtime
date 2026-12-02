@@ -352,9 +352,9 @@ class StaggeredGridWidgetFactory extends WidgetFactory {
   Widget build(Map<String, dynamic> definition, RenderContext context) {
     final properties = extractProperties(definition);
     // `columns` is `number | object`. The object form is the per-form-factor
-    // override map (`{ default: 2, md: 3, lg: 4 }`), which is the shape the
-    // spec's own example uses. Responsive resolution is opt-in per
-    // `RenderContext.pickResponsive`, so it has to be asked for here.
+    // override map (`{ default: 2, medium: 3, large: 4 }`, §14.2). Responsive
+    // resolution is opt-in per `RenderContext.pickResponsive`, so it has to be
+    // asked for here.
     final rawColumns = context.resolve(properties['columns']);
     final resolvedColumns =
         rawColumns is Map ? context.pickResponsive(rawColumns) : rawColumns;

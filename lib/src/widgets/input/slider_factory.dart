@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../renderer/render_context.dart';
 import '../widget_factory.dart';
+import 'field_label.dart';
 
 /// Factory for Slider widgets
 class SliderWidgetFactory extends WidgetFactory {
@@ -47,7 +48,9 @@ class SliderWidgetFactory extends WidgetFactory {
       min: min,
       max: max,
       divisions: divisions,
-      label: label,
+      // `label` is the field label (drawn above); the indicator shown while
+      // dragging carries the value.
+      label: _valueText(value.clamp(min, max).toDouble()),
       activeColor: activeColor,
       inactiveColor: inactiveColor,
       thumbColor: thumbColor,
@@ -103,6 +106,10 @@ class SliderWidgetFactory extends WidgetFactory {
           : null,
     );
 
-    return applyCommonWrappers(slider, properties, context);
+    return applyCommonWrappers(
+        withFieldLabel(slider, label), properties, context);
   }
+
+  static String _valueText(double v) =>
+      v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(1);
 }

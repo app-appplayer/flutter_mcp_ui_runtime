@@ -172,7 +172,7 @@ void main() {
       await runtime.initialize({
         'type': 'application',
         'title': 'Demo',
-        'version': '1.0.0',
+        'version': '1.4',
         'icon': 'https://example.com/v1.png',
         'initialRoute': '/',
         'routes': {'/': 'ui://page/home'},
@@ -213,7 +213,7 @@ void main() {
         resourceReader: (_) async => throw StateError('resource gone'),
       );
 
-      expect(runtime.appMetadata.value?.version, '1.0.0',
+      expect(runtime.appMetadata.value?.icon, 'https://example.com/v1.png',
           reason: 'a failed read is not new metadata; clearing the shell on '
               'it would empty the title bar of a running app');
 
@@ -228,7 +228,7 @@ void main() {
         'params': {'uri': 'ui://app/info'},
       });
 
-      expect(runtime.appMetadata.value?.version, '1.0.0');
+      expect(runtime.appMetadata.value?.icon, 'https://example.com/v1.png');
 
       await runtime.destroy();
     });

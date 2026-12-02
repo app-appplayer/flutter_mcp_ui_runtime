@@ -93,6 +93,13 @@ const _notDrawnInline = <String, String>{
   'map': 'marker labels belong to the map surface, not the document',
 };
 
+/// Slots whose strings are painted on a canvas rather than built as text
+/// widgets, so this suite cannot see them. Listed with where they are checked.
+const _paintedOnCanvas = <String, String>{
+  'referenceLines': 'chart reference labels — test/behaviour/chart_plot_test.dart',
+  'referenceBands': 'chart reference labels — test/behaviour/chart_plot_test.dart',
+};
+
 /// Activation slots this suite can trigger.
 const _tapSlots = <String>{'onTap', 'click', 'onPressed'};
 
@@ -392,6 +399,7 @@ List<String> _visibleStrings(Object? node) {
         if (key == 'validation' || key == 'validators' || key == 'rules') {
           continue;
         }
+        if (_paintedOnCanvas.containsKey(key)) continue;
         if (value is String &&
             _visibleSlots.contains(key) &&
             !_visibleOnInteraction.containsKey(key) &&

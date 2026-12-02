@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../../renderer/render_context.dart';
 import '../widget_factory.dart';
+import 'field_label.dart';
 
 /// Factory for TimePicker widgets (as a button that shows time picker)
 class TimePickerWidgetFactory extends WidgetFactory {
@@ -11,9 +12,12 @@ class TimePickerWidgetFactory extends WidgetFactory {
     final properties = extractProperties(definition);
 
     // Extract properties
-    final label = properties['label'] != null
-        ? context.resolve<String?>(properties['label']) ?? 'Select Time'
-        : 'Select Time';
+    // `label` is the field label, drawn above the button and kept while a
+    // value is shown; the button carries the value, or a prompt while empty.
+    final fieldLabel = properties['label'] != null
+        ? context.resolve<String?>(properties['label'])
+        : null;
+    const label = 'Select Time';
     final initialTime = properties['initialTime'] != null
         ? (_parseTimeOfDay(properties['initialTime']) ?? TimeOfDay.now())
         : TimeOfDay.now();
@@ -51,6 +55,7 @@ class TimePickerWidgetFactory extends WidgetFactory {
               ? _formatTime(selectedTime, timeFormat, use24HourFormat)
               : label,
           icon: iconData,
+          tooltip: fieldLabel,
           onPressed: () async {
             final picked = await showTimePicker(
               context: buildContext,
@@ -97,7 +102,8 @@ class TimePickerWidgetFactory extends WidgetFactory {
       },
     );
 
-    return applyCommonWrappers(timePicker, properties, context);
+    return applyCommonWrappers(
+        withFieldLabel(timePicker, fieldLabel), properties, context);
   }
 
   Widget _buildButton({
@@ -105,6 +111,7 @@ class TimePickerWidgetFactory extends WidgetFactory {
     required String label,
     required IconData icon,
     required VoidCallback onPressed,
+    String? tooltip,
   }) {
     switch (variant) {
       case 'elevated':
@@ -129,7 +136,8 @@ class TimePickerWidgetFactory extends WidgetFactory {
         return IconButton(
           onPressed: onPressed,
           icon: Icon(icon),
-          tooltip: label,
+          // The icon form names the field in its tooltip.
+          tooltip: tooltip ?? label,
         );
     }
   }

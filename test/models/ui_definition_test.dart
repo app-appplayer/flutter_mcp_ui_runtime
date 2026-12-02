@@ -164,7 +164,8 @@ void main() {
       final appDef = ApplicationDefinition.fromUIDefinition(uiDef);
 
       expect(appDef.title, 'MCP Application');
-      expect(appDef.version, '1.0.0');
+      // Omitted DSL version means 1.0 (spec §1.7.1).
+      expect(appDef.version, '1.0');
       expect(appDef.initialRoute, '/');
     });
 

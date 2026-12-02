@@ -810,7 +810,7 @@ class ToolActionExecutor extends ActionExecutor {
           // Out of time or cancelled. The call may still be running on the
           // host, so it is never issued again from here.
           _clearLoading(context, loadingBinding, loadingText, loadingIndicator);
-          return _endedEarly(action, context, tool, outcome);
+          return await _endedEarly(action, context, tool, outcome);
         }
         final e = outcome.value;
         lastError = e;

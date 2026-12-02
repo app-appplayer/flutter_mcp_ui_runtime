@@ -994,10 +994,8 @@ class BindingEngine {
   dynamic _resolveRuntimeBinding(String path, RenderContext context) {
     switch (path) {
       case 'version':
-        // Core owns the version contract; this used to answer a hardcoded
-        // '1.1', which was two cuts stale and disagreed with both the schema
-        // and `MCPUIDSLVersion.current`. A document branching on it was
-        // branching on a number nothing else in the system used.
+        // The highest DSL version this runtime implements. Core owns the
+        // number; a literal here drifts from the schema and the claim.
         return core.MCPUIDSLVersion.current;
       case 'platform':
         return _clientBindingResolver.resolve('{{client.platform}}');

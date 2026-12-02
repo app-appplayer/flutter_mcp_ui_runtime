@@ -154,6 +154,17 @@ const _runtimeGaps = <String, String>{
       'the runtime does not render Span.widget (WidgetSpan) yet, so nothing is laid out',
 };
 
+/// Shapes the placement check rejects although some Flutter releases lay them
+/// out. Flutter 3.47 and later give `IndexedStack` children stack parent data,
+/// so a `positioned` there draws; earlier releases — inside this package's
+/// supported range (`flutter: ">=3.10.0"`) — raise the ParentDataWidget error.
+/// The rule (§2.3.1) is what holds on every supported release, so for these
+/// the test asserts the rejection and does not require the break.
+const _breaksOnSomeReleases = <String>{
+  'positioned in indexedStack',
+  'animatedPositioned in indexedStack',
+};
+
 const _children = [
   'expanded',
   'flexible',
@@ -197,6 +208,11 @@ void main() {
         }
         final broke = errors.any((e) =>
             e.exceptionAsString().contains('Incorrect use of ParentDataWidget'));
+        if (_breaksOnSomeReleases.contains('$type in ${shape.key}')) {
+          expect(accepted, isFalse,
+              reason: 'breaks on supported Flutter releases before 3.47');
+          return;
+        }
         expect(broke, !accepted,
             reason: accepted
                 ? 'the placement check accepts a shape the runtime cannot lay out'

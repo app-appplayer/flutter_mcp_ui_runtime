@@ -716,7 +716,7 @@ class ClientResourceResolver {
       }
 
       final cacheKey = '$_cachePrefix$key';
-      return _prefs!.remove(cacheKey);
+      return await _prefs!.remove(cacheKey);
     } catch (_) {
       return false;
     }

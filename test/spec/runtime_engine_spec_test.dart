@@ -1226,46 +1226,69 @@ void main() {
   // TC-270~280: v1.1 Conformance
   // ---------------------------------------------------------------------------
   group('TC-270~280: Runtime conformance', () {
-    // TC-278: DSL version stamp — parsed onto UIDefinition but no feature
-    // gating (runtime handles the single canonical DSL). Real version
-    // negotiation logic is to be reintroduced only when a breaking-change
-    // pivot requires it.
-    test('TC-278: default stamp is current when absent', () {
+    // TC-278: the root `version` is the DSL version the document declares,
+    // resolved per spec §1.7.1.
+    test('TC-278: an absent stamp resolves to 1.0', () {
       final def = UIDefinition.fromJson({
         'type': 'page',
+        'content': {'type': 'text', 'content': 'Hello'},
+      });
+      expect(def.dslVersion, equals('1.0'));
+    });
+
+    test('TC-278: a declared DSL version is kept and round-trips', () {
+      for (final v in ['1.0', '1.1', '1.2', '1.3', '1.4']) {
+        final def = UIDefinition.fromJson({
+          'type': 'page',
+          'version': v,
+          'content': {'type': 'text', 'content': 'Hello'},
+        });
+        expect(def.dslVersion, equals(v), reason: v);
+        expect(def.toJson()['version'], equals(v), reason: v);
+      }
+    });
+
+    test('TC-278: an application release number resolves to 1.0', () {
+      for (final v in ['0.3.0', '9.9', '2.0.0']) {
+        final def = UIDefinition.fromJson({
+          'type': 'page',
+          'version': v,
+          'content': {'type': 'text', 'content': 'Hello'},
+        });
+        expect(def.dslVersion, equals('1.0'), reason: v);
+      }
+    });
+
+    test('TC-278: a later minor resolves to current (§1.7.2)', () {
+      final def = UIDefinition.fromJson({
+        'type': 'page',
+        'version': '1.5',
         'content': {'type': 'text', 'content': 'Hello'},
       });
       expect(def.dslVersion, equals(MCPUIDSLVersion.current));
     });
 
-    test('TC-278: explicit current stamp rounds-trips', () {
+    test('TC-278: root version never becomes app metadata version', () {
       final def = UIDefinition.fromJson({
-        'type': 'page',
-        'version': '1.3',
-        'content': {'type': 'text', 'content': 'Hello'},
+        'type': 'application',
+        'version': '1.4',
+        'id': 'com.example.air',
+        'description': 'Air monitor',
+        'routes': {'/': 'ui://pages/home'},
       });
-      expect(def.dslVersion, equals('1.3'));
-      expect(def.toJson()['version'], equals('1.3'));
+      final app = ApplicationDefinition.fromUIDefinition(def);
+      expect(app.version, equals('1.4'));
+      expect(app.metadata, isNotNull);
+      expect(app.metadata!.version, isEmpty);
     });
 
-    test('TC-278: unknown stamp falls back to current', () {
+    test('TC-278: application without version declares 1.0', () {
       final def = UIDefinition.fromJson({
-        'type': 'page',
-        'version': '9.9',
-        'content': {'type': 'text', 'content': 'Hello'},
+        'type': 'application',
+        'routes': {'/': 'ui://pages/home'},
       });
-      expect(def.dslVersion, equals(MCPUIDSLVersion.current));
-    });
-
-    test('TC-278: historical 1.1 stamp collapses to current', () {
-      // Older documents pre-dating the 1.3 canonical form are accepted
-      // but normalised — the runtime has no separate 1.1 behaviour.
-      final def = UIDefinition.fromJson({
-        'type': 'page',
-        'version': '1.1',
-        'content': {'type': 'text', 'content': 'Hello'},
-      });
-      expect(def.dslVersion, equals(MCPUIDSLVersion.current));
+      expect(ApplicationDefinition.fromUIDefinition(def).version,
+          equals(MCPUIDSLVersion.minimum));
     });
 
     test('TC-270: Runtime initializes with stamped definition', () async {

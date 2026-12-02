@@ -1,3 +1,56 @@
+## [0.9.0] - 2026-11-30
+
+### Breaking (behaviour)
+- `UIDefinition.dslVersion` resolves per spec §1.7.1 through core 0.7.0: an
+  absent or unrecognised root `version` is `1.0` (it was `1.4`), and `1.0`–`1.2`
+  keep their stamp.
+- The root `version` is never treated as the application's release number
+  (spec §11.6.2):
+  - `BundleUiReadAdapter.toDefinition` no longer copies the manifest's release
+    number into the definition's `version`; the inline form declares `1.0`.
+    The release number is served by `toAppInfo`.
+  - Metadata read from the definition root (`appMetadata`) no longer carries
+    the root `version`; the release number arrives with `ui://app/info`.
+- `ApplicationDefinition.version` defaults to `1.0` when the definition
+  declares none (it was `1.0.0`).
+
+### Added
+- A root `version` that is not a DSL version this runtime implements is
+  logged as a warning (resolved value and where a release number belongs);
+  the document still opens.
+- `chart` (`line` · `area` · `bar`) and `graph` read the value axis, joins,
+  markers and references of spec §10.2.1: `yAxis` `min` · `max` · `minSpan` ·
+  `unit`, `curve` (`linear` · `monotone` · `step`), `points` (`all` · `none` ·
+  `last`), `pointRadius`, `referenceLines`, `referenceBands`. `chart` takes
+  them in `options` (and per dataset for `curve` · `points` · `pointRadius`),
+  `graph` as top-level properties. Both draw through one implementation.
+  Without them a chart draws as before.
+
+### Fixed
+- `chart` redraws when its values change and their count does not (a rolling
+  buffer). It compared only counts and flags, so a live series kept showing
+  the values it first drew.
+- `graph` draws `area` and `scatter` (both declared, neither drawn), and a
+  single value no longer divides by zero.
+- `slider`, `datePicker` and `timePicker` draw `label` as the field label
+  above the control (spec §2.6). The slider passed it to the value indicator
+  shown only while dragging, and the pickers showed it only until a value was
+  set. The slider's indicator now shows the value.
+- A responsive value carrying only `default` (`columns: {default: 3}`) is
+  resolved (§14.2.1 step 3); it was ignored and the slot took its own default.
+- The app cache no longer reads the root `version` as a release number: a
+  definition alone carries none (spec §11.6.3), so `CachedApp.version` is empty
+  for it and `isUpdateAvailable` reports no update when either side is unknown
+  (it compared DSL versions as release numbers, defaulting to `1.0.0`).
+- `runtimePackageVersion` (the conformance claim's implementation version) is
+  `0.9.0`.
+- Examples declare the DSL version (`1.4`) in the application `version`.
+- `client://temp` test no longer shares a file name with another test file
+  running in parallel.
+
+### Changed
+- `flutter_mcp_ui_core` floor raised to `^0.7.0`.
+
 ## [0.8.9] - 2026-11-10
 
 ### Fixed

@@ -89,7 +89,9 @@ void main() {
       final result = await adapter.toDefinition(bundle);
       expect(result.success, isTrue);
       expect(result.data!['title'], equals('My App'));
-      expect(result.data!['version'], equals('1.0.0'));
+      // Inline-form definition declares DSL 1.0; the manifest's release
+      // number is not copied into it (spec §11.6.2).
+      expect(result.data!['version'], equals('1.0'));
       expect(result.data!['id'], equals('com.example.app'));
       expect(result.data!['description'], equals('Test app'));
       expect(result.data!['category'], equals('productivity'));
@@ -111,7 +113,9 @@ void main() {
       final result = await adapter.toDefinition(bundle);
       expect(result.success, isTrue);
       expect(result.data!['title'], equals('My App'));
-      expect(result.data!['version'], equals('1.0.0'));
+      // Inline-form definition declares DSL 1.0; the manifest's release
+      // number is not copied into it (spec §11.6.2).
+      expect(result.data!['version'], equals('1.0'));
       expect(result.data!['description'], equals('Test'));
       expect(result.data!['category'], equals('productivity'));
     });
@@ -168,7 +172,9 @@ void main() {
       final result = await adapter.toDefinition(bundle);
       expect(result.success, isTrue);
       expect(result.data!['title'], equals('Minimal'));
-      expect(result.data!['version'], equals('0.1.0'));
+      // Inline-form definition declares DSL 1.0; the manifest's release
+      // number is not copied into it (spec §11.6.2).
+      expect(result.data!['version'], equals('1.0'));
       expect(result.data!.containsKey('description'), isFalse);
       expect(result.data!.containsKey('category'), isFalse);
       expect(result.data!.containsKey('publisher'), isFalse);
@@ -729,7 +735,9 @@ void main() {
       final result = await adapter.toDefinition(bundle);
       expect(result.success, isTrue);
       expect(result.data!['title'], equals('Minimal'));
-      expect(result.data!['version'], equals('1.0.0'));
+      // Inline-form definition declares DSL 1.0; the manifest's release
+      // number is not copied into it (spec §11.6.2).
+      expect(result.data!['version'], equals('1.0'));
       // No null keys should be emitted for optional fields
       expect(result.data!.containsKey('icon'), isFalse);
       expect(result.data!.containsKey('splash'), isFalse);
@@ -1038,7 +1046,9 @@ void main() {
       expect(result.success, isTrue);
       expect(result.warnings, isNull);
       expect(result.data!['title'], equals('V1 App'));
-      expect(result.data!['version'], equals('1.0.0'));
+      // Inline-form definition declares DSL 1.0; the manifest's release
+      // number is not copied into it (spec §11.6.2).
+      expect(result.data!['version'], equals('1.0'));
       expect(result.data!['description'], equals('A v1.0 application'));
       // v1.2 fields should be absent
       expect(result.data!.containsKey('icon'), isFalse);
@@ -1095,7 +1105,10 @@ void main() {
 
       // Step 3: Verify key fields are preserved through round-trip
       expect(readResult.data!['title'], equals('Round Trip App'));
-      expect(readResult.data!['version'], equals('2.0.0'));
+      // The release number travels in the manifest / ui://app/info, not in
+      // the definition's DSL version (spec §11.6.2).
+      expect(readResult.data!['version'], equals('1.0'));
+      expect((await adapter.toAppInfo(bundle)).data!['version'], equals('2.0.0'));
       expect(readResult.data!['id'], equals('com.example.roundtrip'));
       expect(readResult.data!['description'], equals('Testing round-trip'));
       expect(readResult.data!['category'], equals('productivity'));

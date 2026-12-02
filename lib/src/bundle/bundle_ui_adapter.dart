@@ -237,7 +237,9 @@ class BundleUiReadAdapter implements UiPort {
 
     final appDef = core.ApplicationDefinition(
       title: manifest.name,
-      version: manifest.version,
+      // DSL version, not the manifest's release number (spec §11.6.2). The
+      // inline form declares none, so it is judged as 1.0 (§1.7.1).
+      version: core.MCPUIDSLVersion.minimum,
       initialRoute: routes.keys.isNotEmpty ? routes.keys.first : '/',
       routes: routes,
       // Legacy-form adapter: it reads the deprecated inline fields precisely so
@@ -294,7 +296,9 @@ class BundleUiReadAdapter implements UiPort {
   ) {
     result['type'] ??= 'application';
     result['title'] ??= manifest.name;
-    result['version'] ??= manifest.version;
+    // `version` is not filled: the manifest's is the release number, the
+    // root's is the DSL version, and neither is filled from the other
+    // (spec §11.6.2). The release number is served by [toAppInfo].
     result['id'] ??= manifest.id;
     if (manifest.description != null) {
       result['description'] ??= manifest.description;

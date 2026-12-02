@@ -59,12 +59,15 @@ class CacheManager {
     return null;
   }
 
-  /// Checks if a newer version is available
+  /// Checks if a newer release is available. Both sides must carry a
+  /// release number; an empty one (unknown — the definition alone carries
+  /// none, spec §11.6.3) never reports an update.
   bool isUpdateAvailable(String domain, String id, String currentVersion) {
     final key = '$domain:$id';
     final cached = _appCache[key];
 
     if (cached == null) return false;
+    if (cached.version.isEmpty || currentVersion.isEmpty) return false;
 
     return _compareVersions(cached.version, currentVersion) > 0;
   }
@@ -277,6 +280,10 @@ class CachedApp {
 
   final String id;
   final String domain;
+
+  /// The application's release number, or empty when unknown. A definition
+  /// carries none of its own: its root `version` is the DSL version (spec
+  /// §11.6.2), so it is never read here.
   final String version;
   final Map<String, dynamic> definition;
   final DateTime cachedAt;
@@ -297,7 +304,8 @@ class CachedApp {
       return CachedApp(
         id: definition['id']?.toString() ?? 'unknown',
         domain: definition['domain']?.toString() ?? 'unknown',
-        version: definition['version']?.toString() ?? '1.0.0',
+        // The root `version` is the DSL version, not a release number.
+        version: '',
         definition: definition,
         cachedAt: DateTime.now(),
       );
@@ -309,7 +317,7 @@ class CachedApp {
     return CachedApp(
       id: config['id']?.toString() ?? 'unknown',
       domain: config['domain']?.toString() ?? 'unknown',
-      version: config['version']?.toString() ?? '1.0.0',
+      version: config['version']?.toString() ?? '',
       definition: definition,
       cachedAt: DateTime.now(),
       cachePolicy: config['cachePolicy'] is Map

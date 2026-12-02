@@ -119,7 +119,8 @@ void main() {
       }));
 
       expect(result.data!['title'], 'Snapshot App');
-      expect(result.data!['version'], '2.1.0');
+      // The manifest's release number is not the DSL version (spec §11.6.2).
+      expect(result.data!.containsKey('version'), isFalse);
       expect(result.data!['id'], 'com.example.app');
       expect(result.data!['description'], 'from the manifest');
       expect(result.data!['category'], 'productivity',

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../../renderer/render_context.dart';
 import '../widget_factory.dart';
+import 'field_label.dart';
 
 /// Factory for DatePicker widgets (as a button that shows date picker)
 class DatePickerWidgetFactory extends WidgetFactory {
@@ -11,9 +12,12 @@ class DatePickerWidgetFactory extends WidgetFactory {
     final properties = extractProperties(definition);
 
     // Extract properties
-    final label = properties['label'] != null
-        ? context.resolve<String?>(properties['label']) ?? 'Select Date'
-        : 'Select Date';
+    // `label` is the field label, drawn above the button and kept while a
+    // value is shown; the button carries the value, or a prompt while empty.
+    final fieldLabel = properties['label'] != null
+        ? context.resolve<String?>(properties['label'])
+        : null;
+    const label = 'Select Date';
     final initialDate = properties['initialDate'] != null
         ? DateTime.parse(properties['initialDate'])
         : DateTime.now();
@@ -62,6 +66,7 @@ class DatePickerWidgetFactory extends WidgetFactory {
               ? _formatDate(selectedDate, dateFormat)
               : label,
           icon: iconData,
+          tooltip: fieldLabel,
           onPressed: () async {
             final picked = await showDatePicker(
               context: buildContext,
@@ -95,7 +100,8 @@ class DatePickerWidgetFactory extends WidgetFactory {
       },
     );
 
-    return applyCommonWrappers(datePicker, properties, context);
+    return applyCommonWrappers(
+        withFieldLabel(datePicker, fieldLabel), properties, context);
   }
 
   Widget _buildButton({
@@ -103,6 +109,7 @@ class DatePickerWidgetFactory extends WidgetFactory {
     required String label,
     required IconData icon,
     required VoidCallback onPressed,
+    String? tooltip,
   }) {
     switch (variant) {
       case 'elevated':
@@ -127,7 +134,8 @@ class DatePickerWidgetFactory extends WidgetFactory {
         return IconButton(
           onPressed: onPressed,
           icon: Icon(icon),
-          tooltip: label,
+          // The icon form names the field in its tooltip.
+          tooltip: tooltip ?? label,
         );
     }
   }

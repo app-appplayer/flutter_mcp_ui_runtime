@@ -143,11 +143,14 @@ void main() {
 
   group('client://temp', () {
     test('writes and reads back through the same name', () async {
-      final written =
-          await resolver.write('client://temp/scratch.txt', 'scratch');
+      // client://temp is one directory shared by every test file running in
+      // parallel; a name no other file uses keeps this read its own write.
+      final written = await resolver.write(
+          'client://temp/resource_refusals_scratch.txt', 'scratch');
       expect(written.success, isTrue);
 
-      final read = await resolver.resolve('client://temp/scratch.txt');
+      final read = await resolver
+          .resolve('client://temp/resource_refusals_scratch.txt');
       expect(read.success, isTrue);
       expect(read.content, 'scratch');
       expect(read.type, 'temp');

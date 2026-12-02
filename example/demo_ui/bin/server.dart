@@ -141,7 +141,7 @@ void _registerPages(Server server, ShowcaseState state, RealtimeManager realtime
 Map<String, dynamic> _appDefinition(RealtimeManager realtime) => {
       'type': 'application',
       'title': 'UI Showcase',
-      'version': '1.0.0',
+      'version': '1.4',
       'initialRoute': '/layout',
       'theme': showcaseTheme(),
       'dashboard': dashboardDefinition(),

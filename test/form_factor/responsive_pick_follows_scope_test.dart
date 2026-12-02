@@ -115,10 +115,17 @@ void main() {
     expect(
         await pick(tester, const <String, dynamic>{'default': 0},
             width: 400, pinned: FormFactor.embedded),
+        0,
+        reason: '`{default: 0}` alone is a responsive object (§14.2): the '
+            'picker is asked only for scalar slots, where an object can mean '
+            'nothing else, and §14.2.1 step 3 resolves it to its default');
+
+    expect(
+        await pick(tester, const <String, dynamic>{'default': 0, 'other': 1},
+            width: 400, pinned: FormFactor.embedded),
         isNull,
-        reason: 'a map with no form-factor key at all is not a responsive map '
-            '— `default` alone is an ordinary field name, and picking it '
-            'would rewrite documents that happen to use the word');
+        reason: 'a key that is neither a form-factor label nor `default` '
+            'makes it an ordinary object');
 
     expect(
         await pick(tester, const <String, dynamic>{'large': 32},

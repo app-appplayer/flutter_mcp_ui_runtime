@@ -3,6 +3,7 @@ import '../assets/asset_resolver.dart';
 import '../capabilities/media_registry.dart';
 import '../capabilities/runtime_capabilities.dart';
 import 'dart:convert';
+import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart' as core show MCPUIDSLVersion;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import '../renderer/render_context.dart';
@@ -410,6 +411,18 @@ class RuntimeEngine with ChangeNotifier {
   ) async {
     // Parse UI definition
     _parsedUIDefinition = UIDefinition.fromJson(definition);
+
+    // A declared `version` that is not a DSL version is reported, never
+    // rejected (spec §1.7.1 · §1.7.5); the document opens as `1.0`.
+    final declared = definition['version'];
+    if (declared != null &&
+        (declared is! String ||
+            !core.MCPUIDSLVersion.isCompatible(declared.trim()))) {
+      _logger.warning(
+          'version "$declared" is not a DSL version this runtime implements; '
+          'resolved as ${_parsedUIDefinition!.dslVersion} (spec §1.7.1). '
+          'An application release number belongs in ui://app/info.');
+    }
 
     // Store the appropriate UI definition based on type
     if (_parsedUIDefinition!.type == UIDefinitionType.page) {
@@ -1218,9 +1231,11 @@ class RuntimeEngine with ChangeNotifier {
       if (definition['type'] == 'application') {
         final domain = definition['domain'] as String?;
         final id = definition['id'] as String?;
-        final version = definition['version'] as String?;
+        // The definition carries no release number of its own: its root
+        // `version` is the DSL version (spec §11.6.2 · §11.6.3).
+        const version = '';
 
-        if (domain == null || id == null || version == null) {
+        if (domain == null || id == null) {
           return null;
         }
 
