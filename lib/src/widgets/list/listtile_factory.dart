@@ -47,7 +47,9 @@ class ListTileWidgetFactory extends WidgetFactory {
     Widget? titleWidget;
     if (titleProp != null) {
       if (titleProp is String) {
-        titleWidget = Text(context.resolve(titleProp) ?? titleProp);
+        // An unresolved binding is null and reads as "" in text (§3.3); the
+        // raw `{{item.email}}` is never what the author meant to show.
+        titleWidget = Text('${context.resolve<dynamic>(titleProp) ?? ''}');
       } else if (titleProp is Map<String, dynamic>) {
         titleWidget = context.renderer.renderWidget(titleProp, context);
       }
@@ -57,7 +59,7 @@ class ListTileWidgetFactory extends WidgetFactory {
     Widget? subtitleWidget;
     if (subtitleProp != null) {
       if (subtitleProp is String) {
-        subtitleWidget = Text(context.resolve(subtitleProp) ?? subtitleProp);
+        subtitleWidget = Text('${context.resolve<dynamic>(subtitleProp) ?? ''}');
       } else if (subtitleProp is Map<String, dynamic>) {
         subtitleWidget = context.renderer.renderWidget(subtitleProp, context);
       }

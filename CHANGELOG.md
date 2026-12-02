@@ -1,3 +1,31 @@
+## [0.9.2] - 2026-12-02
+
+### Fixed
+- `numberField.thousandSeparator` takes `string | boolean` (spec §2.6.12):
+  `true` groups with `,`, a string is the separator, `false` leaves the
+  digits ungrouped. `true` was used as the separator text, so 1250.5 showed
+  as `1true250.50`.
+- `numberStepper` reads its `binding` (§2.6.0). It only wrote it, so a stepper
+  bound to a value showed `0`, below its own `min`. With nothing bound and no
+  `value` it starts at `min`, or `0` without one.
+- One §2.6.0 rule for every input widget: the bound path is shown, an explicit
+  `value` + `onChange` pair wins over it, and the declared `value` stands
+  while the path is empty. `numberField`, `numberStepper`, `rating`,
+  `rangeSlider`, `checkbox`, `toggle` and `textInput` each had their own
+  reading; `textInput` dropped the declared value under an empty path and
+  ignored the explicit pair, the others ignored one of the three.
+- `listItem` `title` / `subtitle` show an unresolved binding as empty
+  (§3.3). They fell back to the raw expression, so a row without `email`
+  showed `{{item.email}}`.
+- `lottieAnimation` and `map` keep their declared `width` / `height` as empty
+  space when the host supplies no surface (their `width` / `height` are fixed
+  sizes). They collapsed to
+  nothing, so the page laid out differently with and without the capability.
+- `runtimePackageVersion` (the conformance claim's implementation version) is `0.9.2`.
+
+### Changed
+- `flutter_mcp_ui_core` floor raised to `^0.7.1`.
+
 ## [0.9.1] - 2026-12-02
 
 ### Changed

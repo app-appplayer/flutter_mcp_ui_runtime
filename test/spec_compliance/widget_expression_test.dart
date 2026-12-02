@@ -79,6 +79,8 @@ const _notDrawnInline = <String, String>{
   'pageView': 'shows the current page only',
   'carousel': 'shows the current slide only',
   'conditional': 'shows one branch',
+  'mediaQuery': 'shows the branch the screen size selects',
+  'layoutBuilder': 'shows the layout the width selects',
   'errorBoundary': 'shows its child until an error occurs',
   'errorRecovery': 'shows its child until an error occurs',
   'offlineFallback': 'shows its child while online',

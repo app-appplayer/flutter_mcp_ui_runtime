@@ -355,6 +355,38 @@ abstract class WidgetFactory {
   String? stringOf(dynamic raw, RenderContext context) =>
       readString(raw, context);
 
+  /// The value an input widget shows, by the §2.6.0 wiring rules.
+  ///
+  /// `binding` is two-way, so the bound path is read first. An explicit
+  /// `value` + `onChange` (or legacy `change`) pair opts out of the
+  /// shorthand and wins. When the path holds nothing yet, the declared
+  /// `value` still stands (the "missing state" clause). [valueKeys] lists
+  /// the property names read as the declared value, canonical first.
+  Object? boundValueOf(
+    Map<String, dynamic> properties,
+    RenderContext context, {
+    List<String> valueKeys = const ['value'],
+    List<String> bindingKeys = const ['binding'],
+  }) {
+    Object? declaredRaw;
+    for (final key in valueKeys) {
+      declaredRaw = properties[key];
+      if (declaredRaw != null) break;
+    }
+    String? path;
+    for (final key in bindingKeys) {
+      path = stringOf(properties[key], context);
+      if (path != null) break;
+    }
+    final hasExplicitPair = declaredRaw != null &&
+        (properties['onChange'] ?? properties['change']) != null;
+    if (path != null && !hasExplicitPair) {
+      final bound = context.getState<dynamic>(path);
+      if (bound != null) return bound;
+    }
+    return declaredRaw == null ? null : context.resolve<dynamic>(declaredRaw);
+  }
+
   /// An `Action` slot as the list of actions to run.
   ///
   /// The slot accepts one action, a list of them, or a binding resolving to

@@ -37,6 +37,8 @@ class LottieAnimationWidgetFactory extends WidgetFactory {
       capability: RuntimeCapability.lottie,
       onError: actionOf(properties['onError'], context),
       renderContext: context,
+      width: dimensionOf(properties['width'], context),
+      height: dimensionOf(properties['height'], context),
     );
   }
 }

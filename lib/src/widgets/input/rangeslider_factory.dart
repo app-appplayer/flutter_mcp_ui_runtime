@@ -12,9 +12,9 @@ class RangeSliderWidgetFactory extends WidgetFactory {
     // Binding shorthand — read from state path if set.
     final binding = (stringOf(properties['binding'], context)) ??
         (stringOf(properties['bindTo'], context));
-    final dynamic rawValue = binding != null
-        ? context.getState(binding)
-        : context.resolve(properties['value'] ?? properties['values']);
+    final dynamic rawValue = boundValueOf(properties, context,
+        valueKeys: const ['value', 'values'],
+        bindingKeys: const ['binding', 'bindTo']);
     final values = _parseRangeValues(rawValue) ?? const RangeValues(0.2, 0.8);
     final min = numberOf(properties['min'], context) ?? 0.0;
     final max = numberOf(properties['max'], context) ?? 1.0;

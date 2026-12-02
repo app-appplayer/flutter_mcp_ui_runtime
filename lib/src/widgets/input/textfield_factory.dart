@@ -524,18 +524,13 @@ class _DebouncedTextFieldState extends State<_DebouncedTextField> {
     // `TextField` returned null and the `!` threw, so *any* field declaring
     // `debounce` took the page down with a null-check error the author could
     // not connect to the property they had just added.
-    final properties = widget.context.renderer.widgetRegistry
-        .get('textInput')!
-        .extractProperties(widget.definition);
+    final factory = widget.context.renderer.widgetRegistry.get('textInput')!;
+    final properties = factory.extractProperties(widget.definition);
 
-    // Get initial value
-    final bindingPath = readString(properties['binding'], widget.context);
-    String initialValue = '';
-    if (bindingPath != null) {
-      initialValue = widget.context.getState(bindingPath)?.toString() ?? '';
-    } else {
-      initialValue = widget.context.resolve<String>(properties['value'] ?? '');
-    }
+    // §2.6.0: the bound path, unless an explicit value + onChange pair opts
+    // out; the declared value while the path is still empty.
+    final initialValue =
+        factory.boundValueOf(properties, widget.context)?.toString() ?? '';
 
     _controller = TextEditingController(text: initialValue);
     _lastValue = initialValue;
@@ -550,13 +545,10 @@ class _DebouncedTextFieldState extends State<_DebouncedTextField> {
   void didUpdateWidget(covariant _DebouncedTextField oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (_debouncer.isActive) return;
-    final properties = widget.context.renderer.widgetRegistry
-        .get('textInput')!
-        .extractProperties(widget.definition);
-    final bindingPath = readString(properties['binding'], widget.context);
-    final external = bindingPath != null
-        ? widget.context.getState(bindingPath)?.toString() ?? ''
-        : widget.context.resolve<String>(properties['value'] ?? '');
+    final factory = widget.context.renderer.widgetRegistry.get('textInput')!;
+    final properties = factory.extractProperties(widget.definition);
+    final external =
+        factory.boundValueOf(properties, widget.context)?.toString() ?? '';
     if (external == _controller.text) return;
     _lastValue = external;
     _controller.value = TextEditingValue(
@@ -673,14 +665,10 @@ class _StatefulTextFieldState extends State<_StatefulTextField> {
         as TextFieldWidgetFactory;
     final properties = factory.extractProperties(widget.definition);
 
-    // Get initial value from binding or value property
-    final bindingPath = readString(properties['binding'], widget.context);
-    String initialValue = '';
-    if (bindingPath != null) {
-      initialValue = widget.context.getState(bindingPath)?.toString() ?? '';
-    } else {
-      initialValue = widget.context.resolve<String>(properties['value'] ?? '');
-    }
+    // §2.6.0: the bound path, unless an explicit value + onChange pair opts
+    // out; the declared value while the path is still empty.
+    final initialValue =
+        factory.boundValueOf(properties, widget.context)?.toString() ?? '';
 
     _currentValue = initialValue;
     _controller = TextEditingController(text: initialValue);
@@ -695,13 +683,8 @@ class _StatefulTextFieldState extends State<_StatefulTextField> {
     final properties = factory.extractProperties(widget.definition);
 
     // Check if value from state has changed
-    final bindingPath = readString(properties['binding'], widget.context);
-    String newValue = '';
-    if (bindingPath != null) {
-      newValue = widget.context.getState(bindingPath)?.toString() ?? '';
-    } else {
-      newValue = widget.context.resolve<String>(properties['value'] ?? '');
-    }
+    final newValue =
+        factory.boundValueOf(properties, widget.context)?.toString() ?? '';
 
     // Only update controller if value actually changed from external source
     if (newValue != _currentValue && newValue != _controller.text) {

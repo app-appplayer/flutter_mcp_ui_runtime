@@ -12,9 +12,9 @@ class CheckboxWidgetFactory extends WidgetFactory {
     // Binding shorthand — read from state path if set.
     final binding = (stringOf(properties['binding'], context)) ??
         (stringOf(properties['bindTo'], context));
-    final bool value = binding != null
-        ? (context.getState(binding) as bool? ?? false)
-        : context.resolve<bool>(properties['value'] ?? false);
+    final bool value = boundValueOf(properties, context,
+            bindingKeys: const ['binding', 'bindTo']) as bool? ??
+        false;
     final label = stringOf(properties['label'], context);
     final enabled = boolOf(properties['enabled'], context) ?? true;
     final tristate = boolOf(properties['tristate'], context) ?? false;

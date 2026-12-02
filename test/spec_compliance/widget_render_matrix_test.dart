@@ -158,8 +158,17 @@ void main() {
       };
 
       final failures = <String>[];
+      if (target.examples.isEmpty) {
+        failures.add('the spec ships no example — every widget yaml carries '
+            'one that exercises its properties (widgets/README.md)');
+      }
       for (final entry in docs.entries) {
-        final problem = await _render(tester, target.type, entry.value);
+        final index = entry.key.startsWith('example_')
+            ? int.parse(entry.key.substring('example_'.length))
+            : -1;
+        final problem = await _render(tester, target.type, entry.value,
+            state: index >= 0 ? target.states[index] : null,
+            shows: index >= 0 ? target.shows[index] : const []);
         if (problem == null) continue;
         // A synthesized document that the schema rejects means this harness
         // could not guess a legal shape — not that the widget is broken. It
@@ -443,8 +452,10 @@ int _frameSeq = 0;
 Future<String?> _render(
   WidgetTester tester,
   String type,
-  Map<String, dynamic> fragment,
-) async {
+  Map<String, dynamic> fragment, {
+  Map<String, dynamic>? state,
+  List<String> shows = const [],
+}) async {
   final errors = <FlutterErrorDetails>[];
   final previous = FlutterError.onError;
   FlutterError.onError = (details) {
@@ -488,7 +499,7 @@ Future<String?> _render(
         'runtime': <String, dynamic>{
           'services': <String, dynamic>{
             'state': <String, dynamic>{
-              'initialState': _stateFor(document, type),
+              'initialState': state ?? _stateFor(document, type),
             },
           },
         },
@@ -535,6 +546,12 @@ Future<String?> _render(
   FlutterError.onError = previous;
 
   final rendered = _errorWidgetText(tester);
+  final leaked = _leakedValueText(tester);
+  final visible = _visibleText(tester);
+  final missing = [
+    for (final want in shows)
+      if (!visible.any((s) => s.contains(want))) want,
+  ];
 
   // Read the frame back before the runtime goes away.
   int painted = -1;
@@ -555,6 +572,11 @@ Future<String?> _render(
     return 'FlutterError: ${errors.first.exceptionAsString()}';
   }
   if (rendered != null) return 'error widget drawn: $rendered';
+  if (leaked != null) return 'raw value on screen: "$leaked"';
+  if (missing.isNotEmpty) {
+    return 'does not show ${missing.map((m) => '"$m"').join(', ')}; '
+        'on screen: ${visible.take(12).map((v) => '"$v"').join(', ')}';
+  }
   if (painted == 0) {
     // Built without complaint and left the page empty. That is the shape every
     // defect an author found on screen had: the widget was there, the property
@@ -577,6 +599,34 @@ String? _errorWidgetText(WidgetTester tester) {
       final widget = tester.widgetList<Text>(found).first;
       return widget.data ?? marker;
     }
+  }
+  return null;
+}
+
+/// "Drew something" is still not "drew the right thing": `thousandSeparator:
+/// true` painted `$1true250.50` and passed every pixel check here. A value an
+/// author never wrote as text — a boolean, null, an unresolved `{{…}}`, a Dart
+/// object's `toString` — reaching the screen is always a property read the
+/// wrong way, so any visible string carrying one fails the widget.
+final _rawValue = RegExp(
+    r'(^|[^A-Za-z])(true|false|null|NaN)([^A-Za-z]|$)|\{\{|\}\}|Instance of');
+
+List<String> _visibleText(WidgetTester tester) => <String>[
+      for (final t in tester.widgetList<Text>(find.byType(Text)))
+        t.data ?? t.textSpan?.toPlainText() ?? '',
+      for (final t in tester.widgetList<RichText>(find.byType(RichText)))
+        t.text.toPlainText(),
+      for (final f
+          in tester.widgetList<EditableText>(find.byType(EditableText)))
+        f.controller.text,
+    ];
+
+String? _leakedValueText(WidgetTester tester) {
+  for (final s in _visibleText(tester)) {
+    // `_stateFor` seeds every bound root with rows (`{id: r0, …}`) so lists
+    // have items; a text bound to such a root prints the harness's own value.
+    if (RegExp(r'id: r\d+, key: r\d+').hasMatch(s)) continue;
+    if (_rawValue.hasMatch(s)) return s;
   }
   return null;
 }
@@ -862,7 +912,9 @@ Map<String, dynamic> _asPage(String type, Map<String, dynamic> fragment) {
     };
   }
 
-  if (_needsFlexParent.contains(type)) {
+  // Only a fragment rooted at the widget needs the parent supplied; an
+  // example that already places it inside one keeps its own.
+  if (_needsFlexParent.contains(type) && kind == type) {
     return <String, dynamic>{
       'type': 'page',
       'content': <String, dynamic>{
@@ -872,7 +924,7 @@ Map<String, dynamic> _asPage(String type, Map<String, dynamic> fragment) {
       },
     };
   }
-  if (_needsStackParent.contains(type)) {
+  if (_needsStackParent.contains(type) && kind == type) {
     return <String, dynamic>{
       'type': 'page',
       'content': <String, dynamic>{
@@ -886,9 +938,16 @@ Map<String, dynamic> _asPage(String type, Map<String, dynamic> fragment) {
 }
 
 class _WidgetSpec {
-  _WidgetSpec(this.type, this.examples, this.minimal);
+  _WidgetSpec(this.type, this.examples, this.minimal,
+      {this.states = const [], this.shows = const []});
   final String type;
   final List<Map<String, dynamic>> examples;
+
+  /// Per example, the `state` it is drawn with (null: harness rows).
+  final List<Map<String, dynamic>?> states;
+
+  /// Per example, the strings its `shows` says must be on screen.
+  final List<List<String>> shows;
   final Map<String, dynamic>? minimal;
 }
 
@@ -912,6 +971,8 @@ List<_WidgetSpec> _loadRegistry(Directory dir) {
     if (type == null) continue;
 
     final examples = <Map<String, dynamic>>[];
+    final states = <Map<String, dynamic>?>[];
+    final shows = <List<String>>[];
     final rawExamples = doc['examples'];
     if (rawExamples is YamlList) {
       for (final e in rawExamples) {
@@ -924,7 +985,17 @@ List<_WidgetSpec> _loadRegistry(Directory dir) {
         if (dsl is! String) continue;
         try {
           final decoded = jsonDecode(dsl);
-          if (decoded is Map<String, dynamic>) examples.add(decoded);
+          if (decoded is Map<String, dynamic>) {
+            examples.add(decoded);
+            final rawState = example['state'];
+            states.add(rawState is String
+                ? (jsonDecode(rawState) as Map).cast<String, dynamic>()
+                : null);
+            shows.add([
+              for (final v in (example['shows'] as YamlList?) ?? const [])
+                v.toString(),
+            ]);
+          }
         } on FormatException {
           // A malformed example is the example's problem, and
           // `validate_examples` already grades it.
@@ -932,7 +1003,8 @@ List<_WidgetSpec> _loadRegistry(Directory dir) {
       }
     }
 
-    out.add(_WidgetSpec(type, examples, _minimalDoc(type, doc['properties'])));
+    out.add(_WidgetSpec(type, examples, _minimalDoc(type, doc['properties']),
+        states: states, shows: shows));
   }
   out.sort((a, b) => a.type.compareTo(b.type));
   return out;

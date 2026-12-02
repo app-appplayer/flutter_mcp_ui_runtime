@@ -9,8 +9,13 @@ class NumberStepperWidgetFactory extends WidgetFactory {
   Widget build(Map<String, dynamic> definition, RenderContext context) {
     final properties = extractProperties(definition);
 
-    final value = context.resolve<num?>(properties['value']) ?? 0;
     final minValue = context.resolve<num?>(properties['min']);
+    // The bound path is the current value (§2.6.0); with nothing there yet the
+    // stepper starts at its declared value, else at `min`, else at 0.
+    final current = boundValueOf(properties, context);
+    final value = (current is num ? current : num.tryParse('${current ?? ''}')) ??
+        minValue ??
+        0;
     final maxValue = context.resolve<num?>(properties['max']);
     final step = context.resolve<num?>(properties['step']) ?? 1;
     final label = context.resolve<String?>(properties['label']);

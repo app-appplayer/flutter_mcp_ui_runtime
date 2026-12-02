@@ -32,11 +32,18 @@ class ReadBack {
     required this.stateValue,
     required this.extra,
     required this.read,
+    required this.declared,
+    required this.declaredShown,
   });
 
   final String type;
   final Object? stateValue;
   final Map<String, dynamic> extra;
+
+  /// A declared `value` different from [stateValue], and what the widget
+  /// shows for it — used by the precedence cases.
+  final Object? declared;
+  final Object? declaredShown;
 
   /// Pulls the displayed value out of the built tree.
   final Object? Function(WidgetTester tester) read;
@@ -54,6 +61,16 @@ Object? _checkboxValue(WidgetTester tester) =>
 Object? _textValue(WidgetTester tester) =>
     tester.widget<TextField>(find.byType(TextField).first).controller?.text;
 
+/// The number a stepper shows between its buttons.
+Object? _stepperNumber(WidgetTester tester) => tester
+    .widgetList<Text>(find.byType(Text))
+    .map((t) => t.data)
+    .firstWhere((d) => d != null && num.tryParse(d) != null, orElse: () => null);
+
+/// How many stars a rating fills.
+Object? _filledStars(WidgetTester tester) =>
+    find.byIcon(Icons.star).evaluate().length;
+
 Object? _rangeValues(WidgetTester tester) {
   final range = tester.widget<RangeSlider>(find.byType(RangeSlider)).values;
   return '${range.start}-${range.end}';
@@ -65,36 +82,64 @@ final List<ReadBack> cases = [
     stateValue: 30,
     extra: const {'min': 0, 'max': 100},
     read: _sliderValue,
+    declared: 70,
+    declaredShown: 70.0,
   ),
   ReadBack(
     type: 'rangeSlider',
     stateValue: {'start': 20, 'end': 60},
     extra: const {'min': 0, 'max': 100},
     read: _rangeValues,
+    declared: {'start': 10, 'end': 90},
+    declaredShown: '10.0-90.0',
   ),
   ReadBack(
     type: 'toggle',
     stateValue: true,
     extra: const {},
     read: _switchValue,
+    declared: false,
+    declaredShown: false,
   ),
   ReadBack(
     type: 'checkbox',
     stateValue: true,
     extra: const {},
     read: _checkboxValue,
+    declared: false,
+    declaredShown: false,
   ),
   ReadBack(
     type: 'textInput',
     stateValue: 'hanok',
     extra: const {},
     read: _textValue,
+    declared: 'giwa',
+    declaredShown: 'giwa',
   ),
   ReadBack(
     type: 'numberField',
     stateValue: 42,
     extra: const {},
     read: _textValue,
+    declared: 7,
+    declaredShown: '7',
+  ),
+  ReadBack(
+    type: 'numberStepper',
+    stateValue: 3,
+    extra: const {'min': 1},
+    read: _stepperNumber,
+    declared: 5,
+    declaredShown: '5',
+  ),
+  ReadBack(
+    type: 'rating',
+    stateValue: 3,
+    extra: const {},
+    read: _filledStars,
+    declared: 4,
+    declaredShown: 4,
   ),
 ];
 
@@ -106,6 +151,8 @@ final Map<String, Object?> expected = {
   'checkbox': true,
   'textInput': 'hanok',
   'numberField': '42',
+  'numberStepper': '3',
+  'rating': 3,
 };
 
 /// Input widgets §2.6.0 exempts from `binding`, with its reason.
@@ -133,10 +180,8 @@ const Map<String, String> elsewhere = {
   'autocomplete': 'combobox_test',
   'segmentedControl': 'segmented_control_test',
   'colorPicker': 'color_picker_test',
-  'rating': 'rating_test',
   'stepper': 'stepper_test (currentStep)',
   'steps': 'stepper_test',
-  'numberStepper': 'number_stepper_test',
   'otpInput': 'otp_input_test',
   'dateField': 'date_field_test',
   'timeField': 'time_field_test',
@@ -155,9 +200,14 @@ const Map<String, String> elsewhere = {
 };
 
 void main() {
-  Future<void> pumpWidgetFor(WidgetTester tester, ReadBack c) async {
+  Future<void> pumpWidgetFor(
+    WidgetTester tester,
+    ReadBack c, {
+    Map<String, dynamic>? state,
+    Map<String, dynamic> more = const {},
+  }) async {
     final stateManager = StateManager()
-      ..initialize(<String, dynamic>{'bound': c.stateValue});
+      ..initialize(state ?? <String, dynamic>{'bound': c.stateValue});
     final engine = BindingEngine();
     final actionHandler = ActionHandler();
     final registry = WidgetRegistry();
@@ -187,6 +237,7 @@ void main() {
               // put the state on screen.
               'binding': 'bound',
               ...c.extra,
+              ...more,
             },
             context,
           );
@@ -203,6 +254,37 @@ void main() {
         expect(c.read(tester), expected[c.type]);
       });
     }
+  });
+
+  group('§2.6.0 precedence — every input widget', () {
+    for (final c in cases) {
+      testWidgets('${c.type}: the bound path wins over a declared value',
+          (tester) async {
+        await pumpWidgetFor(tester, c, more: {'value': c.declared});
+        expect(c.read(tester), expected[c.type]);
+      });
+      testWidgets('${c.type}: the declared value stands when the path is unset',
+          (tester) async {
+        await pumpWidgetFor(tester, c,
+            state: const {}, more: {'value': c.declared});
+        expect(c.read(tester), c.declaredShown);
+      });
+      testWidgets('${c.type}: an explicit value + onChange pair wins',
+          (tester) async {
+        await pumpWidgetFor(tester, c, more: {
+          'value': c.declared,
+          'onChange': {'type': 'state', 'action': 'set', 'binding': 'other'},
+        });
+        expect(c.read(tester), c.declaredShown);
+      });
+    }
+
+    testWidgets('numberStepper starts at min when nothing is set',
+        (tester) async {
+      await pumpWidgetFor(tester, cases.firstWhere((c) => c.type == 'numberStepper'),
+          state: const {});
+      expect(_stepperNumber(tester), '1');
+    });
   });
 
   group('§2.6.0 precedence — binding beside value', () {

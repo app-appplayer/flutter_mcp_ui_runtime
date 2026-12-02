@@ -5,7 +5,9 @@ import '../capabilities/runtime_capabilities.dart';
 import '../renderer/render_context.dart';
 
 /// Draws nothing, and reports once that the behaviour this widget declares is
-/// not available here.
+/// not available here. The space the document declared (`width` / `height`)
+/// stays reserved, so the page lays out the same with or without the
+/// capability.
 ///
 /// A widget, not a bare `SizedBox`, because the report has to happen **after**
 /// the frame: firing the document's action during build throws, and catching
@@ -21,9 +23,15 @@ class CapabilityAbsent extends StatefulWidget {
     required this.capability,
     required this.onError,
     required this.renderContext,
+    this.width,
+    this.height,
   });
 
   final RuntimeCapability capability;
+
+  /// The declared size, kept as empty space.
+  final double? width;
+  final double? height;
 
   /// The document's declared error action, if it wrote one.
   final Map<String, dynamic>? onError;
@@ -61,7 +69,8 @@ class _CapabilityAbsentState extends State<CapabilityAbsent> {
   }
 
   @override
-  Widget build(BuildContext context) => const SizedBox.shrink();
+  Widget build(BuildContext context) =>
+      SizedBox(width: widget.width ?? 0, height: widget.height ?? 0);
 }
 
 /// Routes a hosted surface's events to the actions the document declared.

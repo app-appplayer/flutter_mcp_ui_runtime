@@ -21,12 +21,8 @@ class RatingFactory extends WidgetFactory {
   Widget build(Map<String, dynamic> definition, RenderContext context) {
     final properties = extractProperties(definition);
 
-    // Binding shorthand — read from state path when no
-    // explicit `value` is provided.
     final binding = stringOf(properties['binding'], context);
-    final dynamic rawValue = properties['value'] != null
-        ? context.resolve(properties['value'])
-        : (binding != null ? context.getState(binding) : null);
+    final dynamic rawValue = boundValueOf(properties, context);
     final value = (rawValue as num?)?.toDouble() ?? 0.0;
     // Canonical `max`; `maxRating` kept as legacy alias.
     final maxRating =

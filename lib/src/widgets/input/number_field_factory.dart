@@ -23,8 +23,14 @@ class NumberFieldFactory extends WidgetFactory {
     final decimalPlaces = dimensionOf(properties['decimalPlaces'], context)?.toInt();
     final effectiveDecimals = decimalPlaces ?? decimals;
     final format = readEnum(properties['format'], context);
-    final thousandSeparator =
-        stringOf(properties['thousandSeparator'], context) ?? '';
+    // `string | boolean`: a string is the separator, `true` groups with `,`,
+    // `false` (or nothing) leaves the digits ungrouped.
+    final rawSeparator = context.resolve<dynamic>(properties['thousandSeparator']);
+    final thousandSeparator = rawSeparator == true
+        ? ','
+        : rawSeparator is String
+            ? rawSeparator
+            : '';
     final enabled = context.resolve(properties['enabled'] ?? true) as bool;
     
     // Handle error property
@@ -38,11 +44,8 @@ class NumberFieldFactory extends WidgetFactory {
       errorText = null;
     }
 
-    // Binding shorthand — read from state path if set.
     final binding = stringOf(properties['binding'], context);
-    final currentValue = binding != null
-        ? context.getState(binding)
-        : context.resolve(properties['value']);
+    final currentValue = boundValueOf(properties, context);
 
     // Format the display value
     String displayValue = '';
