@@ -1,3 +1,9 @@
+## [0.9.1] - 2026-12-02
+
+### Changed
+- `mcp_bundle` floor raised to `^0.4.16` (expression integer literals are integers).
+- `runtimePackageVersion` (the conformance claim's implementation version) is `0.9.1`.
+
 ## [0.9.0] - 2026-11-30
 
 ### Breaking (behaviour)
