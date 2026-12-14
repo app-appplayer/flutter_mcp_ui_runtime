@@ -1498,14 +1498,25 @@ class StateActionExecutor extends ActionExecutor {
 
 /// Executes resource actions
 class ResourceActionExecutor extends ActionExecutor {
-  /// Per-context registry of live origin subscriptions, keyed by uri.
+  /// Live origin subscriptions, per scope, keyed by origin and uri.
   ///
   /// Held on the executor rather than the engine: the engine's registry is the
   /// app's own, and mixing the two would have an unsubscribe on one origin tear
   /// down another's watch of the same uri — two devices commonly serve the same
   /// resource name.
-  static final Map<String, void Function()> _originSubscriptions =
-      <String, void Function()>{};
+  ///
+  /// Per scope (its [StateManager]) as well: two embedded views of the same
+  /// definition — the outgoing and the incoming one when the tile is rebuilt,
+  /// or the same device shown twice — each hold their own watch. Keyed by
+  /// origin and uri alone, the incoming view's subscribe replaced the outgoing
+  /// one's watch and the outgoing view's `onUnmount` then cancelled the
+  /// incoming one's, so the tile stopped updating with nothing reported.
+  static final Expando<Map<String, void Function()>> _originSubscriptions =
+      Expando<Map<String, void Function()>>('originSubscriptions');
+
+  static Map<String, void Function()> _subscriptionsOf(RenderContext context) =>
+      _originSubscriptions[context.stateManager] ??=
+          <String, void Function()>{};
 
   static String _originKey(Map<String, dynamic> origin, String uri) =>
       '${origin['connection']}|$uri';
@@ -1519,8 +1530,9 @@ class ResourceActionExecutor extends ActionExecutor {
   ) async {
     final key = _originKey(origin, uri);
 
+    final subscriptions = _subscriptionsOf(context);
     if (actionType == 'unsubscribe') {
-      _originSubscriptions.remove(key)?.call();
+      subscriptions.remove(key)?.call();
       return ActionResult.success();
     }
 
@@ -1561,12 +1573,12 @@ class ResourceActionExecutor extends ActionExecutor {
 
     // Re-subscribing the same uri replaces the previous watch rather than
     // stacking a second one, which would double every update.
-    _originSubscriptions.remove(key)?.call();
+    subscriptions.remove(key)?.call();
     try {
       final dispose = await watch(origin, uri, (contents) {
         context.setValue(binding, contents);
       });
-      _originSubscriptions[key] = dispose;
+      subscriptions[key] = dispose;
       return ActionResult.success();
     } catch (e) {
       _logger.error('Subscribe to "$uri" on origin $origin failed: $e');

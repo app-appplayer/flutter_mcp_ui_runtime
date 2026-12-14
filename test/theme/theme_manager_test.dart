@@ -54,12 +54,18 @@ void main() {
 
   group('TC-TH-03: mode selection', () {
     test('declared mode survives setTheme', () {
-      tm.setTheme({'mode': 'dark', 'color': {'primary': '#222222'}});
+      tm.setTheme({
+        'mode': 'dark',
+        'color': {'primary': '#222222'}
+      });
       expect(tm.themeMode, 'dark');
     });
 
     test('setThemeMode swaps the active mode without re-setting theme', () {
-      tm.setTheme({'mode': 'light', 'color': {'primary': '#AAAAAA'}});
+      tm.setTheme({
+        'mode': 'light',
+        'color': {'primary': '#AAAAAA'}
+      });
       expect(tm.themeMode, 'light');
 
       tm.setThemeMode('dark');
@@ -108,24 +114,31 @@ void main() {
     });
 
     test(
-      'flutterThemeMode honours host brightness even when bundle declares '
-      'an explicit non-system mode (policy change 2026-05-21 — '
-      'AppPlayer-class hosts are the system for embedded bundles, so a '
-      'host chrome toggle MUST flip the bundle. Without this the colour-'
-      'token path and MaterialApp.themeMode path dissonate and produce '
-      'the tab-cycle text-colour drift visible in dark mode only.)',
+      'flutterThemeMode keeps an explicit bundle mode under a host '
+      'brightness and follows the host for `system` (§5.2)',
       () {
-        tm.setTheme({'mode': 'dark', 'color': {'primary': '#222222'}});
+        tm.setTheme({
+          'mode': 'dark',
+          'color': {'primary': '#222222'}
+        });
         tm.setHostBrightness(Brightness.light);
-        expect(tm.flutterThemeMode, ThemeMode.light);
-
-        tm.setTheme({'mode': 'light', 'color': {'primary': '#AAAAAA'}});
-        tm.setHostBrightness(Brightness.dark);
         expect(tm.flutterThemeMode, ThemeMode.dark);
 
-        // Clearing the override falls back to the bundle's declared mode.
-        tm.setHostBrightness(null);
+        tm.setTheme({
+          'mode': 'light',
+          'color': {'primary': '#AAAAAA'}
+        });
+        tm.setHostBrightness(Brightness.dark);
         expect(tm.flutterThemeMode, ThemeMode.light);
+
+        tm.setTheme({
+          'mode': 'system',
+          'color': {'primary': '#AAAAAA'}
+        });
+        expect(tm.flutterThemeMode, ThemeMode.dark);
+
+        tm.setHostBrightness(null);
+        expect(tm.flutterThemeMode, ThemeMode.system);
       },
     );
 
@@ -288,7 +301,8 @@ void main() {
         'mode': 'dark',
         'color': {'seed': '#2196F3'},
       });
-      final lightFallback = ThemeManager.instance.toFlutterTheme(isDark: false)
+      final lightFallback = ThemeManager.instance
+          .toFlutterTheme(isDark: false)
           .colorScheme
           .surfaceContainerHigh;
       final darkResolved = tm.getColorValue('surfaceContainerHigh');

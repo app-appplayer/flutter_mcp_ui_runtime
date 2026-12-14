@@ -92,7 +92,8 @@ class RenderContext {
       resourceHandler: resourceHandler,
       localVariables: childVars,
       idPath: childPath,
-    )..definitionResolver = _definitionResolver
+    )
+      ..definitionResolver = _definitionResolver
       ..origin = origin;
   }
 
@@ -113,8 +114,10 @@ class RenderContext {
   /// context whose resolver was null, and `view` reported that the runtime does
   /// not implement the Composition Profile while the host had in fact claimed
   /// it. Two of the five construction sites had been missed.
-  Future<Map<String, dynamic>> Function(String ref, Map<String, dynamic> origin)?
-      get definitionResolver => _definitionResolver ?? renderer.definitionResolver;
+  Future<Map<String, dynamic>> Function(
+          String ref, Map<String, dynamic> origin)?
+      get definitionResolver =>
+          _definitionResolver ?? renderer.definitionResolver;
 
   set definitionResolver(
       Future<Map<String, dynamic>> Function(
@@ -123,8 +126,8 @@ class RenderContext {
     _definitionResolver = resolve;
   }
 
-  Future<Map<String, dynamic>> Function(String ref, Map<String, dynamic> origin)?
-      _definitionResolver;
+  Future<Map<String, dynamic>> Function(
+      String ref, Map<String, dynamic> origin)? _definitionResolver;
 
   /// The MCP origin this subtree runs against.
   ///
@@ -143,8 +146,8 @@ class RenderContext {
   /// normal path, which is correct for an unscoped tree and visibly wrong for
   /// a scoped one, so the caller reports rather than silently calling the
   /// app's own server with another device's tool name.
-  Future<dynamic> Function(
-          Map<String, dynamic> origin, String tool, Map<String, dynamic> params)?
+  Future<dynamic> Function(Map<String, dynamic> origin, String tool,
+          Map<String, dynamic> params)?
       get originToolCaller => renderer.originToolCaller;
 
   /// Watches a resource on the origin this subtree is scoped to. Reads through
@@ -202,6 +205,46 @@ class RenderContext {
     embedded.definitionResolver = definitionResolver;
     embedded.origin = origin;
     return embedded;
+  }
+
+  /// [buildContext] while its element is still in the tree, else null.
+  ///
+  /// A context is captured when a subtree is built, and a part that rebuilds
+  /// on its own later (a state stream, an embedded view) may still hold it
+  /// after that element was replaced. Reading `MediaQuery` through a dead
+  /// element throws, so every reader of the build context goes through here.
+  BuildContext? get liveBuildContext {
+    final ctx = buildContext;
+    return ctx != null && ctx.mounted ? ctx : null;
+  }
+
+  /// The same context drawn at [context] — same state, scope, variables and
+  /// origin, only the element it reads the tree through is replaced.
+  RenderContext withBuildContext(BuildContext context) {
+    if (identical(context, buildContext)) return this;
+    return RenderContext(
+      renderer: renderer,
+      stateManager: stateManager,
+      bindingEngine: bindingEngine,
+      actionHandler: actionHandler,
+      themeManager: themeManager,
+      i18nManager: i18nManager,
+      parentId: parentId,
+      buildContext: context,
+      engine: engine,
+      navigationHandler: navigationHandler,
+      resourceHandler: resourceHandler,
+      localVariables: localVariables,
+      idPath: _idPath,
+    )
+      ..definitionResolver = _definitionResolver
+      ..origin = origin;
+  }
+
+  /// The active form-factor label (§14.1.3), or null with no live context.
+  String? get formFactorName {
+    final ctx = liveBuildContext;
+    return ctx == null ? null : FormFactor.of(ctx).name;
   }
 
   /// Generate a unique ID for the current context
@@ -722,10 +765,9 @@ class RenderContext {
     // `default` when no class key is present, which is every class here.
     final onlyDefault = value.length == 1 && value.containsKey('default');
     if (!hasFf && !onlyDefault) return null;
-    final allKeysAllowed =
-        value.keys.every((k) => allowedKeys.contains(k));
+    final allKeysAllowed = value.keys.every((k) => allowedKeys.contains(k));
     if (!allKeysAllowed) return null;
-    final ctx = buildContext;
+    final ctx = liveBuildContext;
     final activeKey = ctx == null ? 'compact' : _formFactorKey(ctx);
     if (activeKey == 'embedded') {
       if (value.containsKey('embedded')) return value['embedded'];
@@ -753,6 +795,5 @@ class RenderContext {
   /// every `{compact: …, expanded: …}` value in the document went on being
   /// picked by the physical window width. `embedded` in particular could never
   /// be picked at all, because width alone never says it.
-  String _formFactorKey(BuildContext context) =>
-      FormFactor.of(context).name;
+  String _formFactorKey(BuildContext context) => FormFactor.of(context).name;
 }

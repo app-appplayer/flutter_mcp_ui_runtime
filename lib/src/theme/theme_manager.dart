@@ -13,10 +13,17 @@ import 'theme_builder.dart';
 /// focusRing, zIndex, component) plus its serialized JSON form for path-based
 /// resolution of `{{theme.*}}` bindings.
 ///
-/// Mode resolution: `light` / `dark` / `system`. In `system` mode the active
-/// scheme follows host brightness (an embedder may inject an override via
-/// [setHostBrightness] — useful when an outer launcher wants its own light/
-/// dark choice to win over a server app declaring `mode: 'system'`).
+/// Mode resolution (spec §5.2), one rule for every reader:
+///   1. the document's mode: when the declared `theme.mode` is a binding
+///      (`{{app.themeMode}}`), the state value it names — a value other than
+///      `light` / `dark` / `system` counts as `system`; otherwise the state
+///      key `theme.mode` when it holds one of those three (kept for bundles
+///      that already write it), else the declared literal;
+///   2. when that is `system`: the host's brightness ([setHostBrightness]),
+///      else the platform brightness.
+/// A host that is itself "the system" for its bundles (a player whose
+/// light/dark setting the bundle should follow) reports through
+/// [setHostBrightness]; a bundle that chose `light` or `dark` keeps it.
 class ThemeManager with ChangeNotifier {
   final MCPLogger _logger = MCPLogger('ThemeManager');
 
@@ -47,7 +54,7 @@ class ThemeManager with ChangeNotifier {
   /// declared definition value.
   StateManager? _stateManager;
 
-  /// Host-injected brightness override used to resolve `mode: 'system'`.
+  /// Host-injected brightness used to resolve `mode: 'system'`.
   Brightness? _hostBrightnessOverride;
 
   /// `true` once a bundle has supplied a theme via [setTheme] or
@@ -81,6 +88,13 @@ class ThemeManager with ChangeNotifier {
   /// Spec alias.
   String get currentMode => _themeMode;
 
+  /// `theme.breakpoints` (§5.10, §14.1.2): the width each form-factor class
+  /// starts at. Null when the document declares none.
+  Map<String, dynamic>? get breakpoints {
+    final value = getThemeValue('breakpoints');
+    return value is Map ? Map<String, dynamic>.from(value) : null;
+  }
+
   /// Effective mode after resolving `system` against host brightness.
   String get effectiveMode => _resolveEffectiveMode();
 
@@ -93,30 +107,14 @@ class ThemeManager with ChangeNotifier {
   /// toggles propagate. Without an override, falls back to OS platform
   /// brightness via [ThemeMode.system].
   ThemeMode get flutterThemeMode {
-    // Host brightness override wins unconditionally — kept in lockstep
-    // with [_resolveEffectiveMode]. Without this the two paths
-    // dissonate: `getColorValue` / `fingerprint` would honour the host
-    // pin (e.g. light) while `MaterialApp.themeMode` would still pick
-    // the bundle's declared dark — so `theme.color.onSurface` resolved
-    // to one brightness but the ambient ColorScheme came from the other,
-    // producing the "ambient onSurface flips between frames" race
-    // visible to the user as tab-cycle text-colour drift in dark mode.
-    if (_hostBrightnessOverride != null) {
-      return _hostBrightnessOverride == Brightness.dark
-          ? ThemeMode.dark
-          : ThemeMode.light;
+    // The same rule as [_resolveEffectiveMode]: the colour tokens and the
+    // ambient ColorScheme must come from one brightness, or text resolved
+    // through `theme.color.*` and the scheme around it disagree.
+    final requested = _requestedMode();
+    if (requested == 'system' && _hostBrightnessOverride == null) {
+      return ThemeMode.system;
     }
-    final resolved = (getThemeValue('mode') as String?) ?? _themeMode;
-    switch (resolved) {
-      case 'dark':
-        return ThemeMode.dark;
-      case 'light':
-        return ThemeMode.light;
-      case 'system':
-        return ThemeMode.system;
-      default:
-        return ThemeMode.system;
-    }
+    return _resolveEffectiveMode() == 'dark' ? ThemeMode.dark : ThemeMode.light;
   }
 
   /// Convert active definition into Flutter [ThemeData] for the active mode.
@@ -140,7 +138,7 @@ class ThemeManager with ChangeNotifier {
   String get fingerprint {
     final brightness = _resolveEffectiveMode();
     return '${identityHashCode(_themeData)}'
-        '|$_themeMode'
+        '|${_requestedMode()}'
         '|${_hostBrightnessOverride?.index ?? -1}'
         '|$brightness';
   }
@@ -187,7 +185,11 @@ class ThemeManager with ChangeNotifier {
   void setThemeDefinition(ThemeDefinition definition) {
     _definition = definition;
     _themeData = definition.toJson();
-    if (definition.mode != _themeMode) {
+    final binding = _modeBindingPath(definition.mode);
+    _modeBinding = binding;
+    if (binding != null) {
+      _themeMode = 'system';
+    } else if (definition.mode != _themeMode) {
       _themeMode = _validateMode(definition.mode);
     }
     _isCustomized = true;
@@ -198,30 +200,50 @@ class ThemeManager with ChangeNotifier {
   /// Set the theme mode (`light` / `dark` / `system`).
   void setThemeMode(String mode) {
     final validated = _validateMode(mode);
-    if (_themeMode == validated) return;
+    if (_themeMode == validated && _modeBinding == null) return;
     _themeMode = validated;
+    _modeBinding = null;
     notifyListeners();
+  }
+
+  /// The state path a declared `theme.mode` binding names, or null when the
+  /// mode is a literal.
+  String? _modeBinding;
+
+  static String? _modeBindingPath(String mode) {
+    final m = RegExp(r'^\{\{\s*([^{}]+?)\s*\}\}$').firstMatch(mode.trim());
+    return m?.group(1);
+  }
+
+  /// The value a declared mode binding resolves to now: application state is
+  /// stored without the `app.` prefix its binding is written with.
+  Object? _boundMode() {
+    final path = _modeBinding;
+    final state = _stateManager;
+    if (path == null || state == null) return null;
+    return state.get<dynamic>(path) ??
+        (path.startsWith('app.')
+            ? state.get<dynamic>(path.substring(4))
+            : null);
   }
 
   /// Spec alias.
   void setMode(String mode) => setThemeMode(mode);
 
-  /// Inject host brightness override. Wins unconditionally — see
-  /// [_resolveEffectiveMode]. Pass `null` to clear and fall back to
-  /// either the declared `_themeMode` or the platform brightness when
-  /// `_themeMode == 'system'`.
+  /// The host's brightness, used when the document's mode is `system`
+  /// (the host is the system its bundles follow). A document that chose
+  /// `light` or `dark` keeps its choice. Pass `null` to fall back to the
+  /// platform brightness.
   void setHostBrightness(Brightness? brightness) {
     if (_hostBrightnessOverride == brightness) return;
     _hostBrightnessOverride = brightness;
-    // Always notify — the override now affects the resolved mode
-    // unconditionally (not just when `_themeMode == 'system'`).
     notifyListeners();
   }
 
   /// Hook invoked when the OS platform brightness toggles. Only meaningful
-  /// when no host override is active and `mode: 'system'` is declared.
+  /// when the requested mode is `system` and no host brightness is set.
   void notifyBrightnessChanged() {
-    if (_themeMode != 'system' || _hostBrightnessOverride != null) return;
+    if (_requestedMode() != 'system' || _hostBrightnessOverride != null) return;
     notifyListeners();
   }
 
@@ -235,6 +257,7 @@ class ThemeManager with ChangeNotifier {
     _definition = ThemeDefinition.defaultLight();
     _themeData = _definition.toJson();
     _themeMode = 'system';
+    _modeBinding = null;
     _isCustomized = false;
     _invalidateSchemeCache();
     notifyListeners();
@@ -245,6 +268,7 @@ class ThemeManager with ChangeNotifier {
     _definition = ThemeDefinition.defaultLight();
     _themeData = _definition.toJson();
     _themeMode = 'system';
+    _modeBinding = null;
     _hostBrightnessOverride = null;
     _stateManager = null;
     _isCustomized = false;
@@ -283,12 +307,17 @@ class ThemeManager with ChangeNotifier {
   /// definition. `theme.mode` is special: state-manager overrides win.
   dynamic getThemeValue(String path) {
     if (path == 'mode') {
-      if (_stateManager != null) {
-        final stateMode = _stateManager!.get<String>('theme.mode');
-        if (stateMode != null &&
-            const ['light', 'dark', 'system'].contains(stateMode)) {
-          return stateMode;
-        }
+      // A binding is the document's own answer and takes precedence over
+      // the undocumented `theme.mode` state key.
+      if (_modeBinding != null) {
+        final bound = _boundMode();
+        return const ['light', 'dark', 'system'].contains(bound)
+            ? bound as String
+            : 'system';
+      }
+      final stateMode = _stateManager?.get<dynamic>('theme.mode');
+      if (const ['light', 'dark', 'system'].contains(stateMode)) {
+        return stateMode as String;
       }
       return _themeMode;
     }
@@ -333,7 +362,6 @@ class ThemeManager with ChangeNotifier {
     return derived == null ? null : _hexOf(derived);
   }
 
-
   /// `#AARRGGBB`, matching the form a bundle writes.
   static String _hexOf(Color c) {
     final v = ((c.a * 255).round() << 24) |
@@ -342,7 +370,6 @@ class ThemeManager with ChangeNotifier {
         (c.b * 255).round();
     return '#${v.toRadixString(16).padLeft(8, '0').toUpperCase()}';
   }
-
 
   /// Spec alias.
   dynamic resolveThemeValue(String path) => getThemeValue(path);
@@ -580,27 +607,20 @@ class ThemeManager with ChangeNotifier {
     return null;
   }
 
+  /// The mode asked for before `system` is resolved (rung 1 of the class
+  /// rule): the document's mode, bound or literal.
+  String _requestedMode() => (getThemeValue('mode') as String?) ?? _themeMode;
+
+  /// `light` or `dark` — the one answer every reader uses (§5.2).
   String _resolveEffectiveMode() {
-    // Host brightness override wins unconditionally when set. AppPlayer-
-    // class hosts are themselves "the system" for embedded bundles —
-    // when the host chrome explicitly pins a brightness (settings
-    // toggle, preview pane mode pin) the bundle MUST follow even if it
-    // declared an explicit `theme.mode`. Earlier this gate only fired
-    // for `_themeMode == 'system'`, which meant a bundle that hard-set
-    // `mode: 'dark'` ignored the host's light/dark toggle entirely and
-    // — worse — the toggle's effect depended on race-timing between
-    // `setTheme(appDef.theme)` and `setHostBrightness` (intermittent
-    // mid-frame rebuild capturing whichever state landed first).
-    if (_hostBrightnessOverride != null) {
-      return _hostBrightnessOverride == Brightness.dark ? 'dark' : 'light';
-    }
-    if (_themeMode == 'system') {
-      return WidgetsBinding.instance.platformDispatcher.platformBrightness ==
-              Brightness.dark
-          ? 'dark'
-          : 'light';
-    }
-    return _themeMode;
+    final requested = _requestedMode();
+    if (requested == 'light' || requested == 'dark') return requested;
+    final host = _hostBrightnessOverride;
+    if (host != null) return host == Brightness.dark ? 'dark' : 'light';
+    return WidgetsBinding.instance.platformDispatcher.platformBrightness ==
+            Brightness.dark
+        ? 'dark'
+        : 'light';
   }
 
   String _validateMode(String mode) {

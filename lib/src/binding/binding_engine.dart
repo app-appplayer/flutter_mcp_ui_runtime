@@ -52,7 +52,6 @@ class ExpressionSandbox {
 
 /// Engine for handling data bindings
 class BindingEngine {
-
   /// Paths already reported, so a document that reads one every frame says it
   /// once.
   static final Set<String> _warnedLegacyMirrors = <String>{};
@@ -337,7 +336,6 @@ class BindingEngine {
     // explicitly) — see render_context.dart for the rationale.
     return _convertToType<T>(value);
   }
-
 
   /// Convert a value to the requested type
   T _convertToType<T>(dynamic value) {
@@ -718,7 +716,8 @@ class BindingEngine {
       case ExpressionType.objectLiteral:
         return {
           for (var i = 0; i < expr.arguments!.length; i++)
-            expr.keys![i]: _evaluateExpressionInner(expr.arguments![i], context),
+            expr.keys![i]:
+                _evaluateExpressionInner(expr.arguments![i], context),
         };
 
       case ExpressionType.lambda:
@@ -878,21 +877,24 @@ class BindingEngine {
     // Follows lexical scoping: inner scope shadows outer scope
     final localResult = context.localVariables[path];
     if (localResult != null) {
-      _logger.debug('_evaluateSimple resolved $path from local vars: $localResult');
+      _logger.debug(
+          '_evaluateSimple resolved $path from local vars: $localResult');
       return localResult;
     }
 
     // Try page state
     final pageResult = context.stateManager.get('page.$path');
     if (pageResult != null) {
-      _logger.debug('_evaluateSimple resolved $path from page state: $pageResult');
+      _logger
+          .debug('_evaluateSimple resolved $path from page state: $pageResult');
       return pageResult;
     }
 
     // Try app state
     final appResult = context.stateManager.get('app.$path');
     if (appResult != null) {
-      _logger.debug('_evaluateSimple resolved $path from app state: $appResult');
+      _logger
+          .debug('_evaluateSimple resolved $path from app state: $appResult');
       return appResult;
     }
 
@@ -1003,6 +1005,10 @@ class BindingEngine {
         return _clientBindingResolver.resolve('{{client.locale}}');
       case 'debug':
         return _clientBindingResolver.resolve('{{client.isDebug}}');
+      case 'formFactor':
+        // The active class (§14.1.3), the same answer responsive values and
+        // widgets use.
+        return context.formFactorName;
       default:
         _logger.debug('Unknown runtime binding path: $path');
         return null;
@@ -1310,7 +1316,8 @@ class BindingEngine {
           final limit = sandbox.maxIterations;
           final capped = obj.length > limit ? obj.sublist(0, limit) : obj;
           // Support lambda: items.filter(item => item.price > 100)
-          if (expr.arguments != null && expr.arguments!.length == 1 &&
+          if (expr.arguments != null &&
+              expr.arguments!.length == 1 &&
               expr.arguments![0].type == ExpressionType.lambda) {
             final lambdaExpr = expr.arguments![0];
             return capped.where((item) {
@@ -1323,7 +1330,8 @@ class BindingEngine {
           // form, in the method spelling.
           if (args.length == 1 && args[0] is String) {
             final prop = args[0] as String;
-            return capped.where((item) => item is Map && _isTruthy(item[prop]))
+            return capped
+                .where((item) => item is Map && _isTruthy(item[prop]))
                 .toList();
           }
           // Support property/value shorthand: items.filter(prop, value)
@@ -1359,7 +1367,8 @@ class BindingEngine {
           // total that silently equals its seed reads as "no data".
           // `_evaluateLambdaBody` could already bind both names; nothing
           // called it that way.
-          if (expr.arguments != null && expr.arguments!.isNotEmpty &&
+          if (expr.arguments != null &&
+              expr.arguments!.isNotEmpty &&
               expr.arguments![0].type == ExpressionType.lambda) {
             final lambdaExpr = expr.arguments![0];
             final accumulatorForm = lambdaExpr.parameterName2 != null;
@@ -1370,7 +1379,8 @@ class BindingEngine {
                 : (args.length >= 2 && args[1] is num ? args[1] as num : 0);
             for (var i = 0; i < capped.length; i++) {
               // Periodic timeout check during iteration
-              if (i % 100 == 0 && _evaluationStopwatch != null &&
+              if (i % 100 == 0 &&
+                  _evaluationStopwatch != null &&
                   _evaluationStopwatch!.elapsedMilliseconds > sandbox.timeout) {
                 _logger.warning('Reduce iteration timeout exceeded');
                 break;
@@ -1400,7 +1410,8 @@ class BindingEngine {
             final prop = args[0].toString();
             num sum = 0;
             for (var i = 0; i < capped.length; i++) {
-              if (i % 100 == 0 && _evaluationStopwatch != null &&
+              if (i % 100 == 0 &&
+                  _evaluationStopwatch != null &&
                   _evaluationStopwatch!.elapsedMilliseconds > sandbox.timeout) {
                 _logger.warning('Reduce iteration timeout exceeded');
                 break;
@@ -1415,7 +1426,8 @@ class BindingEngine {
           // Sum numeric items directly
           num sum = 0;
           for (var i = 0; i < capped.length; i++) {
-            if (i % 100 == 0 && _evaluationStopwatch != null &&
+            if (i % 100 == 0 &&
+                _evaluationStopwatch != null &&
                 _evaluationStopwatch!.elapsedMilliseconds > sandbox.timeout) {
               _logger.warning('Reduce iteration timeout exceeded');
               break;
@@ -1555,8 +1567,8 @@ class BindingEngine {
           if (args.length == 2 && args[1] is num) {
             return (args[0] as String).substring((args[1] as num).toInt());
           } else if (args.length >= 3 && args[1] is num && args[2] is num) {
-            return (args[0] as String).substring(
-                (args[1] as num).toInt(), (args[2] as num).toInt());
+            return (args[0] as String)
+                .substring((args[1] as num).toInt(), (args[2] as num).toInt());
           }
         }
         break;
@@ -1602,7 +1614,9 @@ class BindingEngine {
         // into a property name no item carries, and every item came back
         // unchanged. The result is the input list — which reads as "the
         // mapping did nothing useful" rather than "the mapping never ran".
-        if (args.length >= 2 && args[0] is List && args[1] is BindingExpression) {
+        if (args.length >= 2 &&
+            args[0] is List &&
+            args[1] is BindingExpression) {
           final list = args[0] as List;
           final limit = sandbox.maxIterations;
           final capped = list.length > limit ? list.sublist(0, limit) : list;
@@ -1626,7 +1640,9 @@ class BindingEngine {
 
       case 'filter':
         // filter(list, lambda) - filter with lambda predicate
-        if (args.length >= 2 && args[0] is List && args[1] is BindingExpression) {
+        if (args.length >= 2 &&
+            args[0] is List &&
+            args[1] is BindingExpression) {
           final list = args[0] as List;
           final limit = sandbox.maxIterations;
           final capped = list.length > limit ? list.sublist(0, limit) : list;
@@ -1647,7 +1663,8 @@ class BindingEngine {
           final limit = sandbox.maxIterations;
           final capped = list.length > limit ? list.sublist(0, limit) : list;
           final prop = args[1].toString();
-          return capped.where((item) => item is Map && _isTruthy(item[prop]))
+          return capped
+              .where((item) => item is Map && _isTruthy(item[prop]))
               .toList();
         }
         // filter(list, property, value) - filter list items where item[property] == value
@@ -1666,7 +1683,9 @@ class BindingEngine {
 
       case 'reduce':
         // reduce(list, lambda, initialValue) - reduce with lambda mapper
-        if (args.length >= 2 && args[0] is List && args[1] is BindingExpression) {
+        if (args.length >= 2 &&
+            args[0] is List &&
+            args[1] is BindingExpression) {
           final list = args[0] as List;
           final limit = sandbox.maxIterations;
           final capped = list.length > limit ? list.sublist(0, limit) : list;
@@ -1779,9 +1798,8 @@ class BindingEngine {
 
     switch (method) {
       case 'number':
-        final value = args[0] is num
-            ? args[0] as num
-            : num.tryParse(args[0].toString());
+        final value =
+            args[0] is num ? args[0] as num : num.tryParse(args[0].toString());
         if (value == null) return args[0].toString();
 
         final style = args.length > 1 ? args[1].toString() : 'decimal';
@@ -1824,22 +1842,34 @@ class BindingEngine {
 
   /// Common currency symbols
   static const Map<String, String> _currencySymbols = {
-    'USD': '\$', 'EUR': '€', 'GBP': '£', 'JPY': '¥',
-    'KRW': '₩', 'CNY': '¥', 'INR': '₹', 'BRL': 'R\$',
-    'RUB': '₽', 'TRY': '₺', 'THB': '฿', 'CHF': 'CHF ',
+    'USD': '\$',
+    'EUR': '€',
+    'GBP': '£',
+    'JPY': '¥',
+    'KRW': '₩',
+    'CNY': '¥',
+    'INR': '₹',
+    'BRL': 'R\$',
+    'RUB': '₽',
+    'TRY': '₺',
+    'THB': '฿',
+    'CHF': 'CHF ',
   };
 
   String _formatDate(DateTime dt, String pattern) {
     String result = pattern;
     result = result.replaceAll('YYYY', dt.year.toString().padLeft(4, '0'));
-    result = result.replaceAll('YY', (dt.year % 100).toString().padLeft(2, '0'));
+    result =
+        result.replaceAll('YY', (dt.year % 100).toString().padLeft(2, '0'));
     result = result.replaceAll('MM', dt.month.toString().padLeft(2, '0'));
     result = result.replaceAll('DD', dt.day.toString().padLeft(2, '0'));
     result = result.replaceAll('HH', dt.hour.toString().padLeft(2, '0'));
-    result = result.replaceAll('hh', (dt.hour > 12 ? dt.hour - 12 : dt.hour).toString().padLeft(2, '0'));
+    result = result.replaceAll('hh',
+        (dt.hour > 12 ? dt.hour - 12 : dt.hour).toString().padLeft(2, '0'));
     result = result.replaceAll('mm', dt.minute.toString().padLeft(2, '0'));
     result = result.replaceAll('ss', dt.second.toString().padLeft(2, '0'));
-    result = result.replaceAll('SSS', dt.millisecond.toString().padLeft(3, '0'));
+    result =
+        result.replaceAll('SSS', dt.millisecond.toString().padLeft(3, '0'));
     return result;
   }
 
@@ -1891,7 +1921,8 @@ class BindingEngine {
         count++;
       }
 
-      String result = String.fromCharCodes(buffer.toString().codeUnits.reversed);
+      String result =
+          String.fromCharCodes(buffer.toString().codeUnits.reversed);
       if (startIndex == 1) result = '-$result';
       if (parts.length > 1) {
         result = '$result.${parts[1]}';

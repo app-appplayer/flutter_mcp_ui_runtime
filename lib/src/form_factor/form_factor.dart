@@ -34,12 +34,45 @@ enum FormFactor {
   /// Classify a logical-pixel window width into one of the five
   /// width-based classes. [FormFactor.embedded] is never returned —
   /// hosts tag that explicitly.
-  static FormFactor fromWidth(double width) {
-    if (width < compactMax) return FormFactor.compact;
-    if (width < mediumMax) return FormFactor.medium;
-    if (width < expandedMax) return FormFactor.expanded;
-    if (width < largeMax) return FormFactor.large;
+  ///
+  /// [boundaries] are the document's `theme.breakpoints` (§14.1.2): the
+  /// width each class starts at, keyed by class name. A boundary not given,
+  /// or not a number, keeps its default.
+  static FormFactor fromWidth(double width,
+      [Map<String, dynamic>? boundaries]) {
+    double at(String name, double fallback) {
+      final v = boundaries?[name];
+      return v is num ? v.toDouble() : fallback;
+    }
+
+    if (width < at('medium', compactMax)) return FormFactor.compact;
+    if (width < at('expanded', mediumMax)) return FormFactor.medium;
+    if (width < at('large', expandedMax)) return FormFactor.expanded;
+    if (width < at('extraLarge', largeMax)) return FormFactor.large;
     return FormFactor.extraLarge;
+  }
+
+  /// [child] under the scope §14.1.3 picks at this point of the tree: [pin]
+  /// when given, else a scope already above [context] (kept as it is), else
+  /// the width of [context] classified by [boundaries].
+  static Widget scope(BuildContext context, Widget child,
+      {FormFactor? pin, Map<String, dynamic>? boundaries}) {
+    if (pin != null) return FormFactorScope(formFactor: pin, child: child);
+    if (FormFactorScope.maybeOf(context) != null) return child;
+    final width = MediaQuery.sizeOf(context).width;
+    return FormFactorScope(
+        formFactor: fromWidth(width, boundaries), child: child);
+  }
+
+  /// The class a document's `responsive` block pins (§14.1.3), or null when
+  /// it says `auto`, names no known class, or is absent.
+  static FormFactor? pinOf(Object? responsive) {
+    if (responsive is! Map) return null;
+    final name = responsive['formFactor'];
+    for (final f in FormFactor.values) {
+      if (f.name == name) return f;
+    }
+    return null;
   }
 
   /// Resolve the effective form factor for [context]. Honours any
@@ -85,6 +118,5 @@ class FormFactorScope extends InheritedWidget {
       context.dependOnInheritedWidgetOfExactType<FormFactorScope>();
 
   @override
-  bool updateShouldNotify(FormFactorScope old) =>
-      formFactor != old.formFactor;
+  bool updateShouldNotify(FormFactorScope old) => formFactor != old.formFactor;
 }

@@ -34,48 +34,38 @@ void main() {
   setUp(() => ThemeManager.instance.reset());
   tearDown(() => ThemeManager.instance.reset());
 
-  group('flutterThemeMode honours host override unconditionally', () {
-    test('declared dark + host light pin → ThemeMode.light', () {
+  group('flutterThemeMode follows the same rule as the colour tokens', () {
+    test('declared dark + light host → ThemeMode.dark (bundle choice kept)',
+        () {
       final tm = ThemeManager.instance;
       tm.setThemeDefinition(ThemeDefinition.defaultDark());
       tm.setThemeMode('dark');
       tm.setHostBrightness(Brightness.light);
 
-      expect(tm.flutterThemeMode, ThemeMode.light);
+      expect(tm.flutterThemeMode, ThemeMode.dark);
+      expect(tm.effectiveMode, 'dark');
     });
 
-    test('declared light + host dark pin → ThemeMode.dark', () {
+    test('declared light + dark host → ThemeMode.light', () {
       final tm = ThemeManager.instance;
-      tm.setThemeDefinition(ThemeDefinition.defaultLight());
       tm.setThemeMode('light');
       tm.setHostBrightness(Brightness.dark);
 
-      expect(tm.flutterThemeMode, ThemeMode.dark);
+      expect(tm.flutterThemeMode, ThemeMode.light);
     });
 
-    test('declared system + no host pin → ThemeMode.system', () {
+    test('declared system + no host brightness → ThemeMode.system', () {
       final tm = ThemeManager.instance;
       tm.setThemeMode('system');
 
       expect(tm.flutterThemeMode, ThemeMode.system);
     });
 
-    test('declared system + host pin → resolved Mode', () {
+    test('declared system + host brightness → that brightness', () {
       final tm = ThemeManager.instance;
       tm.setThemeMode('system');
       tm.setHostBrightness(Brightness.dark);
 
-      expect(tm.flutterThemeMode, ThemeMode.dark);
-    });
-
-    test('clearing host override falls back to declared mode', () {
-      final tm = ThemeManager.instance;
-      tm.setThemeDefinition(ThemeDefinition.defaultDark());
-      tm.setThemeMode('dark');
-      tm.setHostBrightness(Brightness.light);
-      expect(tm.flutterThemeMode, ThemeMode.light);
-
-      tm.setHostBrightness(null);
       expect(tm.flutterThemeMode, ThemeMode.dark);
     });
   });
@@ -117,8 +107,7 @@ void main() {
       expect(
         pinned,
         equals(expected),
-        reason:
-            'text widget must pin ThemeManager.onSurface — surrounding '
+        reason: 'text widget must pin ThemeManager.onSurface — surrounding '
             'light MaterialApp must NOT determine the text colour.',
       );
 

@@ -34,6 +34,7 @@ class Renderer {
   final BindingEngine bindingEngine;
   final ActionHandler actionHandler;
   final StateManager stateManager;
+
   /// This renderer's own widget cache — see `WidgetCache.isolated`. A shared
   /// one leaks the closures of whichever document built the entry first.
   final WidgetCache _widgetCache = WidgetCache.isolated();
@@ -67,6 +68,21 @@ class Renderer {
 
   /// Render a page definition
   Widget renderPage(Map<String, dynamic> pageDefinition) {
+    // The page's own `responsive.formFactor` (§14.1.3, first rung); the page
+    // builds its context below the scope, so its values read it.
+    final props = pageDefinition['properties'];
+    final pin = FormFactor.pinOf(pageDefinition['responsive'] ??
+        (props is Map ? props['responsive'] : null));
+    final page = _renderPageBody(pageDefinition);
+    // A page document renders into its host's tree, which has no runtime
+    // scope: classify here so `theme.breakpoints` counts for it too.
+    return Builder(
+      builder: (ctx) => FormFactor.scope(ctx, page,
+          pin: pin, boundaries: themeManager.breakpoints),
+    );
+  }
+
+  Widget _renderPageBody(Map<String, dynamic> pageDefinition) {
     final type = pageDefinition['type'] as String? ?? 'single';
     final properties =
         pageDefinition['properties'] as Map<String, dynamic>? ?? {};
@@ -128,9 +144,7 @@ class Renderer {
       final renderCtx = createRootContext(ctx);
       return Scaffold(
         appBar: _buildAppBar(properties['appBar'], renderCtx),
-        body: content != null
-            ? renderWidget(content, renderCtx)
-            : Container(),
+        body: content != null ? renderWidget(content, renderCtx) : Container(),
         floatingActionButton: _buildFloatingActionButton(
           properties['floatingAction'],
           renderCtx,
@@ -276,7 +290,12 @@ class Renderer {
   /// Slots the runtime itself reads on any widget, so a child sitting in one
   /// of them is not lost.
   static const _universalSlots = <String>{
-    'child', 'children', 'content', 'body', 'properties', 'lifecycle',
+    'child',
+    'children',
+    'content',
+    'body',
+    'properties',
+    'lifecycle',
   };
 
   /// Already-reported (type, key) pairs — a page that repeats the mistake says
@@ -427,7 +446,8 @@ class Renderer {
 
   /// Render a strongly-typed WidgetDefinition
   /// Converts to JSON internally for backward compatibility with factories.
-  Widget renderDefinition(core.WidgetDefinition definition, RenderContext context) {
+  Widget renderDefinition(
+      core.WidgetDefinition definition, RenderContext context) {
     return renderWidget(definition.toJson(), context);
   }
 
@@ -477,8 +497,8 @@ class Renderer {
   /// `null` = this runtime does not implement the Composition Profile; `view`
   /// then fails closed rather than resolving a foreign `\$ref` against the
   /// host's own origin.
-  Future<Map<String, dynamic>> Function(String ref, Map<String, dynamic> origin)?
-      definitionResolver;
+  Future<Map<String, dynamic>> Function(
+      String ref, Map<String, dynamic> origin)? definitionResolver;
 
   /// Host hook for running a `tool` action against a named origin.
   ///
@@ -487,9 +507,8 @@ class Renderer {
   /// own server. Without this the subtree renders but
   /// nothing in it works: the call takes the app's normal path and lands on a
   /// session with no client for it.
-  Future<dynamic> Function(
-          Map<String, dynamic> origin, String tool, Map<String, dynamic> params)?
-      originToolCaller;
+  Future<dynamic> Function(Map<String, dynamic> origin, String tool,
+      Map<String, dynamic> params)? originToolCaller;
 
   /// Host hook for watching a resource on a named origin.
   ///
@@ -630,9 +649,7 @@ class Renderer {
       // built at one size holds the responsive values picked for it (§14.2);
       // neither may answer for the other.
       'locale': context.i18nManager.currentLocale,
-      'formFactor': context.buildContext == null
-          ? null
-          : FormFactor.of(context.buildContext!).name,
+      'formFactor': context.formFactorName,
     };
   }
 

@@ -1,133 +1,148 @@
-/// Regression for the intermittent "text-only dark-mode leak" reported
-/// by vibe_studio_workspace: bundles that hard-declared `theme.mode`
-/// (e.g. `'dark'` from the bundle's manifest) would ignore the host's
-/// brightness toggle, while other surfaces driven by the host's outer
-/// MediaQuery/Theme would flip — producing a mid-state where text used
-/// the bundle's resolved scheme but ambient ancestor widgets used the
-/// host's. The race was visible because `setTheme(appDef.theme)` and
-/// `setHostBrightness(...)` interleaved differently per launch.
-///
-/// Fix: `_resolveEffectiveMode` treats a non-null `_hostBrightnessOverride`
-/// as the unconditional winner — when a host pins brightness, the bundle
-/// follows even if it shipped an explicit mode. The renderer's cache
-/// key (via `fingerprint`) ends with the effective mode, so this test
-/// asserts on the fingerprint suffix — a stable, fix-anchoring contract.
+/// Mode precedence (spec §5.2): the document's mode — a bound one read
+/// from state, else the state key `theme.mode`, else the declared literal;
+/// `system` resolves against the host's brightness, else the platform's. One rule feeds the colour tokens, `flutterThemeMode` and
+/// the renderer's cache key (`fingerprint`, which ends with the effective
+/// mode), so the two paths can never pick different brightnesses.
 library;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart' show ThemeMode, WidgetsFlutterBinding;
 import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart'
     show ThemeDefinition;
 import 'package:flutter_mcp_ui_runtime/flutter_mcp_ui_runtime.dart';
+import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
   setUp(() => ThemeManager.instance.reset());
   tearDown(() => ThemeManager.instance.reset());
 
-  group('host brightness override priority', () {
-    test('host light override flips explicit dark bundle', () {
+  group('host brightness resolves only `system`', () {
+    test('explicit dark bundle keeps dark under a light host', () {
       final tm = ThemeManager.instance;
       tm.setThemeDefinition(ThemeDefinition.defaultDark());
       tm.setThemeMode('dark');
-
-      expect(tm.fingerprint, endsWith('|dark'));
       tm.setHostBrightness(Brightness.light);
-      expect(
-        tm.fingerprint,
-        endsWith('|light'),
-        reason:
-            'bundle declared dark, but host pinned light — effective mode '
-            'must follow host.',
-      );
+
+      expect(tm.effectiveMode, 'dark');
+      expect(tm.fingerprint, endsWith('|dark'));
     });
 
-    test('host dark override flips explicit light bundle', () {
+    test('explicit light bundle keeps light under a dark host', () {
       final tm = ThemeManager.instance;
-      tm.setThemeDefinition(ThemeDefinition.defaultLight());
       tm.setThemeMode('light');
-
-      expect(tm.fingerprint, endsWith('|light'));
       tm.setHostBrightness(Brightness.dark);
+
+      expect(tm.effectiveMode, 'light');
+    });
+
+    test('system bundle follows the host both ways', () {
+      final tm = ThemeManager.instance;
+      tm.setThemeMode('system');
+      tm.setHostBrightness(Brightness.dark);
+      expect(tm.effectiveMode, 'dark');
+      tm.setHostBrightness(Brightness.light);
+      expect(tm.effectiveMode, 'light');
+    });
+  });
+
+  group('state `theme.mode`', () {
+    test('wins over the declared mode, for colours too', () {
+      final tm = ThemeManager.instance;
+      final state = StateManager();
+      tm.setStateManager(state);
+      tm.setThemeMode('light');
+      tm.setHostBrightness(Brightness.light);
+
+      state.set('theme.mode', 'dark');
+      expect(tm.effectiveMode, 'dark');
       expect(tm.fingerprint, endsWith('|dark'));
     });
 
-    test('clearing host override restores declared mode', () {
+    test('`system` in state hands the choice back to the host', () {
       final tm = ThemeManager.instance;
-      tm.setThemeDefinition(ThemeDefinition.defaultDark());
-      tm.setThemeMode('dark');
+      final state = StateManager();
+      tm.setStateManager(state);
+      tm.setThemeMode('light');
+      tm.setHostBrightness(Brightness.dark);
 
+      state.set('theme.mode', 'system');
+      expect(tm.effectiveMode, 'dark');
+    });
+  });
+
+  group('a declared mode bound to state (`{{app.themeMode}}`)', () {
+    test('follows the state value and re-resolves when it changes', () {
+      final tm = ThemeManager.instance;
+      final state = StateManager()..set('themeMode', 'dark');
+      tm.setStateManager(state);
+      tm.setTheme({'mode': '{{app.themeMode}}'});
       tm.setHostBrightness(Brightness.light);
-      expect(tm.fingerprint, endsWith('|light'));
 
-      tm.setHostBrightness(null);
-      expect(
-        tm.fingerprint,
-        endsWith('|dark'),
-        reason:
-            'after override cleared, the bundle\'s declared dark wins again.',
-      );
+      expect(tm.effectiveMode, 'dark',
+          reason: 'the bound value takes the declared mode\'s place');
+      expect(tm.flutterThemeMode, ThemeMode.dark);
+
+      state.set('themeMode', 'light');
+      expect(tm.effectiveMode, 'light');
     });
 
-    test('setHostBrightness always notifies (even with explicit mode)',
-        () {
+    test('`system` or an unknown value defers to the host', () {
       final tm = ThemeManager.instance;
-      tm.setThemeDefinition(ThemeDefinition.defaultDark());
-      tm.setThemeMode('dark'); // not 'system' — pre-fix this blocked notify
+      final state = StateManager()..set('themeMode', 'sepia');
+      tm.setStateManager(state);
+      expect(() => tm.setTheme({'mode': '{{app.themeMode}}'}), returnsNormally);
+      tm.setHostBrightness(Brightness.dark);
+      expect(tm.effectiveMode, 'dark');
+
+      state.set('themeMode', 'system');
+      tm.setHostBrightness(Brightness.light);
+      expect(tm.effectiveMode, 'light');
+    });
+
+    test('the binding wins over the state key `theme.mode`', () {
+      final tm = ThemeManager.instance;
+      final state = StateManager()
+        ..set('themeMode', 'dark')
+        ..set('theme.mode', 'light');
+      tm.setStateManager(state);
+      tm.setTheme({'mode': '{{app.themeMode}}'});
+      expect(tm.effectiveMode, 'dark',
+          reason: 'the binding names the document\'s own state');
+    });
+
+    test('a literal mode set afterwards drops the binding', () {
+      final tm = ThemeManager.instance;
+      final state = StateManager()..set('themeMode', 'dark');
+      tm.setStateManager(state);
+      tm.setTheme({'mode': '{{app.themeMode}}'});
+      tm.setThemeMode('light');
+      expect(tm.effectiveMode, 'light');
+    });
+  });
+
+  group('notification', () {
+    test('repeated identical host brightness is a no-op', () {
+      final tm = ThemeManager.instance;
+      tm.setHostBrightness(Brightness.dark);
 
       var fired = 0;
       void listener() => fired++;
       tm.addListener(listener);
-
-      tm.setHostBrightness(Brightness.light);
-
-      expect(
-        fired,
-        greaterThanOrEqualTo(1),
-        reason:
-            'host override now affects effective mode unconditionally, '
-            'so notify must fire regardless of declared `_themeMode`.',
-      );
-
+      tm.setHostBrightness(Brightness.dark);
       tm.removeListener(listener);
+
+      expect(fired, 0);
     });
 
-    test('repeated identical override is a no-op (no spurious rebuild)',
-        () {
+    test('fingerprint changes when a `system` bundle flips with the host', () {
       final tm = ThemeManager.instance;
+      tm.setThemeMode('system');
       tm.setHostBrightness(Brightness.dark);
-
-      var fired = 0;
-      tm.addListener(() => fired++);
-
-      tm.setHostBrightness(Brightness.dark);
-      tm.setHostBrightness(Brightness.dark);
-
-      expect(
-        fired,
-        0,
-        reason:
-            'identical override must not fire — the early-return guard '
-            'on `_hostBrightnessOverride == brightness` is preserved.',
-      );
-    });
-
-    test('fingerprint changes across override flip (cache invalidation)',
-        () {
-      final tm = ThemeManager.instance;
-      tm.setThemeDefinition(ThemeDefinition.defaultDark());
-      tm.setThemeMode('dark');
-
-      final beforeFp = tm.fingerprint;
+      final before = tm.fingerprint;
       tm.setHostBrightness(Brightness.light);
-      final afterFp = tm.fingerprint;
-
-      expect(
-        afterFp,
-        isNot(equals(beforeFp)),
-        reason:
-            'renderer cache key must invalidate — otherwise the text '
-            'widget rebuilt while dark would survive into the light flip.',
-      );
+      expect(tm.fingerprint, isNot(equals(before)));
     });
   });
 }

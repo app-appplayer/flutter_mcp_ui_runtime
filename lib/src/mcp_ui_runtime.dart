@@ -66,17 +66,14 @@ import 'permissions/permission_manager.dart';
 import 'permissions/trust_level.dart';
 import 'form_factor/form_factor.dart';
 
-/// Wraps [child] with a [FormFactorScope] derived from the current window
-/// width via [MediaQuery]. The scope makes [FormFactor.of] (and the
-/// `AppSpacing` / `AppTypography` / `AppIconSizes` / `AppDensity` token
-/// accessors that depend on it) resolve correctly throughout the tree —
-/// without it the responsive token sets fall back to compact-mobile
-/// values regardless of actual window size.
-Widget _withFormFactor(BuildContext context, Widget child) {
-  final width = MediaQuery.of(context).size.width;
-  final ff = FormFactor.fromWidth(width);
-  return FormFactorScope(formFactor: ff, child: child);
-}
+/// Wraps [child] with the [FormFactorScope] §14.1.3 picks below the page
+/// rung: the application's `responsive.formFactor`, else a scope the host
+/// placed above the runtime (kept as it is), else the window width classified
+/// by the document's `theme.breakpoints`. The scope makes [FormFactor.of]
+/// (and the token accessors that depend on it) resolve throughout the tree.
+Widget _withFormFactor(BuildContext context, Widget child,
+        [FormFactor? appPin, Map<String, dynamic>? boundaries]) =>
+    FormFactor.scope(context, child, pin: appPin, boundaries: boundaries);
 
 /// The document's layout direction for its active locale (§12.8): right to
 /// left for an RTL locale, or as the document's `textDirection` says. A
@@ -978,8 +975,13 @@ class _MCPRuntimeWidgetState extends State<MCPRuntimeWidget>
                     widget.engine.themeManager.toFlutterTheme(isDark: true),
                 themeMode: widget.engine.themeManager.flutterThemeMode,
                 debugShowCheckedModeBanner: false,
-                builder: (ctx, child) => _withDocumentDirection(widget.engine,
-                    _withFormFactor(ctx, child ?? const SizedBox.shrink())),
+                builder: (ctx, child) => _withDocumentDirection(
+                    widget.engine,
+                    _withFormFactor(ctx, child ?? const SizedBox.shrink(),
+                        appDefinition.formFactorPin, <String, dynamic>{
+                      ...?widget.engine.themeManager.breakpoints,
+                      ...?appDefinition.breakpoints,
+                    })),
                 home: _ApplicationShell(
                   engine: widget.engine,
                   appDefinition: appDefinition,
@@ -1014,8 +1016,13 @@ class _MCPRuntimeWidgetState extends State<MCPRuntimeWidget>
                     widget.engine.themeManager.toFlutterTheme(isDark: true),
                 themeMode: widget.engine.themeManager.flutterThemeMode,
                 debugShowCheckedModeBanner: false,
-                builder: (ctx, child) => _withDocumentDirection(widget.engine,
-                    _withFormFactor(ctx, child ?? const SizedBox.shrink())),
+                builder: (ctx, child) => _withDocumentDirection(
+                    widget.engine,
+                    _withFormFactor(ctx, child ?? const SizedBox.shrink(),
+                        appDefinition.formFactorPin, <String, dynamic>{
+                      ...?widget.engine.themeManager.breakpoints,
+                      ...?appDefinition.breakpoints,
+                    })),
                 initialRoute: widget.engine.routeManager!.initialRoute,
                 routes: widget.engine.routeManager!.generateRoutes(context),
                 // Parameterised routes (`/users/:id`) are pushed with the

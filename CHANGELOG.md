@@ -1,3 +1,46 @@
+## [0.9.5] - 2026-12-15
+
+### Fixed
+- A document's `light` or `dark` theme is kept under a host brightness
+  (spec 05 §5.2). `setHostBrightness` overrode every mode, so a bundle that
+  chose its scheme, in its definition or in state `theme.mode`, always showed
+  the player's. The mode now resolves by one rule for the colour tokens,
+  `flutterThemeMode` and the render cache alike: the document's mode, and
+  for `system` the host brightness, else the platform's. The colour path
+  also reads the state key `theme.mode` now; it read only
+  the declared mode, so a state switch to `dark` gave a dark scheme with light
+  colour tokens.
+- A declared `theme.mode` bound to state (`{{app.themeMode}}`, spec 05 §5.2)
+  works. The binding text was taken as the mode and refused, so the theme
+  was not applied at all. The bound value now stands in for the declared
+  mode and is re-read on every state change; a value other than `light`,
+  `dark` or `system` counts as `system`. A binding wins over the state key
+  `theme.mode`.
+- The active form factor follows spec 14 §14.1.3: the page's
+  `responsive.formFactor`, then the application's, then a `FormFactorScope`
+  the host placed above the runtime, then the window width. The runtime
+  covered every host scope with one derived from width and read neither
+  document pin. `{{runtime.formFactor}}` resolves to the active class.
+- Custom width boundaries (spec 14 §14.1.2) are applied. `theme.breakpoints`
+  validated but the width classification used fixed values. The boundaries
+  now come from `theme.breakpoints`, overridden per boundary by the
+  application-level `breakpoints`; a boundary left out keeps its default.
+- An embedded `view` stopped updating. Its origin subscriptions were keyed by
+  connection and uri across all views, so when a tile was rebuilt the new
+  view's subscribe replaced the old view's watch and the old view's
+  `onUnmount` then cancelled the new one's. Subscriptions are now per
+  embedded scope.
+- An embedded `view` threw on every update after the element it was first
+  built under was replaced (a Null check from `MediaQuery`). It renders
+  through its own element, and readers of a render context's build context
+  skip one that is no longer mounted.
+- One failed render of an embedded `view` keeps the last frame on screen and
+  the next update renders again, instead of ending the tile's updates.
+
+### Changed
+- Depends on `flutter_mcp_ui_core` ^0.7.4 (application and page schemas accept
+  `responsive`).
+
 ## [0.9.4] - 2026-12-15
 
 ### Added

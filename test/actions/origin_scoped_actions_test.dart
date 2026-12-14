@@ -216,6 +216,48 @@ void main() {
       expect(disposed, 1);
     });
 
+    test(
+        'two views of the same definition each keep their own watch — the '
+        'outgoing view\'s unsubscribe does not end the incoming one\'s',
+        () async {
+      final pushes = <void Function(dynamic)>[];
+      final disposed = <int>[];
+      renderer.originResourceWatcher = (o, uri, onUpdate) async {
+        final i = pushes.length;
+        pushes.add(onUpdate);
+        return () => disposed.add(i);
+      };
+      RenderContext scope() =>
+          appContext.createEmbeddedScope()..origin = Map.of(origin);
+      final outgoing = scope();
+      final incoming = scope();
+      final subscribe = {
+        'type': 'resource',
+        'action': 'subscribe',
+        'uri': 'device://sensor',
+        'binding': 'reading',
+      };
+
+      // The rebuilt tile mounts before the old one is released.
+      await handler.execute(subscribe, outgoing);
+      await handler.execute(subscribe, incoming);
+      expect(disposed, isEmpty,
+          reason: 'the incoming view must not take over the outgoing watch');
+
+      await handler.execute({
+        'type': 'resource',
+        'action': 'unsubscribe',
+        'uri': 'device://sensor',
+      }, outgoing);
+      expect(disposed, [0]);
+
+      pushes[1]({'co2': 640});
+      expect(incoming.stateManager.get('reading'), {'co2': 640},
+          reason: 'the tile froze here: its watch had been cancelled by the '
+              'view it replaced');
+      expect(outgoing.stateManager.get('reading'), isNull);
+    });
+
     test('re-subscribing replaces the watch rather than stacking one',
         () async {
       var disposed = 0;

@@ -194,10 +194,10 @@ packages:
     dependency: "direct main"
     description:
       name: flutter_mcp_ui_core
-      sha256: "1a299c2a0cc90558fbee722e36b18e1b396dc84e63cf12e579fd2b5a5c2df6dc"
+      sha256: "7327d0c3929205f56e86e2159aa2ce936b198f7e2cad1a8cb0a959b47f585794"
       url: "https://pub.dev"
     source: hosted
-    version: "0.7.3"
+    version: "0.7.4"
   flutter_plugin_android_lifecycle:
     dependency: transitive
     description:

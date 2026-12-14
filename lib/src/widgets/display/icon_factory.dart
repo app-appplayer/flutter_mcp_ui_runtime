@@ -37,9 +37,8 @@ class IconWidgetFactory extends WidgetFactory {
     final tokenName = rawSizeToken is String
         ? rawSizeToken
         : (rawSize is String ? rawSize : null);
-    final double size = _resolveIconSize(tokenName, context) ??
-        parseDimension(rawSize) ??
-        24.0;
+    final double size =
+        _resolveIconSize(tokenName, context) ?? parseDimension(rawSize) ?? 24.0;
     final color = parseColor(context.resolve(properties['color']), context);
 
     final widget = _buildIconWidget(iconValue, size, color, context);
@@ -52,7 +51,7 @@ class IconWidgetFactory extends WidgetFactory {
   double? _resolveIconSize(String? token, RenderContext context) {
     if (token == null || token.isEmpty) return null;
     if (double.tryParse(token) != null) return null; // numeric, not a token
-    final ctx = context.buildContext;
+    final ctx = context.liveBuildContext;
     if (ctx != null) {
       final scale = AppIconSizes.of(ctx);
       switch (token) {
@@ -146,8 +145,7 @@ class IconWidgetFactory extends WidgetFactory {
           // ignore: non_const_argument_for_const_parameter
           codepoint,
           // ignore: non_const_argument_for_const_parameter
-          fontFamily:
-              (value['fontFamily'] as String?) ?? 'MaterialIcons',
+          fontFamily: (value['fontFamily'] as String?) ?? 'MaterialIcons',
           // ignore: non_const_argument_for_const_parameter
           fontPackage: value['fontPackage'] as String?,
         );
@@ -157,5 +155,4 @@ class IconWidgetFactory extends WidgetFactory {
     }
     return resolveIconData('help_outline');
   }
-
 }

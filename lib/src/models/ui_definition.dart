@@ -1,5 +1,6 @@
 library ui_definition;
 
+import '../form_factor/form_factor.dart';
 import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart' as core;
 import 'app_metadata.dart';
 
@@ -113,6 +114,8 @@ class UIDefinition {
         'splash',
         'dashboard',
         'templates',
+        'responsive',
+        'breakpoints',
       ];
       for (final k in passthroughKeys) {
         if (json[k] != null) properties[k] = json[k];
@@ -123,6 +126,9 @@ class UIDefinition {
       if (json['route'] != null) properties['route'] = json['route'];
       if (json['themeOverride'] != null) {
         properties['themeOverride'] = json['themeOverride'];
+      }
+      if (json['responsive'] != null) {
+        properties['responsive'] = json['responsive'];
       }
     }
 
@@ -228,6 +234,13 @@ class ApplicationDefinition extends core.ApplicationConfig {
   /// during both full and dashboard rendering modes.
   final Map<String, dynamic>? templates;
 
+  /// `responsive.formFactor` (§14.1.3); null for `auto` or absent.
+  final FormFactor? formFactorPin;
+
+  /// Application-level `breakpoints` (§14.1.2); wins per boundary over
+  /// `theme.breakpoints`.
+  final Map<String, dynamic>? breakpoints;
+
   ApplicationDefinition({
     required super.title,
     required super.version,
@@ -241,6 +254,8 @@ class ApplicationDefinition extends core.ApplicationConfig {
     this.metadata,
     this.dashboard,
     this.templates,
+    this.formFactorPin,
+    this.breakpoints,
   }) : super(
           state: initialState != null ? {'initial': initialState} : null,
           navigation: navigationDef?.toJson(),
@@ -289,6 +304,10 @@ class ApplicationDefinition extends core.ApplicationConfig {
           : null,
       templates: props['templates'] is Map<String, dynamic>
           ? Map<String, dynamic>.from(props['templates'] as Map)
+          : null,
+      formFactorPin: FormFactor.pinOf(props['responsive']),
+      breakpoints: props['breakpoints'] is Map
+          ? Map<String, dynamic>.from(props['breakpoints'] as Map)
           : null,
     );
   }
@@ -340,6 +359,9 @@ class PageDefinition extends core.PageConfig {
   /// unmounts (if `autoDispose` is true).
   final Map<String, ChannelConfig>? channels;
 
+  /// `responsive.formFactor` (§14.1.3); null for `auto` or absent.
+  final FormFactor? formFactorPin;
+
   PageDefinition({
     super.title,
     super.route,
@@ -348,6 +370,7 @@ class PageDefinition extends core.PageConfig {
     Map<String, dynamic>? initialState,
     this.lifecycleDef,
     this.channels,
+    this.formFactorPin,
   }) : super(
           state: initialState != null ? {'initial': initialState} : null,
           lifecycle: lifecycleDef?.toJson(),
@@ -375,6 +398,7 @@ class PageDefinition extends core.PageConfig {
           : null,
       lifecycleDef: definition.effectiveLifecycle,
       channels: definition.channels,
+      formFactorPin: FormFactor.pinOf(props['responsive']),
     );
   }
 
@@ -496,7 +520,8 @@ class LifecycleDefinition {
 
   /// DEPRECATED — the spec name is `onInit`. Kept so existing callers
   /// keep compiling; removed in a future breaking release.
-  @Deprecated('Use onInit — the spec hook name. Will be removed in a future breaking release.')
+  @Deprecated(
+      'Use onInit — the spec hook name. Will be removed in a future breaking release.')
   List<Map<String, dynamic>>? get onInitialize => onInit;
 
   /// Canonical entry point: reads the WHOLE definition, so top-level hook
@@ -534,8 +559,7 @@ class LifecycleDefinition {
       }
       for (final n in names.skip(1)) {
         if (groupedMap[n] != null || definition[n] != null) {
-          warnings.add(
-              'lifecycle hook "$n" is deprecated; use "$canonical".');
+          warnings.add('lifecycle hook "$n" is deprecated; use "$canonical".');
         }
       }
       return _parseActions(value);
@@ -556,7 +580,8 @@ class LifecycleDefinition {
   /// DEPRECATED — reads only the grouped `lifecycle` object, so it cannot see
   /// the top-level placement. Use [fromDefinition]. Removed in
   /// a future breaking release.
-  @Deprecated('Use LifecycleDefinition.fromDefinition. Will be removed in a future breaking release.')
+  @Deprecated(
+      'Use LifecycleDefinition.fromDefinition. Will be removed in a future breaking release.')
   factory LifecycleDefinition.fromJson(Map<String, dynamic> json) =>
       LifecycleDefinition.fromDefinition(<String, dynamic>{'lifecycle': json});
 
@@ -849,7 +874,8 @@ class FilePermissionConfig {
       if (allowedPaths != null) 'allowedPaths': allowedPaths,
       if (allowedExtensions != null) 'allowedExtensions': allowedExtensions,
       if (maxSize != null) 'maxSize': maxSize,
-      if (requireConfirmation != null) 'requireConfirmation': requireConfirmation,
+      if (requireConfirmation != null)
+        'requireConfirmation': requireConfirmation,
     };
   }
 }
@@ -1022,8 +1048,9 @@ class ChannelConfig {
     final lifecycle = json['lifecycle'] as Map<String, dynamic>?;
     final autoStart =
         lifecycle?['autoStart'] as bool? ?? json['autoStart'] as bool? ?? false;
-    final autoDispose =
-        lifecycle?['autoDispose'] as bool? ?? json['autoDispose'] as bool? ?? false;
+    final autoDispose = lifecycle?['autoDispose'] as bool? ??
+        json['autoDispose'] as bool? ??
+        false;
 
     // Merge lifecycle fields into params for channel_manager to read (backward compat)
     Map<String, dynamic>? params = json['params'] as Map<String, dynamic>?;

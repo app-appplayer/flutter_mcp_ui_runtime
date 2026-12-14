@@ -211,9 +211,8 @@ class _ViewWidgetState extends State<_ViewWidget> {
         // Held for the embedded scope: rendering the definition is half the
         // job — everything inside it (tool calls, reads, subscriptions) belongs
         // to the origin it came from, not to the app's own server.
-        _origin = origin == null
-            ? null
-            : Map<String, dynamic>.from(origin as Map);
+        _origin =
+            origin == null ? null : Map<String, dynamic>.from(origin as Map);
         _resolving = false;
       });
     } catch (e) {
@@ -286,8 +285,7 @@ class _ViewWidgetState extends State<_ViewWidget> {
     final embedded = _scope ??= widget.context.createEmbeddedScope(
       props: widget.props,
       inheritTheme: widget.themeMode != 'own',
-    )
-      ..origin = _origin;
+    )..origin = _origin;
 
     final def = _definition!;
     // An embedded application definition renders its initial route; an embedded
@@ -317,9 +315,14 @@ class _ViewWidgetState extends State<_ViewWidget> {
     // value would arrive, land in the scope, and never reach the screen — the
     // reading rendered its label and no number while every layer underneath
     // reported success.
+    // Drawn through the scope's own element. The scope is kept for the life
+    // of the view, but the element it was first built under is not: reading
+    // the tree through a replaced one throws, and every later update of the
+    // tile threw with it.
     return _EmbeddedStateScope(
       state: embedded.stateManager,
-      build: () => widget.context.renderer.renderWidget(content, embedded),
+      build: (ctx) => widget.context.renderer
+          .renderWidget(content, embedded.withBuildContext(ctx)),
     );
   }
 
@@ -328,8 +331,7 @@ class _ViewWidgetState extends State<_ViewWidget> {
   ///
   /// Guarded per mount — the scope is created once, so this is too, and a
   /// rebuild must not re-subscribe.
-  void _runDefinitionLifecycle(
-      Map<String, dynamic> def, RenderContext scope) {
+  void _runDefinitionLifecycle(Map<String, dynamic> def, RenderContext scope) {
     if (_runner != null) return;
 
     final initial = (def['state'] as Map?)?['initial'];
@@ -471,7 +473,6 @@ class _UnavailableIndicator extends StatelessWidget {
   }
 }
 
-
 /// Rebuilds [build] whenever the embedded scope's state changes.
 ///
 /// Scoped deliberately to the embedded StateManager: the embedder's changes are
@@ -481,14 +482,18 @@ class _EmbeddedStateScope extends StatefulWidget {
   const _EmbeddedStateScope({required this.state, required this.build});
 
   final StateManager state;
-  final Widget Function() build;
+  final Widget Function(BuildContext context) build;
 
   @override
   State<_EmbeddedStateScope> createState() => _EmbeddedStateScopeState();
 }
 
 class _EmbeddedStateScopeState extends State<_EmbeddedStateScope> {
+  static final _log = MCPLogger('EmbeddedView');
   StreamSubscription<dynamic>? _sub;
+
+  /// The last tree that rendered, kept on screen while a later render fails.
+  Widget? _lastRendered;
 
   @override
   void initState() {
@@ -516,5 +521,15 @@ class _EmbeddedStateScopeState extends State<_EmbeddedStateScope> {
   }
 
   @override
-  Widget build(BuildContext context) => widget.build();
+  Widget build(BuildContext context) {
+    // One failed render must not end the tile: the state subscription stays,
+    // the last good tree stays on screen, and the next update renders again.
+    try {
+      return _lastRendered = widget.build(context);
+    } catch (e, stack) {
+      _log.error(
+          'embedded view render failed; keeping the last frame', e, stack);
+      return _lastRendered ?? const _UnavailableIndicator();
+    }
+  }
 }

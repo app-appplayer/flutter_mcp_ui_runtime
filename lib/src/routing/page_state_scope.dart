@@ -1,4 +1,5 @@
 import '../services/navigation_service.dart';
+import '../form_factor/form_factor.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -245,6 +246,17 @@ class _MCPPageWidgetState extends State<MCPPageWidget>
   @override
   Widget build(BuildContext context) {
     super.build(context); // AutomaticKeepAliveClientMixin
+    // A page's own `responsive.formFactor` is the first rung of §14.1.3:
+    // the page draws from below the scope so its values and widgets read it.
+    final pin = widget.pageDefinition.formFactorPin;
+    if (pin == null) return _buildPage(context);
+    return FormFactorScope(
+      formFactor: pin,
+      child: Builder(builder: _buildPage),
+    );
+  }
+
+  Widget _buildPage(BuildContext context) {
     // Create render context with BuildContext for state resolution
     final renderContext = RenderContext(
       renderer: widget.runtimeEngine.renderer,
