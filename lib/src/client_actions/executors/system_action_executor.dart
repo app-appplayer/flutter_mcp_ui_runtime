@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 
 import '../../actions/action_result.dart';
+import '../../capabilities/runtime_capabilities.dart';
 import '../../platform/host_platform.dart';
 import '../../renderer/render_context.dart';
 
@@ -35,9 +36,8 @@ class SystemActionExecutor {
 
       // Add locale info
       info['locale'] = PlatformDispatcher.instance.locale.toString();
-      info['locales'] = PlatformDispatcher.instance.locales
-          .map((l) => l.toString())
-          .toList();
+      info['locales'] =
+          PlatformDispatcher.instance.locales.map((l) => l.toString()).toList();
 
       // Filter properties if specified
       if (properties != null && properties.isNotEmpty) {
@@ -74,7 +74,8 @@ class SystemActionExecutor {
             'text': data?.text,
             'hasContent': data?.text != null,
             'format': 'html',
-            'note': 'HTML clipboard read returns the text flavour; the HTML flavour is not read by this runtime',
+            'note':
+                'HTML clipboard read returns the text flavour; the HTML flavour is not read by this runtime',
           });
 
         case 'image':
@@ -119,8 +120,7 @@ class SystemActionExecutor {
   ) async {
     try {
       final format = action['format'] as String? ?? 'text';
-      final content = action['content'] as String? ??
-          action['text'] as String?;
+      final content = action['content'] as String? ?? action['text'] as String?;
 
       switch (format) {
         case 'html':
@@ -158,38 +158,70 @@ class SystemActionExecutor {
     }
   }
 
-  /// Show a notification (platform-dependent)
-  /// Accepts both spec naming ('message', 'severity') and impl naming ('title', 'body') (CA-05)
+  /// Post a notification outside the app through the host's
+  /// [NotificationPort] (spec §4.12.9).
+  /// Accepts both spec naming ('body') and the CA-05 alias ('message'), plus
+  /// an optional 'icon' and 'severity'.
   Future<ActionResult> showNotification(
     Map<String, dynamic> action,
     RenderContext context,
   ) async {
-    try {
-      final title = action['title'] as String? ?? 'Notification';
-      final body = action['message'] as String? ??
-          action['body'] as String? ?? '';
-      final severity = action['severity'] as String?;
+    final title = action['title']?.toString() ?? 'Notification';
+    final body =
+        action['body']?.toString() ?? action['message']?.toString() ?? '';
+    final icon = action['icon']?.toString();
+    final severity = action['severity']?.toString();
+    final details = <String, dynamic>{
+      'title': title,
+      'body': body,
+      if (icon != null) 'icon': icon,
+      if (severity != null) 'severity': severity,
+      'shown': false,
+    };
 
-      // No OS notification is posted here, and saying `shown: true` claimed
-      // one had been. `UNSUPPORTED` exists for exactly this: a
-      // document that asks for a system notification and gets a success it
-      // can read as "the user saw it" will not fall back to its in-app
-      // `notification` widget, so the message reaches no one.
+    final port = context.capabilities.notification;
+    if (port == null) {
+      // Success here would claim a notification nobody posted. A document
+      // that reads success as "the user was told" does not fall back to its
+      // in-app `notification` widget, so the message would reach no one.
       return ActionResult.error(
-        'client.notification is not implemented by this runtime: no OS-level '
-        'notification was posted. Use the in-app `notification` widget, or a '
-        'host that provides this capability.',
+        'client.notification is not available: this host gives the runtime '
+        'no notification port, so no OS-level notification was posted. Use '
+        'the in-app `notification` widget instead.',
         errorCode: 'UNSUPPORTED',
-        errorDetails: <String, dynamic>{
-          'title': title,
-          'body': body,
-          if (severity != null) 'severity': severity,
-          'shown': false,
-        },
+        errorDetails: details,
       );
-    } catch (e) {
-      return ActionResult.error('Failed to show notification: $e');
     }
+
+    NotificationFailure? failure;
+    try {
+      failure = await port.post(NotificationRequest(
+        title: title,
+        body: body,
+        icon: icon,
+        severity: severity,
+      ));
+    } catch (e) {
+      // Nothing is known to have been posted, so nothing is claimed.
+      failure = NotificationFailure.failed;
+      details['reason'] = e.toString();
+    }
+
+    if (failure != null) {
+      return ActionResult.error(
+        switch (failure) {
+          NotificationFailure.permissionDenied =>
+            'the operating system refused notification permission',
+          NotificationFailure.disabled =>
+            "this app's notifications are turned off",
+          NotificationFailure.failed =>
+            'the host could not post the notification',
+        },
+        errorCode: failure.code,
+        errorDetails: details,
+      );
+    }
+    return ActionResult.success(data: <String, dynamic>{'shown': true});
   }
 
   /// Get platform name

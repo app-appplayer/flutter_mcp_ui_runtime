@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'dart:async';
 import '../../assets/asset_ref.dart';
+import '../../capabilities/media_registry.dart';
 import '../../capabilities/runtime_capabilities.dart';
 import '../../renderer/render_context.dart';
 import '../widget_factory.dart';
@@ -18,8 +19,19 @@ String _inferMediaType(String? source) {
   if (source == null) return 'video';
   final path = source.split('?').first.toLowerCase();
   const audio = <String>[
-    '.mp3', '.m4a', '.aac', '.wav', '.flac', '.ogg', '.oga', '.opus', '.wma',
-    '.aiff', '.aif', '.mid', '.midi',
+    '.mp3',
+    '.m4a',
+    '.aac',
+    '.wav',
+    '.flac',
+    '.ogg',
+    '.oga',
+    '.opus',
+    '.wma',
+    '.aiff',
+    '.aif',
+    '.mid',
+    '.midi',
   ];
   for (final ext in audio) {
     if (path.endsWith(ext)) return 'audio';
@@ -35,14 +47,15 @@ class MediaPlayerWidgetFactory extends WidgetFactory {
 
     // Extract media player properties - support design doc keys and implementation keys
     // Design: src → Implementation: source
-    final source = context.resolve<String?>(properties['src'] ?? properties['source']);
+    final source =
+        context.resolve<String?>(properties['src'] ?? properties['source']);
     // The documented default is `inferred`, and this read `video` — so a
     // document that pointed at an mp3 and said nothing asked the host for the
     // VIDEO capability and got a black rectangle with sound. Absent means
     // inferred from the source, which is what the word says; declared still
     // wins, so nothing that named its kind changes.
-    final declaredType = context.resolve<String?>(
-        properties['type'] ?? properties['mediaType']);
+    final declaredType =
+        context.resolve<String?>(properties['type'] ?? properties['mediaType']);
     // Inferred from the SAME value the player opens — reading `source` here
     // while the player reads `src ?? source` meant a document written with the
     // alias inferred from nothing and fell back to video.
@@ -52,7 +65,8 @@ class MediaPlayerWidgetFactory extends WidgetFactory {
     // Canonical `autoPlay`; `autoplay` kept as lowercase legacy.
     final autoplay = context.resolve<bool>(
         properties['autoPlay'] ?? properties['autoplay'] ?? false);
-    final volume = (dimensionOf(properties['volume'], context))?.toDouble() ?? 1.0;
+    final volume =
+        (dimensionOf(properties['volume'], context))?.toDouble() ?? 1.0;
     final onTimeUpdate = actionOf(properties['onTimeUpdate'], context);
     final onErrorAction = actionOf(properties['onError'], context);
     final controls = context.resolve<bool>(properties['controls'] ?? true);
@@ -60,12 +74,12 @@ class MediaPlayerWidgetFactory extends WidgetFactory {
     final muted = context.resolve<bool>(properties['muted'] ?? false);
     // `waveform` (audio only). Drawn from the host's amplitude
     // data; reported absent when the host has none.
-    final wantsWaveform = context.resolve<bool>(properties['waveform'] ?? false);
+    final wantsWaveform =
+        context.resolve<bool>(properties['waveform'] ?? false);
     final playerId = context.resolve<String?>(properties['id']);
     final poster = context.resolve<String?>(properties['poster']);
     final title = context.resolve<String?>(properties['title']);
-    final duration =
-        readDimension(properties['duration'], context) ?? 180.0;
+    final duration = readDimension(properties['duration'], context) ?? 180.0;
     final width = readDimension(properties['width'], context);
     final height = readDimension(properties['height'], context) ?? 300.0;
 
@@ -74,9 +88,11 @@ class MediaPlayerWidgetFactory extends WidgetFactory {
         parseColor(context.resolve(properties['backgroundColor']), context) ??
             Colors.black;
     final controlsColor =
-        parseColor(context.resolve(properties['controlsColor']), context) ?? Colors.white;
+        parseColor(context.resolve(properties['controlsColor']), context) ??
+            Colors.white;
     final accentColor =
-        parseColor(context.resolve(properties['accentColor']), context) ?? Colors.blue;
+        parseColor(context.resolve(properties['accentColor']), context) ??
+            Colors.blue;
 
     // Extract action handlers
     final onPlay = actionOf(properties['onPlay'], context);
@@ -193,6 +209,11 @@ class _MediaPlayerWidgetState extends State<_MediaPlayerWidget> {
   /// no media capability — in which case nothing is drawn that suggests
   /// otherwise.
   MediaSession? _session;
+
+  /// This player's open, announced at mount so a `media.*` action arriving
+  /// before the session exists waits for it. Null without an `id`.
+  MediaOpening? _opening;
+
   /// Amplitude envelope, once the host has produced one.
   List<double>? _peaks;
   final List<StreamSubscription<dynamic>> _sessionSubs = [];
@@ -210,6 +231,10 @@ class _MediaPlayerWidgetState extends State<_MediaPlayerWidget> {
   bool get _wantsVideo => widget.mediaType.toLowerCase() != 'audio';
 
   Future<void> _openSession() async {
+    final id = widget.playerId;
+    if (id != null && id.isNotEmpty) {
+      _opening = widget.context.mediaRegistry?.beginOpening(id);
+    }
     final caps = widget.context.capabilities;
     final needed =
         _wantsVideo ? RuntimeCapability.video : RuntimeCapability.audio;
@@ -242,10 +267,7 @@ class _MediaPlayerWidgetState extends State<_MediaPlayerWidget> {
         return;
       }
       _session = session;
-      final id = widget.playerId;
-      if (id != null && id.isNotEmpty) {
-        widget.context.mediaRegistry?.register(id, session);
-      }
+      _opening?.opened(session);
       // A waveform needs per-sample amplitude, which only the host can
       // produce. Accepting the property and drawing nothing is what the DSL
       // forbids, so an unmet request is reported once.
@@ -260,7 +282,9 @@ class _MediaPlayerWidgetState extends State<_MediaPlayerWidget> {
       }
       _sessionSubs.addAll([
         session.position.listen((p) {
-          if (mounted) setState(() => _currentPosition = p.inMilliseconds / 1000);
+          if (mounted) {
+            setState(() => _currentPosition = p.inMilliseconds / 1000);
+          }
           // An author building their own scrubber has no other way to
           // know where playback is.
           _emitTimeUpdate(p);
@@ -285,6 +309,8 @@ class _MediaPlayerWidgetState extends State<_MediaPlayerWidget> {
   }
 
   void _reportUnavailable(Object error) {
+    // An action waiting on this player gets the same error the document does.
+    _opening?.failed(error);
     // After the frame: the capability check runs inside initState, and both
     // setState and firing the document's `onError` would otherwise land while
     // the tree is still building.
@@ -313,7 +339,9 @@ class _MediaPlayerWidgetState extends State<_MediaPlayerWidget> {
     final onError = widget.onError;
     if (onError == null) return;
     final eventContext = widget.context.createChildContext(
-      variables: {'event': {'error': error.toString()}},
+      variables: {
+        'event': {'error': error.toString()}
+      },
     );
     widget.context.actionHandler.execute(onError, eventContext);
   }
@@ -326,6 +354,7 @@ class _MediaPlayerWidgetState extends State<_MediaPlayerWidget> {
     }
     final id = widget.playerId;
     final session = _session;
+    _opening?.abandoned();
     if (id != null && id.isNotEmpty && session != null) {
       widget.context.mediaRegistry?.unregister(id, session);
     }
@@ -435,27 +464,27 @@ class _MediaPlayerWidgetState extends State<_MediaPlayerWidget> {
                 ),
               )
             else
-            // Album art or music icon
-            Container(
-              width: 120,
-              height: 120,
-              decoration: BoxDecoration(
-                color: widget.accentColor.withValues(alpha: 0.2),
-                borderRadius: BorderRadius.circular(16),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.3),
-                    blurRadius: 20,
-                    offset: const Offset(0, 10),
-                  ),
-                ],
+              // Album art or music icon
+              Container(
+                width: 120,
+                height: 120,
+                decoration: BoxDecoration(
+                  color: widget.accentColor.withValues(alpha: 0.2),
+                  borderRadius: BorderRadius.circular(16),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.3),
+                      blurRadius: 20,
+                      offset: const Offset(0, 10),
+                    ),
+                  ],
+                ),
+                child: Icon(
+                  Icons.music_note,
+                  size: 60,
+                  color: widget.controlsColor.withValues(alpha: 0.8),
+                ),
               ),
-              child: Icon(
-                Icons.music_note,
-                size: 60,
-                color: widget.controlsColor.withValues(alpha: 0.8),
-              ),
-            ),
             const SizedBox(height: 24),
             // Title
             if (widget.title != null)
@@ -642,9 +671,7 @@ class _MediaPlayerWidgetState extends State<_MediaPlayerWidget> {
                 if (!isAudio)
                   IconButton(
                     icon: Icon(
-                      _isFullscreen
-                          ? Icons.fullscreen_exit
-                          : Icons.fullscreen,
+                      _isFullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
                       color: widget.controlsColor,
                     ),
                     onPressed: _toggleFullscreen,
@@ -740,8 +767,7 @@ class _MediaPlayerWidgetState extends State<_MediaPlayerWidget> {
       right: 8,
       child: Row(
         children: [
-          if (_isPlaying)
-            _buildBadge('Playing', Colors.green),
+          if (_isPlaying) _buildBadge('Playing', Colors.green),
           if (widget.loop) ...[
             const SizedBox(width: 4),
             _buildBadge('Loop', Colors.blue),
@@ -775,7 +801,8 @@ class _MediaPlayerWidgetState extends State<_MediaPlayerWidget> {
 
   void _play() {
     final session = _session;
-    if (session == null) return; // nothing is playing, so nothing is shown as playing
+    // Nothing is playing, so nothing is shown as playing.
+    if (session == null) return;
     unawaited(session.play());
   }
 
@@ -905,8 +932,8 @@ class _WaveformPainter extends CustomPainter {
       paint.color = x <= playedUpTo ? played : remaining;
       canvas.drawRRect(
         RRect.fromRectAndRadius(
-          Rect.fromLTRB(x - barWidth / 2, mid - half, x + barWidth / 2,
-              mid + half),
+          Rect.fromLTRB(
+              x - barWidth / 2, mid - half, x + barWidth / 2, mid + half),
           Radius.circular(barWidth / 2),
         ),
         paint,

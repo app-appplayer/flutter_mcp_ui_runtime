@@ -1,5 +1,5 @@
 import '../utils/color_parser.dart';
-import 'dart:async' show Completer, Future, Timer;
+import 'dart:async' show Completer, Future, Timer, TimeoutException;
 import 'dart:convert' show jsonDecode;
 import 'dart:math' show pow;
 import 'package:flutter/foundation.dart';
@@ -9,6 +9,7 @@ import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart'
 
 import '../renderer/render_context.dart';
 import '../assets/asset_ref.dart';
+import '../capabilities/media_registry.dart';
 import '../capabilities/runtime_capabilities.dart';
 import '../utils/mcp_logger.dart';
 import '../services/dialog_service.dart';
@@ -2479,6 +2480,11 @@ class SoundActionExecutor extends ActionExecutor {
 
 /// `media.play` / `media.pause` / `media.toggle` / `media.seek`.
 class MediaActionExecutor extends ActionExecutor {
+  /// How long an action waits for a mounted player whose session is still
+  /// opening. Past it the action fails rather than hanging the document.
+  @visibleForTesting
+  static Duration openWait = const Duration(seconds: 15);
+
   @override
   Future<ActionResult> execute(
     Map<String, dynamic> action,
@@ -2491,7 +2497,25 @@ class MediaActionExecutor extends ActionExecutor {
     }
 
     final registry = context.mediaRegistry;
-    final session = registry?[id];
+    var session = registry?[id];
+    final opening = session == null ? registry?.openingFor(id) : null;
+    if (opening != null) {
+      // The player is on screen and its session is not open yet. A document
+      // cannot know when the host finishes opening, so the action waits for
+      // it instead of finding nothing (spec 04 §4.9: it acts on a mounted
+      // player).
+      final outcome = await opening.outcome.timeout(openWait,
+          onTimeout: () => MediaOpenOutcome.failed(
+              TimeoutException('mediaPlayer "$id" did not open', openWait)));
+      if (outcome.error != null) {
+        return ActionResult.error(
+          'mediaPlayer "$id" could not open: ${outcome.error}',
+          errorCode: 'MEDIA_FAILED',
+          errorDetails: <String, dynamic>{'id': id},
+        );
+      }
+      session = outcome.session;
+    }
     if (session == null) {
       // Naming a player that is not mounted and doing nothing would look
       // exactly like a player that is there and refusing.

@@ -54,14 +54,17 @@ class _AppState extends State<App> {
             home: Scaffold(body: Center(child: CircularProgressIndicator())),
           );
         }
-        // `buildUI()` provides its own MaterialApp when the definition
-        // declares navigation — it installs the navigator key, theme and
-        // form-factor builder itself, so it is not wrapped in another.
-        return _runtime.buildUI(
+        final ui = _runtime.buildUI(
           onToolCall: (tool, params) {
             // dispatch to your MCP client
           },
         );
+        // An `application` builds its own MaterialApp — it installs the
+        // navigator key, theme and form-factor builder itself, so it is not
+        // wrapped in another. A single `page` is a widget the host places.
+        return widget.definition['type'] == 'application'
+            ? ui
+            : MaterialApp(home: ui);
       },
     );
   }

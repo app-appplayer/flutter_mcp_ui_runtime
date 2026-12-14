@@ -13,6 +13,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_mcp_ui_runtime/src/actions/action_handler.dart';
+import 'package:flutter_mcp_ui_runtime/src/actions/action_result.dart';
 import 'package:flutter_mcp_ui_runtime/src/assets/asset_ref.dart';
 import 'package:flutter_mcp_ui_runtime/src/binding/binding_engine.dart';
 import 'package:flutter_mcp_ui_runtime/src/capabilities/runtime_capabilities.dart';
@@ -90,6 +91,10 @@ class _Port implements MediaPort {
 
   final _Session session;
   final Object? failWith;
+
+  /// When set, the open does not return until the test completes it — the
+  /// time a real host spends loading the source.
+  Completer<void>? gate;
   final opened = <Map<String, Object?>>[];
 
   @override
@@ -109,6 +114,7 @@ class _Port implements MediaPort {
       'muted': muted,
       'volume': volume,
     });
+    if (gate != null) await gate!.future;
     if (failWith != null) throw failWith!;
     return session;
   }
@@ -162,12 +168,14 @@ void main() {
     );
   }
 
-  Future<void> pump(WidgetTester tester, Map<String, dynamic> definition) async {
+  Future<void> pump(
+      WidgetTester tester, Map<String, dynamic> definition) async {
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
         body: AnimatedBuilder(
           animation: stateManager,
-          builder: (_, __) => context.renderer.renderWidget(definition, context),
+          builder: (_, __) =>
+              context.renderer.renderWidget(definition, context),
         ),
       ),
     ));
@@ -218,11 +226,13 @@ void main() {
     testWidgets('the declared playback options travel to the host',
         (tester) async {
       wire();
-      await pump(tester, audio(extra: {
-        'loop': true,
-        'muted': true,
-        'volume': 0.4,
-      }));
+      await pump(
+          tester,
+          audio(extra: {
+            'loop': true,
+            'muted': true,
+            'volume': 0.4,
+          }));
 
       final opened = port.opened.single;
       expect(opened['loop'], isTrue);
@@ -288,21 +298,24 @@ void main() {
     testWidgets('a host that cannot open the source reports rather than draws',
         (tester) async {
       wire(custom: _Port(session, failWith: StateError('codec missing')));
-      await pump(tester, audio(extra: {
-        'onError': {
-          'type': 'state',
-          'action': 'set',
-          'binding': 'problem',
-          'value': '{{event.error}}',
-        },
-      }));
+      await pump(
+          tester,
+          audio(extra: {
+            'onError': {
+              'type': 'state',
+              'action': 'set',
+              'binding': 'problem',
+              'value': '{{event.error}}',
+            },
+          }));
 
       expect(stateManager.get<String>('problem'), contains('codec missing'));
       expect(find.byIcon(Icons.play_arrow), findsNothing,
           reason: 'a transport that cannot transport is worse than none');
     });
 
-    testWidgets('a video document on an audio-only host is told which is missing',
+    testWidgets(
+        'a video document on an audio-only host is told which is missing',
         (tester) async {
       wire(); // media wired, but mediaSupportsVideo is false
       await pump(tester, {
@@ -375,20 +388,22 @@ void main() {
     testWidgets('onPlay and onPause fire when the host reports them',
         (tester) async {
       wire();
-      await pump(tester, audio(extra: {
-        'onPlay': {
-          'type': 'state',
-          'action': 'set',
-          'binding': 'phase',
-          'value': 'playing',
-        },
-        'onPause': {
-          'type': 'state',
-          'action': 'set',
-          'binding': 'phase',
-          'value': 'paused',
-        },
-      }));
+      await pump(
+          tester,
+          audio(extra: {
+            'onPlay': {
+              'type': 'state',
+              'action': 'set',
+              'binding': 'phase',
+              'value': 'playing',
+            },
+            'onPause': {
+              'type': 'state',
+              'action': 'set',
+              'binding': 'phase',
+              'value': 'paused',
+            },
+          }));
 
       session.playingC.add(true);
       await settle(tester);
@@ -401,14 +416,16 @@ void main() {
 
     testWidgets('onEnded fires when playback finishes', (tester) async {
       wire();
-      await pump(tester, audio(extra: {
-        'onEnded': {
-          'type': 'state',
-          'action': 'set',
-          'binding': 'done',
-          'value': true,
-        },
-      }));
+      await pump(
+          tester,
+          audio(extra: {
+            'onEnded': {
+              'type': 'state',
+              'action': 'set',
+              'binding': 'done',
+              'value': true,
+            },
+          }));
 
       session.endedC.add(null);
       await settle(tester);
@@ -419,14 +436,16 @@ void main() {
     testWidgets('an error after playback started reaches onError',
         (tester) async {
       wire();
-      await pump(tester, audio(extra: {
-        'onError': {
-          'type': 'state',
-          'action': 'set',
-          'binding': 'problem',
-          'value': '{{event.error}}',
-        },
-      }));
+      await pump(
+          tester,
+          audio(extra: {
+            'onError': {
+              'type': 'state',
+              'action': 'set',
+              'binding': 'problem',
+              'value': '{{event.error}}',
+            },
+          }));
 
       session.errorsC.add(StateError('the stream died'));
       await settle(tester);
@@ -470,14 +489,16 @@ void main() {
 
     testWidgets('onSeek reports where the user went', (tester) async {
       wire();
-      await pump(tester, audio(extra: {
-        'onSeek': {
-          'type': 'state',
-          'action': 'set',
-          'binding': 'seekedTo',
-          'value': '{{event.position}}',
-        },
-      }));
+      await pump(
+          tester,
+          audio(extra: {
+            'onSeek': {
+              'type': 'state',
+              'action': 'set',
+              'binding': 'seekedTo',
+              'value': '{{event.position}}',
+            },
+          }));
 
       session.durationC.add(const Duration(seconds: 100));
       session.positionC.add(const Duration(seconds: 10));
@@ -496,7 +517,8 @@ void main() {
       session.positionC.add(const Duration(seconds: 25));
       await settle(tester);
 
-      expect(tester.widget<Slider>(find.byType(Slider)).value, closeTo(0.25, 0.01),
+      expect(
+          tester.widget<Slider>(find.byType(Slider)).value, closeTo(0.25, 0.01),
           reason: 'a bar that does not move is the clearest possible way to '
               'look broken while working');
     });
@@ -504,14 +526,16 @@ void main() {
     testWidgets('onTimeUpdate carries the current time and the duration',
         (tester) async {
       wire();
-      await pump(tester, audio(extra: {
-        'onTimeUpdate': {
-          'type': 'state',
-          'action': 'set',
-          'binding': 'at',
-          'value': '{{event.currentTime}}',
-        },
-      }));
+      await pump(
+          tester,
+          audio(extra: {
+            'onTimeUpdate': {
+              'type': 'state',
+              'action': 'set',
+              'binding': 'at',
+              'value': '{{event.currentTime}}',
+            },
+          }));
 
       session.durationC.add(const Duration(seconds: 100));
       session.positionC.add(const Duration(seconds: 7));
@@ -587,15 +611,17 @@ void main() {
     testWidgets('a waveform the host cannot produce is reported, not faked',
         (tester) async {
       wire();
-      await pump(tester, audio(extra: {
-        'waveform': true,
-        'onError': {
-          'type': 'state',
-          'action': 'set',
-          'binding': 'problem',
-          'value': '{{event.error}}',
-        },
-      }));
+      await pump(
+          tester,
+          audio(extra: {
+            'waveform': true,
+            'onError': {
+              'type': 'state',
+              'action': 'set',
+              'binding': 'problem',
+              'value': '{{event.error}}',
+            },
+          }));
 
       expect(stateManager.get<String>('problem'), contains('waveform'),
           reason: '§6.13.1 — accepting the property and drawing the ordinary '
@@ -648,16 +674,17 @@ void main() {
       wire();
       await pump(tester, audio(extra: {'title': 'Take 3'}));
 
-      double opacity() => tester
-          .widget<AnimatedOpacity>(find.byType(AnimatedOpacity))
-          .opacity;
+      double opacity() =>
+          tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity)).opacity;
       // The overlay's own IgnorePointer — Material's own widgets bring
       // others (the Slider's overlay, for one).
       bool ignoring() => tester
-          .widget<IgnorePointer>(find.ancestor(
-            of: find.byType(AnimatedOpacity),
-            matching: find.byType(IgnorePointer),
-          ).first)
+          .widget<IgnorePointer>(find
+              .ancestor(
+                of: find.byType(AnimatedOpacity),
+                matching: find.byType(IgnorePointer),
+              )
+              .first)
           .ignoring;
 
       expect(opacity(), 1.0);
@@ -685,14 +712,16 @@ void main() {
     testWidgets('dragging the position bar seeks, and reports where to',
         (tester) async {
       wire();
-      await pump(tester, audio(extra: {
-        'onSeek': <String, dynamic>{
-          'type': 'state',
-          'action': 'set',
-          'binding': 'seekedTo',
-          'value': '{{event.position}}',
-        },
-      }));
+      await pump(
+          tester,
+          audio(extra: {
+            'onSeek': <String, dynamic>{
+              'type': 'state',
+              'action': 'set',
+              'binding': 'seekedTo',
+              'value': '{{event.position}}',
+            },
+          }));
 
       session.durationC.add(const Duration(seconds: 100));
       await settle(tester);
@@ -729,10 +758,12 @@ void main() {
     testWidgets('a video player offers fullscreen, and toggles it',
         (tester) async {
       wire(video: true);
-      await pump(tester, audio(extra: {
-        'mediaType': 'video',
-        'title': 'Take 3',
-      }));
+      await pump(
+          tester,
+          audio(extra: {
+            'mediaType': 'video',
+            'title': 'Take 3',
+          }));
 
       expect(find.byIcon(Icons.fullscreen), findsOneWidget);
 
@@ -762,9 +793,7 @@ void main() {
       await tester.pump(const Duration(seconds: 4));
 
       expect(
-          tester
-              .widget<AnimatedOpacity>(find.byType(AnimatedOpacity))
-              .opacity,
+          tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity)).opacity,
           0.0,
           reason: 'a transport left over a playing video covers the thing the '
               'user is watching');
@@ -773,15 +802,113 @@ void main() {
     testWidgets('a video with no frames yet still names what is loading',
         (tester) async {
       wire(video: true);
-      await pump(tester, audio(extra: {
-        'mediaType': 'video',
-        'title': 'Take 3',
-      }));
+      await pump(
+          tester,
+          audio(extra: {
+            'mediaType': 'video',
+            'title': 'Take 3',
+          }));
 
       expect(find.byIcon(Icons.videocam), findsOneWidget);
       expect(find.text('Take 3'), findsWidgets,
           reason: 'a black rectangle says nothing; the title is what tells '
               'the user which item they opened');
+    });
+  });
+
+  group('media.* while the player is still opening', () {
+    // A player is on screen before the host has opened its session, and a
+    // document cannot know when the open finishes. An action in that window
+    // was answered "not found" and dropped, so a Play pressed right after the
+    // page appeared did nothing, and nothing retried it.
+    Future<ActionResult> send(String type, {String id = 'clip'}) =>
+        context.actionHandler.execute({'type': type, 'id': id}, context);
+
+    testWidgets('waits for the open, then plays', (tester) async {
+      final slow = _Port(session)..gate = Completer<void>();
+      wire(custom: slow);
+      await pump(tester, audio(extra: {'id': 'clip'}));
+      expect(engine.mediaRegistry.mountedIds, isEmpty,
+          reason: 'precondition: the session is not open yet');
+
+      final pending = send('media.play');
+      await tester.pump();
+      expect(session.calls, isEmpty);
+
+      slow.gate!.complete();
+      await tester.pump();
+      final result = await pending;
+
+      expect(result.success, isTrue, reason: result.error);
+      expect(session.calls, contains('play'));
+    });
+
+    testWidgets('a failed open is reported as the failure, every time',
+        (tester) async {
+      final failing = _Port(session, failWith: StateError('codec missing'))
+        ..gate = Completer<void>();
+      wire(custom: failing);
+      await pump(tester, audio(extra: {'id': 'clip'}));
+
+      final pending = send('media.toggle');
+      failing.gate!.complete();
+      await tester.pump();
+      await tester.pump();
+      final first = await pending;
+      expect(first.errorCode, 'MEDIA_FAILED');
+      expect(first.error, contains('codec missing'));
+
+      final again = await send('media.play');
+      expect(again.errorCode, 'MEDIA_FAILED',
+          reason: 'the player is still on screen; "not found" would be false');
+    });
+
+    testWidgets('a host without media reports the absence, not "not found"',
+        (tester) async {
+      await pump(tester, audio(extra: {'id': 'clip'}));
+      await tester.pump();
+
+      final result = await send('media.play');
+      expect(result.errorCode, 'MEDIA_FAILED');
+    });
+
+    testWidgets('a player that leaves before its open is not found',
+        (tester) async {
+      final slow = _Port(session)..gate = Completer<void>();
+      wire(custom: slow);
+      await pump(tester, audio(extra: {'id': 'clip'}));
+
+      final pending = send('media.play');
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+      final result = await pending;
+      expect(result.errorCode, 'MEDIA_TARGET_NOT_FOUND');
+
+      slow.gate!.complete();
+      await tester.pump();
+      expect(session.calls, isNot(contains('play')),
+          reason: 'a session that opens after its player left must not play');
+    });
+
+    testWidgets('an open that never finishes fails after openWait',
+        (tester) async {
+      final previous = MediaActionExecutor.openWait;
+      MediaActionExecutor.openWait = const Duration(milliseconds: 100);
+      addTearDown(() => MediaActionExecutor.openWait = previous);
+      final stuck = _Port(session)..gate = Completer<void>();
+      wire(custom: stuck);
+      await pump(tester, audio(extra: {'id': 'clip'}));
+
+      final result = await tester.runAsync(() => send('media.play'));
+      expect(result!.errorCode, 'MEDIA_FAILED');
+      expect(result.error, contains('did not open'));
+    });
+
+    testWidgets('an id no player has is still not found', (tester) async {
+      wire();
+      await pump(tester, audio(extra: {'id': 'clip'}));
+
+      final result = await send('media.play', id: 'other');
+      expect(result.errorCode, 'MEDIA_TARGET_NOT_FOUND');
     });
   });
 }

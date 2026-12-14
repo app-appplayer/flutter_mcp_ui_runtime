@@ -11,9 +11,12 @@ import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
 import 'package:flutter_mcp_ui_runtime/src/client_actions/client_action_handler.dart';
 
-import 'package:flutter_mcp_ui_runtime/src/models/ui_definition.dart' show PermissionsConfig;
+import 'package:flutter_mcp_ui_runtime/src/models/ui_definition.dart'
+    show PermissionsConfig;
 import 'package:flutter_mcp_ui_runtime/src/permissions/permission_manager.dart';
-import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart' show StateActionDefinition;
+import 'package:flutter_mcp_ui_runtime/src/permissions/trust_level.dart';
+import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart'
+    show StateActionDefinition;
 
 void main() {
   clientActionBindResultTests();
@@ -64,6 +67,8 @@ void main() {
     tearDown(() => tmp.deleteSync(recursive: true));
 
     test('a declared path can be read, an undeclared one cannot', () async {
+      // File reads start at `elevated` (spec 08 §8.4.3).
+      actionHandler.permissionManager?.trustLevel = TrustLevel.elevated;
       actionHandler.setPermissionsConfig(PermissionsConfig.fromJson({
         'file.read': {
           'allowedPaths': [tmp.path],
@@ -87,7 +92,8 @@ void main() {
       expect(refused.errorCode, 'PERMISSION_DENIED');
     });
 
-    test('a declared command is allowed and an undeclared one is not', () async {
+    test('a declared command is allowed and an undeclared one is not',
+        () async {
       actionHandler.setPermissionsConfig(PermissionsConfig.fromJson({
         'system.exec': {
           'allowedCommands': ['echo'],
@@ -104,6 +110,7 @@ void main() {
     });
 
     test('granting the permission outright also opens the action', () async {
+      actionHandler.permissionManager?.trustLevel = TrustLevel.elevated;
       actionHandler.permissionManager?.grant('file.read');
       final result = await actionHandler.execute({
         'type': 'client.readFile',
@@ -111,9 +118,36 @@ void main() {
       }, context);
       expect(result.success, isTrue);
     });
+
+    test('with no surface to ask on, the trust level still applies', () async {
+      // Default `basic`. The headless path used to skip the level entirely,
+      // so a declared or granted file read went through at any level.
+      actionHandler.permissionManager?.grant('file.read');
+      final result = await actionHandler.execute({
+        'type': 'client.readFile',
+        'params': {'path': '${tmp.path}/note.txt'},
+      }, context);
+      expect(result.success, isFalse);
+      expect(result.errorCode, 'PERMISSION_DENIED');
+    });
+
+    test('with no surface to ask on, a clipboard read is refused', () async {
+      actionHandler.permissionManager?.trustLevel = TrustLevel.full;
+      actionHandler.setPermissionsConfig(
+          PermissionsConfig.fromJson({'clipboard': true}));
+      actionHandler.permissionManager?.grant('system.clipboard');
+      final result = await actionHandler.execute({
+        'type': 'client.clipboard',
+        'params': {'action': 'read'},
+      }, context);
+      expect(result.success, isFalse,
+          reason: 'a clipboard read is confirmed by the user every time');
+      expect(result.errorCode, 'PERMISSION_DENIED');
+    });
   });
 
-  group('TC-063: ClientActionHandler — constructor with null PermissionsConfig', () {
+  group('TC-063: ClientActionHandler — constructor with null PermissionsConfig',
+      () {
     test('TC-063 Normal: a null config grants nothing', () {
       // Was: `expect(handler, isNotNull)`. That passes for a handler that
       // grants everything, which is what this class must never do.
@@ -134,8 +168,8 @@ void main() {
         },
       }));
 
-      expect(handler.permissionManager.isPathAllowed('/workspace/a.txt'),
-          isTrue);
+      expect(
+          handler.permissionManager.isPathAllowed('/workspace/a.txt'), isTrue);
       expect(handler.permissionManager.isPathAllowed('/etc/passwd'), isFalse);
       expect(handler.permissionManager.isCommandAllowed('git'), isFalse,
           reason: 'declaring file access must not open the shell');
@@ -184,7 +218,8 @@ void main() {
       expect(handler.isClientAction('client.notification'), isTrue);
     });
 
-    test('TC-064 Boundary: any string starting with client. is client action', () {
+    test('TC-064 Boundary: any string starting with client. is client action',
+        () {
       final handler = ClientActionHandler(null);
       expect(handler.isClientAction('client.custom'), isTrue);
     });
@@ -229,8 +264,11 @@ void main() {
     });
   });
 
-  group('TC-067: Permission — action without BuildContext skips permission check', () {
-    test('TC-067 Normal: action without BuildContext proceeds to execution', () async {
+  group(
+      'TC-067: Permission — action without BuildContext skips permission check',
+      () {
+    test('TC-067 Normal: action without BuildContext proceeds to execution',
+        () async {
       // Context without buildContext set (default in test setup)
       // Client actions should skip permission check and proceed
       final result = await actionHandler.execute(
@@ -253,14 +291,16 @@ void main() {
       expect(() => actionHandler.setPermissionsConfig(null), returnsNormally);
     });
 
-    test('TC-068 Boundary: repeated setPermissionsConfig calls do not throw', () {
+    test('TC-068 Boundary: repeated setPermissionsConfig calls do not throw',
+        () {
       expect(() => actionHandler.setPermissionsConfig(null), returnsNormally);
       expect(() => actionHandler.setPermissionsConfig(null), returnsNormally);
     });
   });
 
   group('TC-069: Permission — permissionManager getter', () {
-    test('TC-069 Normal: permissionManager getter returns PermissionManager', () {
+    test('TC-069 Normal: permissionManager getter returns PermissionManager',
+        () {
       final pm = actionHandler.permissionManager;
       expect(pm, isNotNull);
       expect(pm, isA<PermissionManager>());
@@ -297,14 +337,16 @@ void main() {
   });
 
   group('TC-071: ActionHandler — registerExecutor/registerHandler', () {
-    test('TC-071 Normal: registerExecutor adds custom action executor', () async {
+    test('TC-071 Normal: registerExecutor adds custom action executor',
+        () async {
       actionHandler.registerExecutor('custom', _TestExecutor());
       final result = await actionHandler.execute({'type': 'custom'}, context);
       expect(result.success, isTrue);
       expect(result.data, equals('test_executed'));
     });
 
-    test('TC-071 Normal: registerHandler is alias for registerExecutor', () async {
+    test('TC-071 Normal: registerHandler is alias for registerExecutor',
+        () async {
       actionHandler.registerHandler('custom2', _TestExecutor());
       final result = await actionHandler.execute({'type': 'custom2'}, context);
       expect(result.success, isTrue);
@@ -344,7 +386,10 @@ void main() {
   group('TC-073: client.readFile — requires path param', () {
     test('TC-073 Normal: readFile action requires path', () async {
       final result = await actionHandler.execute(
-        {'type': 'client.readFile', 'params': {'path': '/test/file.txt'}},
+        {
+          'type': 'client.readFile',
+          'params': {'path': '/test/file.txt'}
+        },
         context,
       );
       // A client action with no permission behind it and no surface to ask on
@@ -404,7 +449,10 @@ void main() {
   group('TC-075: client.listFiles — requires path param', () {
     test('TC-075 Normal: listFiles with path', () async {
       final result = await actionHandler.execute(
-        {'type': 'client.listFiles', 'params': {'path': '/test'}},
+        {
+          'type': 'client.listFiles',
+          'params': {'path': '/test'}
+        },
         context,
       );
       // A client action with no permission behind it and no surface to ask on
@@ -476,7 +524,10 @@ void main() {
 
     test('TC-077 Boundary: getSystemInfo with extra params ignored', () async {
       final result = await actionHandler.execute(
-        {'type': 'client.getSystemInfo', 'params': {'extra': 'ignored'}},
+        {
+          'type': 'client.getSystemInfo',
+          'params': {'extra': 'ignored'}
+        },
         context,
       );
       // A client action with no permission behind it and no surface to ask on
@@ -491,7 +542,10 @@ void main() {
   group('TC-078: client.exec — requires command param', () {
     test('TC-078 Normal: exec with command param', () async {
       final result = await actionHandler.execute(
-        {'type': 'client.exec', 'params': {'command': 'echo hello'}},
+        {
+          'type': 'client.exec',
+          'params': {'command': 'echo hello'}
+        },
         context,
       );
       // A client action with no permission behind it and no surface to ask on
@@ -519,7 +573,10 @@ void main() {
   group('TC-079: client.clipboard.read', () {
     test('TC-079 Normal: clipboard read action returns result', () async {
       final result = await actionHandler.execute(
-        {'type': 'client.clipboard', 'params': {'action': 'read'}},
+        {
+          'type': 'client.clipboard',
+          'params': {'action': 'read'}
+        },
         context,
       );
       // A client action with no permission behind it and no surface to ask on
@@ -530,7 +587,8 @@ void main() {
       expect(result.errorCode, 'PERMISSION_DENIED');
     });
 
-    test('TC-079 Boundary: clipboard without action defaults to read', () async {
+    test('TC-079 Boundary: clipboard without action defaults to read',
+        () async {
       final result = await actionHandler.execute(
         {'type': 'client.clipboard', 'params': {}},
         context,
@@ -563,7 +621,10 @@ void main() {
 
     test('TC-080 Boundary: clipboard write without text', () async {
       final result = await actionHandler.execute(
-        {'type': 'client.clipboard', 'params': {'action': 'write'}},
+        {
+          'type': 'client.clipboard',
+          'params': {'action': 'write'}
+        },
         context,
       );
       // A client action with no permission behind it and no surface to ask on
@@ -636,7 +697,8 @@ void main() {
       expect(result.error, contains('Unknown action type'));
     });
 
-    test('TC-083 Boundary: type with special characters returns error', () async {
+    test('TC-083 Boundary: type with special characters returns error',
+        () async {
       final result = await actionHandler.execute(
         {'type': 'unknown@#\$%'},
         context,
@@ -647,7 +709,8 @@ void main() {
   });
 
   group('TC-084: ActionHandler — executeDefinition', () {
-    test('TC-084 Normal: converts ActionDefinition to JSON and executes', () async {
+    test('TC-084 Normal: converts ActionDefinition to JSON and executes',
+        () async {
       const definition = StateActionDefinition(
         action: 'set',
         binding: 'counter',
@@ -684,7 +747,9 @@ void main() {
   });
 
   group('TC-085: ActionHandler — registerNavigationHandler', () {
-    test('TC-085 Normal: sets global navigation handler on NavigationActionExecutor', () async {
+    test(
+        'TC-085 Normal: sets global navigation handler on NavigationActionExecutor',
+        () async {
       String? capturedAction;
       String? capturedRoute;
 
@@ -787,7 +852,8 @@ void main() {
   });
 
   group('TC-087: State action — append with list value (spread)', () {
-    test('TC-087 Normal: append list value spreads into existing list', () async {
+    test('TC-087 Normal: append list value spreads into existing list',
+        () async {
       stateManager.set('items', [1, 2]);
 
       await actionHandler.execute(
@@ -803,7 +869,8 @@ void main() {
       expect(stateManager.get<List>('items'), equals([1, 2, 3, 4]));
     });
 
-    test('TC-087 Boundary: append empty list is no-op on list content', () async {
+    test('TC-087 Boundary: append empty list is no-op on list content',
+        () async {
       stateManager.set('items', [1, 2]);
 
       await actionHandler.execute(
@@ -821,7 +888,8 @@ void main() {
   });
 
   group('TC-088: State action — remove with index', () {
-    test('TC-088 Normal: remove by index removes at specified position', () async {
+    test('TC-088 Normal: remove by index removes at specified position',
+        () async {
       stateManager.set('items', ['a', 'b', 'c', 'd']);
 
       await actionHandler.execute(
@@ -936,7 +1004,8 @@ void main() {
       expect(stateManager.get<List>('items'), equals([1, 2]));
     });
 
-    test('TC-090 Boundary: pop from single-element list leaves empty', () async {
+    test('TC-090 Boundary: pop from single-element list leaves empty',
+        () async {
       stateManager.set('items', ['only']);
 
       await actionHandler.execute(
@@ -1008,7 +1077,8 @@ void main() {
       expect(result.error, contains('Message is required'));
     });
 
-    test('TC-092 Error: notification with empty message returns error', () async {
+    test('TC-092 Error: notification with empty message returns error',
+        () async {
       final result = await actionHandler.execute(
         {'type': 'notification', 'message': ''},
         context,

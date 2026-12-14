@@ -1,3 +1,66 @@
+## [0.9.3] - 2026-12-14
+
+### Added
+- `client.notification` posts through a host port (spec 04 §4.12.9).
+  `RuntimeCapabilities(notification: NotificationPort)` takes it; the port
+  receives a `NotificationRequest` (`title`, `body`, `icon`, `severity`;
+  `message` is read when `body` is absent) and answers null once posted or a
+  `NotificationFailure`. Outcomes reach `onSuccess` / `onError`:
+  `{shown: true}`, `NOTIFICATION_PERMISSION_DENIED` (OS permission refused),
+  `NOTIFICATION_DISABLED` (this app's notifications turned off),
+  `NOTIFICATION_FAILED` (anything else, including a port that throws).
+  Without a port it answers `UNSUPPORTED` as before.
+  `RuntimeCapability.notification` joins the declared set and the conformance
+  claim's optional map when a port is wired.
+
+### Fixed
+- `client.*` arguments resolve their bindings. A button hands its action
+  over unresolved (its `onSuccess` / `onError` bind `{{event.*}}` only once
+  the result exists), and nothing on the `client.*` path resolved `params`,
+  so `{{...}}` reached the executors as text — a notification body read
+  `{{notifyMessage}}`, `client.storage` stored under the literal
+  `{{storageKey}}`, file paths and URLs were the template. Arguments now
+  resolve once, in the dispatching context, before the permission gate (which
+  therefore weighs the path, URL or key actually used); `type`, `bindResult`
+  and the callbacks keep theirs for the result.
+- Trust levels recognise the permission names the gate asks with. The level
+  table was keyed by shorthand (`http`, `systemInfo`, `notification`,
+  `clipboard.read`) while `PermissionManager` asked with the
+  `ClientPermissions` constants (`network.http`, `system.info`, ...), so HTTP,
+  notifications, the clipboard and system info fell through to the unknown
+  default and opened only at `full`. Levels now follow spec 08 §8.4.3:
+  `basic` = system info, notification, clipboard read; `elevated` = also file
+  read, HTTP, WebSocket, clipboard write; `full` = also file write, exec. The
+  shorthand spellings keep resolving to the same levels.
+- An action with no mounted `BuildContext` is checked against the trust level.
+  That path checked only grants and allowlists, so a declared file read or
+  HTTP request ran at any level, `untrusted` included.
+- `media.*` acts on a `mediaPlayer` that is on screen but still opening
+  (spec 04 §4.9). The player registered only once the host's open returned,
+  so a Play pressed in that window got `MEDIA_TARGET_NOT_FOUND` and was
+  dropped, with nothing retrying it. The action now waits for the open
+  (up to 15 s); a failed open, or a host without
+  media, is `MEDIA_FAILED` with the open's error on every call; a player that
+  left, or an id no player has, stays `MEDIA_TARGET_NOT_FOUND`.
+- The stdio example servers (`example/demo_mcp_server`, `example/demo_ui`) and
+  the server snippets in the getting-started guide and the counter and
+  realtime-dashboard examples exit when the client closes the connection.
+  They waited on a future that never completed, so every closed client left a
+  server process behind.
+- README Quick Start draws a single `page`: it wraps the `buildUI()` result in
+  a `MaterialApp` unless the definition is an `application`, which builds its
+  own. Copied as written, the sample threw "No Directionality widget found"
+  for a page.
+
+### Changed
+- A clipboard read prompts the user every time (spec 08 §8.4.3), whatever the
+  trust level, `requireConfirmation` or a remembered decision; the answer is
+  not stored, and with no surface to ask on the read is refused. A clipboard
+  write is unchanged apart from needing `elevated`.
+- `media.*` on a player whose open failed, or on a host without media, returns
+  `MEDIA_FAILED` instead of `MEDIA_TARGET_NOT_FOUND`.
+- `flutter_mcp_ui_core` floor `^0.7.2`.
+
 ## [0.9.2] - 2026-12-02
 
 ### Fixed

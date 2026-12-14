@@ -44,29 +44,42 @@ class TrustLevelManager {
 
   /// Get the trust level required for a permission type
   ///
-  /// Maps permission type strings to the minimum trust level needed
-  /// to perform the associated action.
+  /// Keyed by the `ClientPermissions` constants, which are the names
+  /// `PermissionManager` passes in, so the gate and this table cannot drift
+  /// apart. The shorthand spellings resolve to the same levels. A clipboard
+  /// write is asked for as `system.clipboard.write`; plain
+  /// `system.clipboard` is a read. Levels follow spec 08 §8.4.3.
   TrustLevel getRequiredLevel(String permissionType) {
     switch (permissionType) {
-      // Read-only operations require basic trust
-      case 'clipboard.read':
+      // Passive access. A clipboard read also prompts the user every time
+      // (enforced by PermissionManager), so the level alone never grants it.
+      case 'system.info':
       case 'systemInfo':
+      case 'system.notification':
       case 'notification':
+      case 'system.clipboard':
+      case 'system.clipboard.read':
+      case 'clipboard.read':
         return TrustLevel.basic;
 
-      // File and network operations require elevated trust
+      // The user's files and the network
       case 'file.read':
+      case 'network.http':
       case 'http':
+      case 'network.websocket':
+      case 'websocket':
+      case 'system.clipboard.write':
       case 'clipboard.write':
         return TrustLevel.elevated;
 
-      // Write and execution operations require full trust
+      // Changing files and running commands
       case 'file.write':
+      case 'system.exec':
       case 'shell':
       case 'exec':
         return TrustLevel.full;
 
-      // Unknown permission types default to full trust requirement
+      // Unknown permission types require full trust
       default:
         return TrustLevel.full;
     }

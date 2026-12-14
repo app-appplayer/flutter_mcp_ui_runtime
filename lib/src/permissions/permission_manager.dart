@@ -92,8 +92,7 @@ class PermissionManager {
     }
 
     // Enforce trust level before any other checks
-    final requiredPermission =
-        ClientPermissions.getRequiredPermission(actionType);
+    final requiredPermission = trustKeyFor(actionType, params);
     if (requiredPermission != null &&
         !_trustLevelManager.isPermissionAllowed(requiredPermission)) {
       return PermissionCheckResult.denied(
@@ -112,11 +111,30 @@ class PermissionManager {
     final checkResult = _checker.checkAction(actionType, params);
 
     if (!checkResult.allowed) {
-      return PermissionCheckResult.denied(checkResult.reason ?? 'Permission denied');
+      return PermissionCheckResult.denied(
+          checkResult.reason ?? 'Permission denied');
+    }
+
+    // A clipboard read can return anything the user last copied, including
+    // credentials, and the page's declaration is the author's word, not the
+    // user's. So it is asked every time: no stored decision answers it, the
+    // answer is never stored, and requireConfirmation cannot turn it off
+    // (spec 08 §8.4.3).
+    if (isClipboardRead(actionType, params)) {
+      // ignore: use_build_context_synchronously - Dialog is user-blocking
+      final decision = await _promptUser(context, actionType, params);
+      if (decision == null) {
+        return PermissionCheckResult.denied('Permission prompt cancelled');
+      }
+      if (!decision.granted) {
+        return PermissionCheckResult.denied('Permission denied by user');
+      }
+      return PermissionCheckResult.allowed(timeout: checkResult.timeout);
     }
 
     // Check for stored decision
-    final rawPermissionType = ClientPermissions.getRequiredPermission(actionType);
+    final rawPermissionType =
+        ClientPermissions.getRequiredPermission(actionType);
     final permissionType = rawPermissionType != null
         ? _normalizePermissionType(rawPermissionType)
         : null;
@@ -124,7 +142,8 @@ class PermissionManager {
       final scope = _getScope(actionType, params);
       final storedDecision = await _storage.getDecision(permissionType, scope);
 
-      if (storedDecision != null && !_storage.isExpired(storedDecision) &&
+      if (storedDecision != null &&
+          !_storage.isExpired(storedDecision) &&
           !storedDecision.revoked) {
         if (storedDecision.granted) {
           return PermissionCheckResult.allowed(
@@ -164,6 +183,43 @@ class PermissionManager {
     );
   }
 
+  /// The name the trust level is checked against for [actionType].
+  ///
+  /// The `ClientPermissions` constant for the action, except that a
+  /// clipboard write is `system.clipboard.write`: reading and writing the
+  /// clipboard share one declared permission but not one trust level.
+  static String? trustKeyFor(String actionType, Map<String, dynamic> params) {
+    final permission = ClientPermissions.getRequiredPermission(actionType);
+    if (permission == ClientPermissions.clipboard &&
+        clipboardOperation(params) == 'write') {
+      return '${ClientPermissions.clipboard}.write';
+    }
+    return permission;
+  }
+
+  /// The clipboard sub-operation of a `client.clipboard` action:
+  /// `params.action`, `read` when absent.
+  static String clipboardOperation(Map<String, dynamic> action) {
+    final inner = action['params'];
+    final op = inner is Map ? inner['action'] : null;
+    return op is String ? op : 'read';
+  }
+
+  /// Whether [actionType] with [params] reads the clipboard.
+  static bool isClipboardRead(String actionType, Map<String, dynamic> params) =>
+      actionType == ClientActionTypes.clipboard &&
+      clipboardOperation(params) != 'write';
+
+  /// Whether the current trust level admits [actionType] with [params].
+  ///
+  /// The same check `checkAndPrompt` makes first; exposed for the path that
+  /// has no surface to prompt on, which must still honour the level.
+  bool trustAllows(String actionType, Map<String, dynamic> params) {
+    if (!enabled) return true;
+    final key = trustKeyFor(actionType, params);
+    return key == null || _trustLevelManager.isPermissionAllowed(key);
+  }
+
   /// Check permission without prompting
   PermissionResult checkOnly(String actionType, Map<String, dynamic> params) {
     if (!enabled) {
@@ -192,7 +248,8 @@ class PermissionManager {
       {},
     );
 
-    if (!checkResult.allowed && checkResult.reason?.contains('not configured') == true) {
+    if (!checkResult.allowed &&
+        checkResult.reason?.contains('not configured') == true) {
       return 'unavailable';
     }
 
@@ -339,7 +396,8 @@ class PermissionManager {
     for (final permission in permissions) {
       final normalized = _normalizePermissionType(permission);
       final storedDecision = await _storage.getDecision(normalized, null);
-      if (storedDecision != null && !_storage.isExpired(storedDecision) &&
+      if (storedDecision != null &&
+          !_storage.isExpired(storedDecision) &&
           !storedDecision.revoked) {
         results[permission] = storedDecision;
       } else if (context != null && context.mounted) {

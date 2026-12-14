@@ -55,9 +55,11 @@ void main(List<String> args) async {
     final serverHandler = MCPUIServer(server);
     await serverHandler.initialize();
 
-    // Server is now running and ready for connections
-    // Keep the process alive indefinitely
-    await Completer<void>().future;
+    // A stdio server lives as long as its client: when the client closes
+    // stdin the transport closes and the process ends with it. A transport
+    // error lands in the catch below.
+    await transport.onClose;
+    exit(0);
   } catch (e, stackTrace) {
     // Log errors to stderr (stdout is reserved for MCP protocol)
     stderr.writeln('Error starting server: $e');

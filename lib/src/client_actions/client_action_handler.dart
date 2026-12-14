@@ -58,6 +58,13 @@ class ClientActionHandler {
       return ActionResult.error('Not a client action: $type');
     }
 
+    // The arguments are resolved here, once, in the context the action was
+    // dispatched from — before the permission check, so the gate weighs the
+    // path, URL or key that will actually be used. A button hands its action
+    // over unresolved because its callbacks bind `{{event.*}}` only after the
+    // result exists, so nothing upstream did this for `client.*`.
+    action = _resolveArguments(action, context);
+
     // CA-14: Handle confirmMessage - show confirmation before sensitive actions
     // `as Map<String, dynamic>?` throws on the map a document actually
     // carries: JSON decoding and Dart literals both produce `Map<dynamic,
@@ -78,7 +85,8 @@ class ClientActionHandler {
         confirmMessage ?? 'Are you sure you want to proceed?',
       );
       if (!confirmed) {
-        return ActionResult.error('Action cancelled by user', errorCode: 'USER_CANCELLED');
+        return ActionResult.error('Action cancelled by user',
+            errorCode: 'USER_CANCELLED');
       }
     }
 
@@ -140,16 +148,33 @@ class ClientActionHandler {
       //
       // Fail closed: what can be decided without asking is decided here, and
       // anything that would need a prompt is refused rather than allowed.
+      // The trust level applies here exactly as it does with a prompt, and a
+      // clipboard read always needs a prompt, so it is always refused.
+      if (!_permissionManager.trustAllows(type, action)) {
+        return ActionResult.error(
+          'Trust level "${_permissionManager.trustLevel.name}" does not admit '
+          '"$type"',
+          errorCode: 'PERMISSION_DENIED',
+        );
+      }
+      if (PermissionManager.isClipboardRead(type, action)) {
+        return ActionResult.error(
+          'A clipboard read is confirmed by the user every time, and there is '
+          'no surface to ask on',
+          errorCode: 'PERMISSION_DENIED',
+        );
+      }
       final required = ClientPermissions.getRequiredPermission(type);
       if (required != null && !_permissionManager.isGranted(required)) {
         final allowedWithoutPrompt = switch (required) {
-          ClientPermissions.fileRead || ClientPermissions.fileWrite =>
+          ClientPermissions.fileRead ||
+          ClientPermissions.fileWrite =>
             _permissionManager.isPathAllowed(
                 (action['path'] ?? action['directory'] ?? '') as String? ?? ''),
-          ClientPermissions.http => _permissionManager
-              .isDomainAllowed(Uri.tryParse(action['url'] as String? ?? '')?.host ?? ''),
-          ClientPermissions.shell => _permissionManager
-              .isCommandAllowed((action['command'] as String? ?? '').split(' ').first),
+          ClientPermissions.http => _permissionManager.isDomainAllowed(
+              Uri.tryParse(action['url'] as String? ?? '')?.host ?? ''),
+          ClientPermissions.shell => _permissionManager.isCommandAllowed(
+              (action['command'] as String? ?? '').split(' ').first),
           _ => false,
         };
         if (!allowedWithoutPrompt) {
@@ -181,12 +206,7 @@ class ClientActionHandler {
       case ClientActionTypes.exec:
         return _shellExecutor.exec(action, context);
       case ClientActionTypes.clipboard:
-        final rawInner = action['params'];
-        final params = rawInner is Map
-            ? Map<String, dynamic>.from(rawInner)
-            : <String, dynamic>{};
-        final clipAction = params['action'] as String? ?? 'read';
-        if (clipAction == 'write') {
+        if (PermissionManager.clipboardOperation(action) == 'write') {
           return _systemExecutor.clipboardWrite(action, context);
         }
         return _systemExecutor.clipboardRead(action, context);
@@ -200,6 +220,45 @@ class ClientActionHandler {
         return Future.value(ActionResult.error('Unknown client action: $type'));
     }
   }
+
+  /// Resolves the bindings in an action's arguments: every entry of `params`
+  /// and every top-level key except `type`, `bindResult` and the callbacks
+  /// (`onSuccess`, `onError`, ...), which resolve later against the result.
+  /// Each entry is resolved on its own, so an argument that happens to be a
+  /// map with a `type` key is still read through.
+  static Map<String, dynamic> _resolveArguments(
+    Map<String, dynamic> action,
+    RenderContext context,
+  ) {
+    dynamic resolveEntry(dynamic value) {
+      if (value is List) return value.map(resolveEntry).toList();
+      if (value is! Map) return context.resolve<dynamic>(value);
+      // JSON and Dart literals both produce `Map<dynamic, dynamic>`, which
+      // `context.resolve` passes through unread; normalise and walk it here.
+      final map = Map<String, dynamic>.from(value);
+      // `{binding: path}` is the object form of a binding.
+      if (map.containsKey('binding') && !map.containsKey('type')) {
+        return context.resolve<dynamic>(map);
+      }
+      return <String, dynamic>{
+        for (final e in map.entries) e.key: resolveEntry(e.value),
+      };
+    }
+
+    final resolved = <String, dynamic>{};
+    for (final entry in action.entries) {
+      final key = entry.key;
+      final keep = key == 'type' || key == 'bindResult' || _isCallbackKey(key);
+      resolved[key] = keep ? entry.value : resolveEntry(entry.value);
+    }
+    return resolved;
+  }
+
+  static bool _isCallbackKey(String key) =>
+      key.length > 2 &&
+      key.startsWith('on') &&
+      key.codeUnitAt(2) >= 0x41 &&
+      key.codeUnitAt(2) <= 0x5A;
 
   /// Merge the spec's `params` map onto the action's top level so
   /// executors that read flat keys (e.g. `action['url']`) and those

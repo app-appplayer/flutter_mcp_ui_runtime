@@ -696,9 +696,11 @@ class MCPUIRuntime {
   /// action whose required level exceeds the grant, before checking
   /// the DSL's declared `permissions` config.
   ///
-  /// Mapping: `basic` → system info / notification / clipboard-read;
-  /// `elevated` → also file-read / HTTP / clipboard-write; `full` →
-  /// also file-write / shell exec. `untrusted` blocks everything.
+  /// Mapping (spec 08 §8.4.3): `basic` → system info / notification /
+  /// clipboard read; `elevated` → also file read / HTTP / WebSocket /
+  /// clipboard write; `full` → also file write / shell exec. `untrusted`
+  /// blocks everything. A clipboard read is additionally confirmed by the
+  /// user on every call, whatever the level.
   ///
   /// Safe to call before or after `initialize`. No-op if the action
   /// handler is not yet wired (calls after `initialize` are reliable).

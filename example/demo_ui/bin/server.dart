@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -47,7 +46,11 @@ void main() async {
     realtime.registerResources();
     realtime.startSimulation();
 
-    await Completer<void>().future;
+    // A stdio server lives as long as its client: when the client closes
+    // stdin the transport closes and the process ends with it. A transport
+    // error lands in the catch below.
+    await transport.onClose;
+    exit(0);
   } catch (e, st) {
     stderr.writeln('Error: $e\n$st');
     exit(1);

@@ -43,6 +43,9 @@ enum RuntimeCapability {
 
   /// `location`.
   location,
+
+  /// `client.notification` — a notification posted outside the app.
+  notification,
 }
 
 /// What a host reports back for a payment.
@@ -165,6 +168,62 @@ abstract class LocationPort {
   Future<Object> locate(LocationPrecision precision);
 }
 
+/// Why a notification was not posted.
+///
+/// The two refusals are separate because they are put right in different
+/// places: one in the operating system's settings, one in the app.
+enum NotificationFailure {
+  /// The operating system's notification permission is refused.
+  permissionDenied,
+
+  /// The person turned this app's notifications off.
+  disabled,
+
+  /// The host could not post it for another reason.
+  failed;
+
+  /// The `error.code` a document reads (spec §4.12.9).
+  String get code => switch (this) {
+        NotificationFailure.permissionDenied =>
+          'NOTIFICATION_PERMISSION_DENIED',
+        NotificationFailure.disabled => 'NOTIFICATION_DISABLED',
+        NotificationFailure.failed => 'NOTIFICATION_FAILED',
+      };
+}
+
+/// One notification requested by `client.notification`.
+class NotificationRequest {
+  const NotificationRequest({
+    required this.title,
+    required this.body,
+    this.icon,
+    this.severity,
+  });
+
+  final String title;
+  final String body;
+
+  /// The icon name the document gave, if any. A host that cannot draw it
+  /// uses its own.
+  final String? icon;
+
+  /// `info` · `success` · `warning` · `error`, if the document gave one.
+  final String? severity;
+}
+
+/// Posts a notification outside the app.
+///
+/// The host owns the platform: the operating system's permission, how the
+/// notification looks, and whether this app's notifications are switched
+/// off. The runtime does not know which app a document belongs to; a host
+/// that runs several apps gives each runtime its own port.
+abstract class NotificationPort {
+  /// Answers null once the notification is posted, or the
+  /// [NotificationFailure] saying why not. Posted means handed to the
+  /// platform, not read by the person.
+  Future<NotificationFailure?> post(NotificationRequest request);
+}
+
 /// Reads the bytes behind an asset the host cannot open by URI — a sound
 /// inside a bundle, one served by an origin, one the client holds.
 ///
@@ -245,6 +304,7 @@ abstract class MediaPort {
     required AssetRef source,
     required AssetBytesReader readBytes,
     required bool isVideo,
+
     /// The document asked for `mediaPlayer.waveform`. Producing amplitude data
     /// costs a full read and decode, so a host only pays it when asked; when it
     /// cannot produce it anyway the session leaves [MediaSession.waveform] null
@@ -319,6 +379,7 @@ class RuntimeCapabilities {
     this.lottieBuilder,
     this.payment,
     this.location,
+    this.notification,
     this.mediaSupportsVideo = false,
   });
 
@@ -341,6 +402,10 @@ class RuntimeCapabilities {
   /// runtime does not claim the Profile, and `location` fails visibly.
   final LocationPort? location;
 
+  /// Posts notifications outside the app. Absent means
+  /// `client.notification` answers `UNSUPPORTED`.
+  final NotificationPort? notification;
+
   /// Whether [media] decodes video as well as audio. Separate because the
   /// common embedded case is audio-only, and a video widget must be able to
   /// tell that apart from "no media at all".
@@ -356,10 +421,10 @@ class RuntimeCapabilities {
         if (lottieBuilder != null) RuntimeCapability.lottie,
         if (payment != null) RuntimeCapability.payment,
         if (location != null) RuntimeCapability.location,
+        if (notification != null) RuntimeCapability.notification,
       };
 
-  bool supports(RuntimeCapability capability) =>
-      declared.contains(capability);
+  bool supports(RuntimeCapability capability) => declared.contains(capability);
 }
 
 /// Raised when a document asks for a behaviour this runtime does not have.
