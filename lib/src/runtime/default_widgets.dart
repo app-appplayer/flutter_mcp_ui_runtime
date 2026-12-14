@@ -1,3 +1,7 @@
+import '../widgets/advanced/linear_gauge_factory.dart';
+import '../widgets/advanced/spectrum_factory.dart';
+import '../widgets/advanced/xy_plot_factory.dart';
+import '../widgets/advanced/trend_factory.dart';
 import '../widgets/advanced/barcode_factory.dart';
 import '../widgets/advanced/diff_viewer_factory.dart';
 import '../widgets/advanced/gantt_factory.dart';
@@ -252,14 +256,13 @@ class DefaultWidgets {
     // widget-type key shadows.
     registry.register('linearProgressIndicator',
         ProgressWidgetFactory(defaultIndicatorType: 'linear'));
-    registry.register('circularProgressIndicator',
-        ProgressWidgetFactory());
+    registry.register('circularProgressIndicator', ProgressWidgetFactory());
 
     // Input widgets - Spec v1.0 names
     registry.register(
         'textInput', TextFieldWidgetFactory()); // CamelCase per spec
-    registry.register(
-        'toggle', SwitchWidgetFactory()); // Spec v1.0: toggle (ARIA role: switch)
+    registry.register('toggle',
+        SwitchWidgetFactory()); // Spec v1.0: toggle (ARIA role: switch)
     registry.register('select', DropdownWidgetFactory()); // Spec v1.0
 
     // Common input widgets
@@ -381,7 +384,8 @@ class DefaultWidgets {
 
     // Advanced widgets - Spec v1.0
     registry.register('table', TableWidgetFactory()); // Layout table
-    registry.register('dataTable', DataTableWidgetFactory()); // Data-bound table
+    registry.register(
+        'dataTable', DataTableWidgetFactory()); // Data-bound table
     registry.register('chart', ChartWidgetFactory());
     registry.register('map', MapWidgetFactory());
     registry.register(
@@ -392,6 +396,11 @@ class DefaultWidgets {
     registry.register('gauge', GaugeWidgetFactory());
     registry.register('heatmap', HeatmapWidgetFactory());
     registry.register('graph', GraphWidgetFactory()); // Simple line/bar graph
+    // Instrument plotting (spec §10.33–§10.36).
+    registry.register('trend', TrendWidgetFactory());
+    registry.register('linearGauge', LinearGaugeWidgetFactory());
+    registry.register('xyPlot', XyPlotWidgetFactory());
+    registry.register('spectrum', SpectrumWidgetFactory());
 
     // v1.1 Advanced widgets
     registry.register('codeEditor', CodeEditorWidgetFactory());
@@ -405,13 +414,15 @@ class DefaultWidgets {
     registry.register('accessibleWrapper', AccessibleWrapperFactory());
 
     // v1.1 New widget types
-    registry.register('networkGraph', NetworkGraphWidgetFactory()); // Network graph with nodes and edges
+    registry.register('networkGraph',
+        NetworkGraphWidgetFactory()); // Network graph with nodes and edges
     registry.register('fractionallySized', FractionallySizedWidgetFactory());
     registry.register('lazy', LazyWidgetFactory());
     registry.register('permissionPrompt', PermissionPromptWidgetFactory());
     registry.register('offlineFallback', OfflineFallbackWidgetFactory());
     registry.register('errorRecovery', ErrorRecoveryWidgetFactory());
-    registry.register('errorBoundary', ErrorBoundaryFactory()); // Utility widget (v1.1)
+    registry.register(
+        'errorBoundary', ErrorBoundaryFactory()); // Utility widget (v1.1)
     registry.register('lottieAnimation', LottieAnimationWidgetFactory());
     registry.register('numberStepper', NumberStepperWidgetFactory());
     registry.register('layoutBuilder', LayoutBuilderFactory());
@@ -426,8 +437,10 @@ class DefaultWidgets {
     registry.register(
         'column', LinearLayoutFactory()); // Column = vertical linear
     registry.register('row', LinearLayoutFactory()); // Row = horizontal linear
-    registry.register('switch', SwitchWidgetFactory()); // Legacy alias for toggle
-    registry.register('textField', TextFieldWidgetFactory()); // Legacy alias for textInput
+    registry.register(
+        'switch', SwitchWidgetFactory()); // Legacy alias for toggle
+    registry.register(
+        'textField', TextFieldWidgetFactory()); // Legacy alias for textInput
     registry.register('textfield', TextFieldWidgetFactory());
     // The kebab spelling is declared by the registry and accepted by the
     // schema, so a document may carry it; without this registration the

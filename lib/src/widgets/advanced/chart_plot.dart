@@ -213,14 +213,25 @@ class ChartReferences {
 
 /// Maps values onto a plot rectangle for one value range.
 class ChartScale {
-  const ChartScale(this.plot, this.lo, this.hi);
+  const ChartScale(this.plot, this.lo, this.hi, {this.log = false});
 
   final Rect plot;
   final double lo;
   final double hi;
 
-  double y(double value) =>
-      plot.bottom - (value - lo) / (hi - lo) * plot.height;
+  /// Base-10 logarithmic value axis; values at or below zero map to NaN.
+  final bool log;
+
+  double y(double value) {
+    if (log) {
+      if (value <= 0) return double.nan;
+      final a = math.log(lo) / math.ln10;
+      final b = math.log(hi) / math.ln10;
+      return plot.bottom -
+          ((math.log(value) / math.ln10) - a) / (b - a) * plot.height;
+    }
+    return plot.bottom - (value - lo) / (hi - lo) * plot.height;
+  }
 
   /// X of point [index] out of [count], spread across the plot width; a
   /// single point sits in the middle.

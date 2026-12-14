@@ -53,11 +53,14 @@ void main() {
               'the whole interval for its first update reads as a slow '
               'server, not as a dropped event');
       expect(seen.single.count, 1);
-      expect(seen.single.action, <String, dynamic>{
-        'type': 'tool',
-        'tool': 'refresh',
-      }, reason: 'the action is what the consumer runs on each tick; an event '
-          'without it is a tick nobody can act on');
+      expect(
+          seen.single.action,
+          <String, dynamic>{
+            'type': 'tool',
+            'tool': 'refresh',
+          },
+          reason: 'the action is what the consumer runs on each tick; an event '
+              'without it is a tick nobody can act on');
 
       await channel.stop();
     });
@@ -188,7 +191,11 @@ void main() {
     });
 
     test('Normal: start → begins watching, stop → stops watching', () async {
-      final channel = DirectoryWatchChannel(path: '/tmp');
+      // An empty directory of its own: the shared /tmp can hold enough
+      // entries that the watcher's initial scan outlasts the test timeout.
+      final dir = await Directory.systemTemp.createTemp('dir_watch_');
+      addTearDown(() => dir.delete(recursive: true));
+      final channel = DirectoryWatchChannel(path: dir.path);
 
       await channel.start();
       expect(channel.isActive, isTrue);

@@ -1,0 +1,58 @@
+# Plot conformance vectors (§10.2.2–§10.2.7, §10.36).
+#
+# A runtime that claims chart, graph, trend, linearGauge, xyPlot or spectrum
+# MUST produce these results. Each group states the rule it checks.
+
+# Nice step (§10.2.2): raw = span / ticks; the step is the smallest of
+# 1, 2, 5 or 10 times the power of ten at or below raw that is not smaller
+# than raw. Ticks are the multiples of the step inside [lo, hi].
+ticks:
+  - { lo: 0, hi: 5000, step: 1000, expect: [0, 1000, 2000, 3000, 4000, 5000] }
+  - { lo: 0, hi: 50, step: 25, expect: [0, 25, 50] }
+  - { lo: 0, hi: 2000, ticks: 2, expect: [0, 1000, 2000] }
+  - { lo: 0, hi: 100, ticks: 5, expect: [0, 20, 40, 60, 80, 100] }
+  - { lo: 0.13, hi: 0.87, ticks: 4, expect: [0.2, 0.4, 0.6, 0.8] }
+  - { lo: 400, hi: 2000, ticks: 4, expect: [500, 1000, 1500, 2000] }
+  # Log scale: one tick per decade.
+  - { lo: 0.000001, hi: 1, scale: log, expect: [0.000001, 0.00001, 0.0001, 0.001, 0.01, 0.1, 1] }
+
+# Number format (§10.2.2). Tick labels without `decimals` use the digits the
+# step needs; a readout without `decimals` writes at most two digits after the
+# point, without trailing zeros.
+format:
+  - { value: 1500, prefix: si, expect: "1.5k" }
+  - { value: 0.002, prefix: si, expect: "2m" }
+  - { value: 2500000, prefix: si, expect: "2.5M" }
+  - { value: 0.00005, prefix: si, expect: "50µ" }
+  - { value: 0, prefix: si, expect: "0" }
+  - { value: 1234567, grouping: true, expect: "1,234,567" }
+  - { value: 3.14159, decimals: 2, expect: "3.14" }
+  - { value: 0.4, step: 0.2, expect: "0.4" }
+  - { value: 1000, step: 500, expect: "1000" }
+  - { value: 23.456, readout: true, expect: "23.46" }
+  - { value: 23.5, readout: true, expect: "23.5" }
+
+# Alarm levels with deadband (§10.2.4).
+alarm:
+  - limits: { high: 1000, highHigh: 2000 }
+    deadband: 50
+    values: [900, 1001, 990, 960, 949, 2001, 1990, 1949, 800]
+    expect: [normal, high, high, high, normal, highHigh, highHigh, high, normal]
+  - limits: { low: 10, lowLow: 5 }
+    deadband: 1
+    values: [12, 9, 10.5, 11.1, 4, 5.5, 6.1]
+    expect: [normal, low, low, normal, lowLow, lowLow, low]
+
+# Reduction (§10.2.6): minmax keeps a one-sample spike and draws at most four
+# samples per pixel column.
+reduction:
+  - method: minmax
+    samples: { count: 1000, base: 0, spikeAt: 500, spike: 10 }
+    columns: 100
+    expect: { containsMax: 10, maxLength: 400, firstIndex: 0, lastIndex: 999 }
+
+# Spectrum (§10.36): sine of amplitude 1, Hann window, zero-padded to the next
+# power of two; the peak is the bin nearest the frequency.
+spectrum:
+  - { frequency: 128, sampleRate: 1024, count: 1024, expectBin: 128 }
+  - { frequency: 50, sampleRate: 1000, count: 1000, expectBin: 51 }

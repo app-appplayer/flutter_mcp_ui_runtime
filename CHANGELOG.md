@@ -1,3 +1,43 @@
+## [0.9.4] - 2026-12-15
+
+### Added
+- One plot engine (`lib/src/widgets/advanced/plot/`) under every plotting
+  widget: axes with `step`, nice (1-2-5) `ticks` and `log` scale; number
+  `format` (`decimals`, SI prefix, grouping); measure (`unit`, `min`, `max`,
+  `decimals`, `normal`, `limits`, `deadband`) with ISA alarm levels and
+  hysteresis; samples `{t, v, q}` with OPC UA quality and `staleAfter`;
+  faithful drawing (per-pixel min/max by default, LTTB, gaps, clip marks);
+  a summary for assistive technology and `summaryTo` (spec 1.4
+  §10.2.2–§10.2.7).
+- `trend` (§10.33): time-based live plot. A ring buffer per series kept
+  across rebuilds, `roll` and `sweep` with trigger, left and right axes,
+  limits and normal band, held readings, single and dual cursors, zoom with a
+  "Live" return, `onLimit`, `summaryTo`. 10 000 samples draw in one frame.
+- `linearGauge` (§10.34), `xyPlot` (§10.35, linear or log axes, cursors,
+  zoom) and `spectrum` (§10.36, windowed FFT or supplied bins, dB, averaging,
+  peaks, waterfall).
+- `gauge` takes `measure`, `unit`, `decimals`, `normal`, `limits`,
+  `deadband`, `setpoint`, `ticks`, `quality`, `timestamp`, `staleAfter` and
+  `onLimit`. A gauge without them draws as before.
+- `chart` options `padding` (number, sides or `auto`), `frame`, `axisLabel`,
+  `strokeWidth`, `xAxis`, axis `step` / `ticks` / `scale` / `format`, and
+  `datasets[].strokeWidth`. `graph` takes `measure`, `padding`, `axisLabel`,
+  `xAxis`, `width: "fill"` and sample objects in `data`. Defaults are
+  unchanged.
+
+### Fixed
+- A small `graph` (under about 60 px) drew nothing: the fixed 40/20 padding
+  took the whole plot. Padding now never takes more than half a side.
+- Category labels on the x axis overlapped when there were many; overlapping
+  ones are left out (`labels: "all"` keeps them).
+- Axis labels ignored the system text size; they follow it now.
+- `gauge` did not repaint when only a segment's colour, the angles or the
+  range changed.
+
+### Changed
+- Depends on `flutter_mcp_ui_core` ^0.7.3 (the schema that accepts the new
+  widgets and keys).
+
 ## [0.9.3] - 2026-12-14
 
 ### Added

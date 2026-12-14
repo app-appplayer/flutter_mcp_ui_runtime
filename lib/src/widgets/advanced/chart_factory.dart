@@ -3,6 +3,9 @@ import 'dart:math' as math;
 import '../../renderer/render_context.dart';
 import '../widget_factory.dart';
 import 'chart_plot.dart';
+import 'plot/plot_axis.dart';
+import 'plot/plot_paint.dart';
+import 'plot/plot_stats.dart';
 
 /// Factory for Chart widgets (Advanced conformance level)
 /// Supports line, bar, pie, scatter, area, and radar charts
@@ -52,8 +55,7 @@ class ChartWidgetFactory extends WidgetFactory {
     // also carries a legacy flag means the position — reading them the other
     // way round would let a stale key override the documented one.
     final legend = options is Map ? options['legend'] : null;
-    final positionDeclared =
-        legend is Map && legend['position'] is String;
+    final positionDeclared = legend is Map && legend['position'] is String;
     final legacyShowLegend = properties['showLegend'];
     final showLegend = positionDeclared
         ? legendPosition != 'none'
@@ -63,7 +65,14 @@ class ChartWidgetFactory extends WidgetFactory {
 
     // Value axis, joins, markers and references (§10.2.1).
     final optionMap = options is Map ? options : const <String, dynamic>{};
-    final valueAxis = ChartValueAxis.fromMap(optionMap['yAxis']);
+    final valueAxis = PlotAxisSpec.fromMap(optionMap['yAxis']);
+    // Layout, axes and numbers (§10.2.2).
+    final xAxis = PlotAxisSpec.fromMap(optionMap['xAxis']);
+    final plotPadding = PlotPaddingSpec.parse(optionMap['padding']);
+    final frame = PlotFrame.fromRaw(optionMap['frame']);
+    final axisLabel = PlotTextSpec.fromRaw(optionMap['axisLabel']);
+    final rawStroke = readNumber(optionMap['strokeWidth'], context);
+    final strokeWidth = rawStroke != null && rawStroke > 0 ? rawStroke : 2.0;
     final curve = ChartCurve.parse(optionMap['curve']) ?? ChartCurve.linear;
     final points = ChartPoints.parse(optionMap['points']);
     final references = ChartReferences.fromRaw(
@@ -80,9 +89,9 @@ class ChartWidgetFactory extends WidgetFactory {
         parseColor(context.resolve(properties['primaryColor']), context) ??
             context.themeManager.colorOr('primary', Colors.blue);
     final colors = _parseColors(properties['colors'], context);
-    final gridColor =
-        parseColor(context.resolve(properties['gridColor']), context) ??
-            context.themeManager.colorOr('outlineVariant', Colors.grey.shade300);
+    final gridColor = parseColor(
+            context.resolve(properties['gridColor']), context) ??
+        context.themeManager.colorOr('outlineVariant', Colors.grey.shade300);
     final backgroundColor =
         parseColor(context.resolve(properties['backgroundColor']), context);
     final labelColor =
@@ -90,7 +99,8 @@ class ChartWidgetFactory extends WidgetFactory {
             context.themeManager.colorOr('onSurface', Colors.black87);
 
     // Determine if multi-dataset or single data
-    final bool isMultiDataset = rawData is Map && rawData.containsKey('datasets');
+    final bool isMultiDataset =
+        rawData is Map && rawData.containsKey('datasets');
     final List<ChartDataset> datasets;
     final List<ChartDataPoint> chartData;
     final List<String> dataLabels;
@@ -99,7 +109,8 @@ class ChartWidgetFactory extends WidgetFactory {
       datasets = _parseDatasets(rawData, context);
       dataLabels = _parseLabels(rawData, context);
       // Convert first dataset to ChartDataPoint for backward compat
-      chartData = _datasetToPoints(datasets.isNotEmpty ? datasets.first : null, dataLabels);
+      chartData = _datasetToPoints(
+          datasets.isNotEmpty ? datasets.first : null, dataLabels);
     } else {
       // `data` is `object | array`. An object without `datasets` reached the
       // list cast and threw — a shapeless object is schema-legal, so it draws
@@ -116,8 +127,22 @@ class ChartWidgetFactory extends WidgetFactory {
     // into the scaffold tone, so prefer `surfaceContainer` for visible
     // separation. Falls back through surface → white for legacy themes.
     final effectiveBackground = backgroundColor ??
-        context.themeManager.colorOr('surfaceContainer', context.themeManager.getColorValue('surface') ?? Colors.white);
-    final effectiveBorder = context.themeManager.colorOr('outlineVariant', Colors.grey.shade200);
+        context.themeManager.colorOr('surfaceContainer',
+            context.themeManager.getColorValue('surface') ?? Colors.white);
+    final effectiveBorder =
+        context.themeManager.colorOr('outlineVariant', Colors.grey.shade200);
+    // `options.frame` (§10.2.2): each part of the panel can be replaced, and
+    // `false` drops all three so a chart sits flat inside a card.
+    final frameBackground = frame.noBackground
+        ? Colors.transparent
+        : (parseColor(context.resolve(frame.background), context) ??
+            effectiveBackground);
+    final frameBorder =
+        frame.border ? Border.all(color: effectiveBorder) : null;
+    final axisLabelColor = axisLabel.color == null
+        ? labelColor.withValues(alpha: 0.6)
+        : (parseColor(context.resolve(axisLabel.color), context) ??
+            labelColor.withValues(alpha: 0.6));
 
     if (chartData.isEmpty && datasets.isEmpty) {
       return applyCommonWrappers(
@@ -147,9 +172,9 @@ class ChartWidgetFactory extends WidgetFactory {
       width: width ?? (responsive ? null : 300.0),
       height: height,
       decoration: BoxDecoration(
-        border: Border.all(color: effectiveBorder),
+        border: frameBorder,
         borderRadius: BorderRadius.circular(8),
-        color: effectiveBackground,
+        color: frameBackground,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -171,30 +196,39 @@ class ChartWidgetFactory extends WidgetFactory {
             _buildLegend(chartData, datasets, colors, primaryColor, labelColor),
           Expanded(
             child: Padding(
-              padding: const EdgeInsets.all(16),
+              padding: EdgeInsets.all(frame.padding),
               child: _ChartReveal(
                 duration: Duration(milliseconds: animationMs.clamp(0, 60000)),
-                builder: (progress) => CustomPaint(
-                  painter: _ChartPainter(
-                    progress: progress,
-                    chartType: chartType,
-                    data: chartData,
-                    datasets: datasets,
-                    dataLabels: dataLabels,
-                    showGrid: showGrid,
-                    showLabels: showLabels,
-                    primaryColor: primaryColor,
-                    colors: colors,
-                    gridColor: gridColor,
-                    labelColor: labelColor,
-                    backgroundColor: effectiveBackground,
-                    valueAxis: valueAxis,
-                    curve: curve,
-                    points: points,
-                    references: references,
-                  ),
-                  size: Size.infinite,
-                ),
+                builder: (progress) => Builder(
+                    builder: (buildContext) => CustomPaint(
+                          painter: _ChartPainter(
+                            progress: progress,
+                            chartType: chartType,
+                            data: chartData,
+                            datasets: datasets,
+                            dataLabels: dataLabels,
+                            showGrid: showGrid,
+                            showLabels: showLabels,
+                            primaryColor: primaryColor,
+                            colors: colors,
+                            gridColor: gridColor,
+                            labelColor: labelColor,
+                            backgroundColor: effectiveBackground,
+                            valueAxis: valueAxis,
+                            xAxis: xAxis,
+                            padding: plotPadding,
+                            labelStyle: PlotLabelStyle(
+                              color: axisLabelColor,
+                              fontSize: MediaQuery.textScalerOf(buildContext)
+                                  .scale(axisLabel.size ?? 10),
+                            ),
+                            strokeWidth: strokeWidth,
+                            curve: curve,
+                            points: points,
+                            references: references,
+                          ),
+                          size: Size.infinite,
+                        )),
               ),
             ),
           ),
@@ -205,6 +239,27 @@ class ChartWidgetFactory extends WidgetFactory {
             _buildLegend(chartData, datasets, colors, primaryColor, labelColor),
         ],
       ),
+    );
+
+    // A text summary for assistive technology (§10.2.7).
+    final summary = [
+      if (datasets.isNotEmpty)
+        for (final ds in datasets)
+          plotSummaryEntry(
+            label: ds.label.isEmpty ? 'Series' : ds.label,
+            stats: PlotStats.of(ds.data),
+            unit: valueAxis.unit,
+          )
+      else
+        plotSummaryEntry(
+          label: 'Series',
+          stats: PlotStats.of(chartData.map((p) => p.value)),
+          unit: valueAxis.unit,
+        ),
+    ];
+    chart = Semantics(
+      label: plotSemanticsText(title, summary, valueAxis.format),
+      child: chart,
     );
 
     return applyCommonWrappers(chart, properties, context);
@@ -277,6 +332,7 @@ class ChartWidgetFactory extends WidgetFactory {
           // invented, kept as a fallback so documents carrying it still draw.
           final legacy = parseColor(dsMap['color'], context);
           final radius = dsMap['pointRadius'];
+          final stroke = dsMap['strokeWidth'];
           return ChartDataset(
             label: dsMap['label']?.toString() ?? '',
             data: values,
@@ -286,6 +342,7 @@ class ChartWidgetFactory extends WidgetFactory {
             curve: ChartCurve.parse(dsMap['curve']),
             points: ChartPoints.parse(dsMap['points']),
             pointRadius: radius is num ? radius.toDouble() : null,
+            strokeWidth: stroke is num && stroke > 0 ? stroke.toDouble() : null,
           );
         })
         .whereType<ChartDataset>()
@@ -333,8 +390,7 @@ class ChartWidgetFactory extends WidgetFactory {
     final legendItems = datasets.isNotEmpty
         ? datasets.asMap().entries.map((entry) {
             final ds = entry.value;
-            final color =
-                ds.color ?? colors[entry.key % colors.length];
+            final color = ds.color ?? colors[entry.key % colors.length];
             return _LegendItem(label: ds.label, color: color);
           }).toList()
         : data.asMap().entries.map((entry) {
@@ -411,6 +467,9 @@ class ChartDataset {
   final ChartPoints? points;
   final double? pointRadius;
 
+  /// Line width this dataset declared; `null` takes `options.strokeWidth`.
+  final double? strokeWidth;
+
   ChartDataset({
     required this.label,
     required this.data,
@@ -420,6 +479,7 @@ class ChartDataset {
     this.curve,
     this.points,
     this.pointRadius,
+    this.strokeWidth,
   });
 }
 
@@ -433,9 +493,11 @@ class _Series {
     required this.curve,
     required this.points,
     required this.radius,
+    this.strokeWidth = 2,
   });
 
   final List<double> values;
+  final double strokeWidth;
   final Color lineColor;
   final Color markerColor;
 
@@ -445,7 +507,6 @@ class _Series {
   final ChartPoints points;
   final double radius;
 }
-
 
 /// Runs the entry reveal once, and keeps its progress across rebuilds.
 ///
@@ -512,10 +573,9 @@ class _ChartRevealState extends State<_ChartReveal>
 /// screen against — a wrong number that looks finished. Integers still print
 /// as integers; a fraction keeps one place. Same rule the heatmap uses, for
 /// the same reason (reported from a factory report where both were on screen).
-String chartLabelFor(num value) =>
-    value == value.roundToDouble()
-        ? value.toStringAsFixed(0)
-        : value.toStringAsFixed(1);
+String chartLabelFor(num value) => value == value.roundToDouble()
+    ? value.toStringAsFixed(0)
+    : value.toStringAsFixed(1);
 
 class _ChartPainter extends CustomPainter {
   /// 0 → 1 while the chart is revealing. Values are scaled by it, which is
@@ -540,8 +600,15 @@ class _ChartPainter extends CustomPainter {
 
   /// `options.yAxis`, `options.curve`, `options.points` and the reference
   /// lines and bands (§10.2.1) — `line`, `area` and `bar` read them.
-  final ChartValueAxis valueAxis;
+  final PlotAxisSpec valueAxis;
   final ChartCurve curve;
+
+  /// `options.xAxis`, `options.padding`, axis label style and line width
+  /// (§10.2.2).
+  final PlotAxisSpec xAxis;
+  final PlotPaddingSpec? padding;
+  final PlotLabelStyle labelStyle;
+  final double strokeWidth;
 
   /// `null` is the chart type's own default (`all` for line, `none` for area).
   final ChartPoints? points;
@@ -560,7 +627,12 @@ class _ChartPainter extends CustomPainter {
     required this.gridColor,
     required this.labelColor,
     required this.backgroundColor,
-    this.valueAxis = ChartValueAxis.none,
+    this.valueAxis = PlotAxisSpec.none,
+    this.xAxis = PlotAxisSpec.none,
+    this.padding,
+    this.labelStyle =
+        const PlotLabelStyle(color: Color(0x99000000), fontSize: 10),
+    this.strokeWidth = 2,
     this.curve = ChartCurve.linear,
     this.points,
     this.references = ChartReferences.none,
@@ -635,12 +707,10 @@ class _ChartPainter extends CustomPainter {
   /// markers default to `none`. The value axis, joins, markers and
   /// references follow §10.2.1.
   void _paintSeriesChart(Canvas canvas, Size size, {required bool area}) {
-    final padding = _paddingFor(size);
-    final graphWidth = size.width - padding * 2;
-    final graphHeight = size.height - padding * 2;
-    if (graphWidth <= 0 || graphHeight <= 0) return;
+    if (size.width <= 0 || size.height <= 0) return;
 
-    final fallbackPoints = points ?? (area ? ChartPoints.none : ChartPoints.all);
+    final fallbackPoints =
+        points ?? (area ? ChartPoints.none : ChartPoints.all);
     final series = <_Series>[];
     if (datasets.isNotEmpty) {
       for (var i = 0; i < datasets.length; i++) {
@@ -656,6 +726,7 @@ class _ChartPainter extends CustomPainter {
           curve: ds.curve ?? curve,
           points: ds.points ?? fallbackPoints,
           radius: ds.pointRadius ?? 3,
+          strokeWidth: ds.strokeWidth ?? strokeWidth,
         ));
       }
     } else {
@@ -667,6 +738,7 @@ class _ChartPainter extends CustomPainter {
         curve: curve,
         points: fallbackPoints,
         radius: 4,
+        strokeWidth: strokeWidth,
       ));
     }
 
@@ -681,11 +753,14 @@ class _ChartPainter extends CustomPainter {
     if (dataMin == double.infinity) return;
 
     final range = valueAxis.resolve(dataMin, dataMax);
-    final plot = Rect.fromLTWH(padding, padding, graphWidth, graphHeight);
-    final scale = ChartScale(plot, range.lo, range.hi);
+    final ticks = _ticks(range.lo, range.hi, size.height);
+    final yTexts = [for (final t in ticks.values) _yText(t, ticks.step)];
+    final plot = _plotRect(size, yTexts: yTexts);
+    if (plot.width <= 0 || plot.height <= 0) return;
+    final scale = ChartScale(plot, range.lo, range.hi, log: valueAxis.isLog);
 
     if (showGrid) {
-      _drawGrid(canvas, size, padding, graphWidth, graphHeight);
+      _grid(canvas, plot, [for (final t in ticks.values) scale.y(t)]);
     }
     chartPaintBands(canvas, scale, references, primaryColor, labelColor);
 
@@ -721,7 +796,7 @@ class _ChartPainter extends CustomPainter {
           chartLinePath(pts, s.curve),
           Paint()
             ..color = s.lineColor
-            ..strokeWidth = 2
+            ..strokeWidth = s.strokeWidth
             ..style = PaintingStyle.stroke
             ..strokeCap = StrokeCap.round
             ..strokeJoin = StrokeJoin.round,
@@ -755,18 +830,37 @@ class _ChartPainter extends CustomPainter {
     }
 
     if (!showLabels) return;
+    if (valueAxis.labels != PlotLabelMode.none) {
+      plotPaintYLabels(canvas, plot, ticks.values, scale.y,
+          (v) => _yText(v, ticks.step), labelStyle);
+    }
     if (datasets.isNotEmpty) {
       final first = series.first.values.length;
-      final xs = [
-        for (var i = 0; i < first; i++) Offset(scale.x(i, first), 0),
-      ];
-      _drawMultiDatasetLabels(canvas, size, padding, graphWidth, graphHeight,
-          range.lo, range.hi, xs);
+      final n = math.min(first, dataLabels.length);
+      plotPaintXLabels(
+          canvas,
+          plot,
+          size,
+          [for (var i = 0; i < n; i++) scale.x(i, first)],
+          dataLabels.sublist(0, n),
+          labelStyle,
+          xAxis.labels,
+          xAxis.labelEvery);
     } else {
-      _drawAxisLabels(canvas, size, padding, graphWidth, graphHeight,
-          range.lo, range.hi, offsets.first);
+      final pts = offsets.first;
+      final n = math.min(data.length, pts.length);
+      plotPaintXLabels(
+          canvas,
+          plot,
+          size,
+          [for (var i = 0; i < n; i++) pts[i].dx],
+          [for (var i = 0; i < n; i++) data[i].label],
+          labelStyle,
+          xAxis.labels,
+          xAxis.labelEvery);
     }
   }
+
   /// Paint radar (spider) chart
   void _paintRadarChart(Canvas canvas, Size size) {
     final center = Offset(size.width / 2, size.height / 2);
@@ -853,14 +947,14 @@ class _ChartPainter extends CustomPainter {
         // the documented way got the palette default on this one chart type.
         final color =
             ds.borderColor ?? ds.color ?? colors[dsIdx % colors.length];
-        _drawRadarPolygon(
-            canvas, center, radius, ds.data, globalMax, angleStep, color, ds.fill);
+        _drawRadarPolygon(canvas, center, radius, ds.data, globalMax, angleStep,
+            color, ds.fill);
       }
     } else {
       // Draw single data polygon
       final values = data.map((p) => p.value).toList();
-      _drawRadarPolygon(
-          canvas, center, radius, values, globalMax, angleStep, primaryColor, true);
+      _drawRadarPolygon(canvas, center, radius, values, globalMax, angleStep,
+          primaryColor, true);
     }
 
     // Draw axis labels
@@ -874,7 +968,8 @@ class _ChartPainter extends CustomPainter {
 
         textPainter.text = TextSpan(
           text: axisLabels[i],
-          style: TextStyle(color: labelColor.withValues(alpha: 0.6), fontSize: 10),
+          style:
+              TextStyle(color: labelColor.withValues(alpha: 0.6), fontSize: 10),
         );
         textPainter.layout();
         textPainter.paint(
@@ -885,8 +980,15 @@ class _ChartPainter extends CustomPainter {
     }
   }
 
-  void _drawRadarPolygon(Canvas canvas, Offset center, double radius,
-      List<double> values, double maxValue, double angleStep, Color color, bool fill) {
+  void _drawRadarPolygon(
+      Canvas canvas,
+      Offset center,
+      double radius,
+      List<double> values,
+      double maxValue,
+      double angleStep,
+      Color color,
+      bool fill) {
     final path = Path();
     final points = <Offset>[];
 
@@ -944,22 +1046,72 @@ class _ChartPainter extends CustomPainter {
     return math.max(4.0, math.min(wanted, affordable));
   }
 
+  bool get _legacyTicks => valueAxis.step == null && valueAxis.ticks == null;
+
+  ({List<double> values, double? step}) _ticks(
+          double lo, double hi, double length) =>
+      valueAxis.tickValues(lo, hi, legacyEqual: _legacyTicks, lengthPx: length);
+
+  String _yText(double v, double? step) =>
+      valueAxis.tickLabel(v, step, legacy: _legacyTicks);
+
+  /// Plot area of an axis chart (§10.2.2): the legacy uniform padding unless
+  /// the document set `padding`, never more than half of either dimension.
+  Rect _plotRect(Size size,
+      {List<String> yTexts = const [], bool xLabels = true}) {
+    final legacy = _paddingFor(size);
+    final spec = padding;
+    var insets = EdgeInsets.all(legacy);
+    if (spec != null) {
+      final edge = 4.0 + strokeWidth;
+      EdgeInsets needed;
+      if (showLabels) {
+        var widest = 0.0;
+        for (final t in yTexts) {
+          widest = math.max(widest, labelStyle.measure(t).width);
+        }
+        final h = labelStyle.measure('0').height;
+        needed = EdgeInsets.fromLTRB(
+          yTexts.isEmpty ? edge : widest + 6,
+          math.max(h / 2, edge),
+          edge + 4,
+          xLabels ? h + 6 : math.max(h / 2, edge),
+        );
+      } else {
+        needed = EdgeInsets.all(edge);
+      }
+      insets = spec.resolve(needed, insets);
+    }
+    insets = plotClampInsets(insets, size);
+    return Rect.fromLTRB(insets.left, insets.top, size.width - insets.right,
+        size.height - insets.bottom);
+  }
+
+  /// Grid: lines at the value ticks and five equal vertical parts.
+  void _grid(Canvas canvas, Rect plot, List<double> ys) {
+    plotPaintGrid(
+        canvas,
+        plot,
+        ys,
+        [for (var i = 0; i <= 5; i++) plot.left + plot.width * i / 5],
+        gridColor);
+  }
+
+  TextStyle get _axisText => labelStyle.text;
+
   void _paintBarChart(Canvas canvas, Size size) {
-    final padding = _paddingFor(size);
-    final graphWidth = size.width - padding * 2;
-    final graphHeight = size.height - padding * 2;
-
-    if (graphWidth <= 0 || graphHeight <= 0) return;
-
     final values = data.map((p) => p.value).toList();
     final range = valueAxis.resolve(
         values.reduce(math.min), values.reduce(math.max),
         includeZero: true);
-    final plot = Rect.fromLTWH(padding, padding, graphWidth, graphHeight);
+    final plot = _plotRect(size);
+    final graphWidth = plot.width;
+    if (plot.width <= 0 || plot.height <= 0) return;
     final scale = ChartScale(plot, range.lo, range.hi);
 
     if (showGrid) {
-      _drawGrid(canvas, size, padding, graphWidth, graphHeight);
+      final ticks = _ticks(range.lo, range.hi, plot.height);
+      _grid(canvas, plot, [for (final t in ticks.values) scale.y(t)]);
     }
     chartPaintBands(canvas, scale, references, primaryColor, labelColor);
 
@@ -975,10 +1127,10 @@ class _ChartPainter extends CustomPainter {
         ..style = PaintingStyle.fill;
 
       final valueY = scale.y(data[i].value.clamp(range.lo, range.hi));
-      final x = padding + barSpacing * i + (barSpacing - barWidth) / 2;
+      final x = plot.left + barSpacing * i + (barSpacing - barWidth) / 2;
       final rect = RRect.fromRectAndRadius(
-        Rect.fromLTRB(x, math.min(baseY, valueY), x + barWidth,
-            math.max(baseY, valueY)),
+        Rect.fromLTRB(
+            x, math.min(baseY, valueY), x + barWidth, math.max(baseY, valueY)),
         const Radius.circular(4),
       );
       canvas.drawRRect(rect, barPaint);
@@ -989,7 +1141,7 @@ class _ChartPainter extends CustomPainter {
             text: chartLabelFor(data[i].value),
             style: TextStyle(
               color: labelColor,
-              fontSize: 10,
+              fontSize: labelStyle.fontSize,
             ),
           ),
           textDirection: TextDirection.ltr,
@@ -1006,18 +1158,18 @@ class _ChartPainter extends CustomPainter {
     chartPaintLines(canvas, scale, references, primaryColor, labelColor);
 
     if (showLabels) {
-      final textPainter = TextPainter(textDirection: TextDirection.ltr);
-      for (int i = 0; i < data.length; i++) {
-        textPainter.text = TextSpan(
-          text: data[i].label,
-          style: TextStyle(color: labelColor.withValues(alpha: 0.6), fontSize: 10),
-        );
-        textPainter.layout(maxWidth: barSpacing);
-        final x = padding +
-            barSpacing * i +
-            (barSpacing - textPainter.width) / 2;
-        textPainter.paint(canvas, Offset(x, padding + graphHeight + 8));
-      }
+      plotPaintXLabels(
+          canvas,
+          plot,
+          size,
+          [
+            for (int i = 0; i < data.length; i++)
+              plot.left + barSpacing * i + barSpacing / 2,
+          ],
+          [for (final p in data) p.label],
+          labelStyle,
+          xAxis.labels,
+          xAxis.labelEvery);
     }
   }
 
@@ -1026,11 +1178,6 @@ class _ChartPainter extends CustomPainter {
   /// `datasets[].backgroundColor` is the fill the spec declares; the palette
   /// only fills in for a dataset that named no colour.
   void _paintGroupedBarChart(Canvas canvas, Size size) {
-    final padding = _paddingFor(size);
-    final graphWidth = size.width - padding * 2;
-    final graphHeight = size.height - padding * 2;
-    if (graphWidth <= 0 || graphHeight <= 0) return;
-
     final series = datasets.where((d) => d.data.isNotEmpty).toList();
     if (series.isEmpty) return;
     final groups = series.map((d) => d.data.length).reduce(math.max);
@@ -1044,22 +1191,25 @@ class _ChartPainter extends CustomPainter {
       }
     }
     final range = valueAxis.resolve(dataMin, dataMax, includeZero: true);
-    final plot = Rect.fromLTWH(padding, padding, graphWidth, graphHeight);
+    final plot = _plotRect(size);
+    final graphWidth = plot.width;
+    if (plot.width <= 0 || plot.height <= 0) return;
     final scale = ChartScale(plot, range.lo, range.hi);
 
     if (showGrid) {
-      _drawGrid(canvas, size, padding, graphWidth, graphHeight);
+      final ticks = _ticks(range.lo, range.hi, plot.height);
+      _grid(canvas, plot, [for (final t in ticks.values) scale.y(t)]);
     }
     chartPaintBands(canvas, scale, references, primaryColor, labelColor);
 
     final groupWidth = graphWidth / groups;
-    final barWidth =
-        (groupWidth * 0.8 / series.length).clamp(2.0, 50.0);
+    final barWidth = (groupWidth * 0.8 / series.length).clamp(2.0, 50.0);
     final baseY = scale.y(0.0.clamp(range.lo, range.hi));
 
     for (var g = 0; g < groups; g++) {
-      final groupLeft =
-          padding + groupWidth * g + (groupWidth - barWidth * series.length) / 2;
+      final groupLeft = plot.left +
+          groupWidth * g +
+          (groupWidth - barWidth * series.length) / 2;
       for (var s = 0; s < series.length; s++) {
         final ds = series[s];
         if (g >= ds.data.length) continue;
@@ -1080,23 +1230,24 @@ class _ChartPainter extends CustomPainter {
     chartPaintLines(canvas, scale, references, primaryColor, labelColor);
 
     if (showLabels) {
-      final textPainter = TextPainter(textDirection: TextDirection.ltr);
-      for (var g = 0; g < groups; g++) {
-        final label = g < dataLabels.length ? dataLabels[g] : '${g + 1}';
-        textPainter.text = TextSpan(
-          text: label,
-          style:
-              TextStyle(color: labelColor.withValues(alpha: 0.6), fontSize: 10),
-        );
-        textPainter.layout(maxWidth: groupWidth);
-        textPainter.paint(
+      plotPaintXLabels(
           canvas,
-          Offset(padding + groupWidth * g + (groupWidth - textPainter.width) / 2,
-              padding + graphHeight + 8),
-        );
-      }
+          plot,
+          size,
+          [
+            for (var g = 0; g < groups; g++)
+              plot.left + groupWidth * g + groupWidth / 2,
+          ],
+          [
+            for (var g = 0; g < groups; g++)
+              g < dataLabels.length ? dataLabels[g] : '${g + 1}',
+          ],
+          labelStyle,
+          xAxis.labels,
+          xAxis.labelEvery);
     }
   }
+
   void _paintPieChart(Canvas canvas, Size size) {
     final center = Offset(size.width / 2, size.height / 2);
     final radius =
@@ -1163,8 +1314,8 @@ class _ChartPainter extends CustomPainter {
         textPainter.layout();
         textPainter.paint(
           canvas,
-          Offset(labelX - textPainter.width / 2,
-              labelY - textPainter.height / 2),
+          Offset(
+              labelX - textPainter.width / 2, labelY - textPainter.height / 2),
         );
       }
 
@@ -1173,14 +1324,12 @@ class _ChartPainter extends CustomPainter {
   }
 
   void _paintScatterChart(Canvas canvas, Size size) {
-    final padding = _paddingFor(size);
-    final graphWidth = size.width - padding * 2;
-    final graphHeight = size.height - padding * 2;
-
+    final plot = _plotRect(size);
+    final graphWidth = plot.width;
+    final graphHeight = plot.height;
     if (graphWidth <= 0 || graphHeight <= 0) return;
 
-    final xValues =
-        data.map((p) => p.x ?? data.indexOf(p).toDouble()).toList();
+    final xValues = data.map((p) => p.x ?? data.indexOf(p).toDouble()).toList();
     final yValues = data.map((p) => p.y ?? p.value).toList();
 
     final minX = xValues.reduce(math.min);
@@ -1192,15 +1341,16 @@ class _ChartPainter extends CustomPainter {
     final yRange = maxY - minY > 0 ? maxY - minY : 1.0;
 
     if (showGrid) {
-      _drawGrid(canvas, size, padding, graphWidth, graphHeight);
+      _grid(canvas, plot,
+          [for (var i = 0; i <= 5; i++) plot.top + plot.height * i / 5]);
     }
 
     for (int i = 0; i < data.length; i++) {
       final xVal = data[i].x ?? i.toDouble();
       final yVal = data[i].y ?? data[i].value;
 
-      final x = padding + ((xVal - minX) / xRange) * graphWidth;
-      final y = padding + graphHeight - ((yVal - minY) / yRange) * graphHeight;
+      final x = plot.left + ((xVal - minX) / xRange) * graphWidth;
+      final y = plot.top + graphHeight - ((yVal - minY) / yRange) * graphHeight;
 
       final color = colors[i % colors.length];
 
@@ -1225,23 +1375,22 @@ class _ChartPainter extends CustomPainter {
         final value = minY + (yRange * (5 - i) / 5);
         textPainter.text = TextSpan(
           text: chartLabelFor(value),
-          style: TextStyle(color: labelColor.withValues(alpha: 0.6), fontSize: 10),
+          style: _axisText,
         );
         textPainter.layout();
-        final y = padding + (graphHeight * i / 5) - textPainter.height / 2;
-        textPainter.paint(
-            canvas, Offset(padding - textPainter.width - 5, y));
+        final y = plot.top + (graphHeight * i / 5) - textPainter.height / 2;
+        textPainter.paint(canvas, Offset(plot.left - textPainter.width - 5, y));
       }
 
       for (int i = 0; i <= 5; i++) {
         final value = minX + (xRange * i / 5);
         textPainter.text = TextSpan(
           text: chartLabelFor(value),
-          style: TextStyle(color: labelColor.withValues(alpha: 0.6), fontSize: 10),
+          style: _axisText,
         );
         textPainter.layout();
-        final x = padding + (graphWidth * i / 5) - textPainter.width / 2;
-        textPainter.paint(canvas, Offset(x, padding + graphHeight + 5));
+        final x = plot.left + (graphWidth * i / 5) - textPainter.width / 2;
+        textPainter.paint(canvas, Offset(x, plot.bottom + 5));
       }
     }
   }
@@ -1250,7 +1399,8 @@ class _ChartPainter extends CustomPainter {
   /// centre. Hole radius is 50 % of the pie radius.
   void _paintDonutHole(Canvas canvas, Size size) {
     final center = Offset(size.width / 2, size.height / 2);
-    final outer = math.min(size.width, size.height) / 2 - (showLabels ? 40 : 20);
+    final outer =
+        math.min(size.width, size.height) / 2 - (showLabels ? 40 : 20);
     if (outer <= 0) return;
     final paint = Paint()
       ..color = backgroundColor
@@ -1262,7 +1412,8 @@ class _ChartPainter extends CustomPainter {
   /// the data value.
   void _paintPolarChart(Canvas canvas, Size size) {
     final center = Offset(size.width / 2, size.height / 2);
-    final outer = math.min(size.width, size.height) / 2 - (showLabels ? 40 : 20);
+    final outer =
+        math.min(size.width, size.height) / 2 - (showLabels ? 40 : 20);
     if (outer <= 0 || data.isEmpty) return;
     final maxV = data.map((p) => p.value.abs()).fold<double>(0, math.max);
     if (maxV == 0) return;
@@ -1274,14 +1425,14 @@ class _ChartPainter extends CustomPainter {
       final paint = Paint()
         ..color = color.withValues(alpha: 0.8)
         ..style = PaintingStyle.fill;
-      canvas.drawArc(
-          Rect.fromCircle(center: center, radius: r), start, sweep, true, paint);
+      canvas.drawArc(Rect.fromCircle(center: center, radius: r), start, sweep,
+          true, paint);
       final border = Paint()
         ..color = backgroundColor
         ..style = PaintingStyle.stroke
         ..strokeWidth = 2;
-      canvas.drawArc(
-          Rect.fromCircle(center: center, radius: r), start, sweep, true, border);
+      canvas.drawArc(Rect.fromCircle(center: center, radius: r), start, sweep,
+          true, border);
       start += sweep;
     }
   }
@@ -1289,9 +1440,9 @@ class _ChartPainter extends CustomPainter {
   /// Bubble — scatter where each marker's radius is proportional to
   /// the data value (relative to the maximum value in the dataset).
   void _paintBubbleChart(Canvas canvas, Size size) {
-    final padding = _paddingFor(size);
-    final w = size.width - padding * 2;
-    final h = size.height - padding * 2;
+    final plot = _plotRect(size);
+    final w = plot.width;
+    final h = plot.height;
     if (w <= 0 || h <= 0 || data.isEmpty) return;
     final xs = data.map((p) => p.x ?? data.indexOf(p).toDouble()).toList();
     final ys = data.map((p) => p.y ?? p.value).toList();
@@ -1303,16 +1454,17 @@ class _ChartPainter extends CustomPainter {
     final maxV = values.fold<double>(0, math.max);
     final xR = maxX - minX > 0 ? maxX - minX : 1.0;
     final yR = maxY - minY > 0 ? maxY - minY : 1.0;
-    if (showGrid) _drawGrid(canvas, size, padding, w, h);
+    if (showGrid) {
+      _grid(canvas, plot,
+          [for (var i = 0; i <= 5; i++) plot.top + plot.height * i / 5]);
+    }
     final maxRadius = math.min(w, h) / 12;
     for (var i = 0; i < data.length; i++) {
       final xV = xs[i];
       final yV = ys[i];
-      final r = maxV > 0
-          ? math.max(4.0, maxRadius * (values[i] / maxV))
-          : 6.0;
-      final cx = padding + ((xV - minX) / xR) * w;
-      final cy = padding + h - ((yV - minY) / yR) * h;
+      final r = maxV > 0 ? math.max(4.0, maxRadius * (values[i] / maxV)) : 6.0;
+      final cx = plot.left + ((xV - minX) / xR) * w;
+      final cy = plot.top + h - ((yV - minY) / yR) * h;
       final fill = Paint()
         ..color = colors[i % colors.length].withValues(alpha: 0.6)
         ..style = PaintingStyle.fill;
@@ -1322,103 +1474,6 @@ class _ChartPainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.5;
       canvas.drawCircle(Offset(cx, cy), r, stroke);
-    }
-  }
-
-  void _drawGrid(Canvas canvas, Size size, double padding, double graphWidth,
-      double graphHeight) {
-    final gridPaint = Paint()
-      ..color = gridColor
-      ..strokeWidth = 1;
-
-    for (int i = 0; i <= 5; i++) {
-      final y = padding + (graphHeight * i / 5);
-      canvas.drawLine(
-        Offset(padding, y),
-        Offset(padding + graphWidth, y),
-        gridPaint,
-      );
-    }
-
-    for (int i = 0; i <= 5; i++) {
-      final x = padding + (graphWidth * i / 5);
-      canvas.drawLine(
-        Offset(x, padding),
-        Offset(x, padding + graphHeight),
-        gridPaint,
-      );
-    }
-  }
-
-  void _drawAxisLabels(
-      Canvas canvas,
-      Size size,
-      double padding,
-      double graphWidth,
-      double graphHeight,
-      double minValue,
-      double maxValue,
-      List<Offset> points) {
-    final textPainter = TextPainter(textDirection: TextDirection.ltr);
-    final valueRange = maxValue - minValue;
-
-    for (int i = 0; i <= 5; i++) {
-      final value = minValue + (valueRange * (5 - i) / 5);
-      textPainter.text = TextSpan(
-        text: valueAxis.label(value),
-        style: TextStyle(color: labelColor.withValues(alpha: 0.6), fontSize: 10),
-      );
-      textPainter.layout();
-      final y = padding + (graphHeight * i / 5) - textPainter.height / 2;
-      textPainter.paint(
-          canvas, Offset(padding - textPainter.width - 5, y));
-    }
-
-    for (int i = 0; i < data.length && i < points.length; i++) {
-      textPainter.text = TextSpan(
-        text: data[i].label,
-        style: TextStyle(color: labelColor.withValues(alpha: 0.6), fontSize: 10),
-      );
-      textPainter.layout();
-      final x = points[i].dx - textPainter.width / 2;
-      textPainter.paint(canvas, Offset(x, padding + graphHeight + 5));
-    }
-  }
-
-  void _drawMultiDatasetLabels(
-      Canvas canvas,
-      Size size,
-      double padding,
-      double graphWidth,
-      double graphHeight,
-      double minValue,
-      double maxValue,
-      List<Offset> points) {
-    final textPainter = TextPainter(textDirection: TextDirection.ltr);
-    final valueRange = maxValue - minValue;
-
-    // Y-axis labels
-    for (int i = 0; i <= 5; i++) {
-      final value = minValue + (valueRange * (5 - i) / 5);
-      textPainter.text = TextSpan(
-        text: valueAxis.label(value),
-        style: TextStyle(color: labelColor.withValues(alpha: 0.6), fontSize: 10),
-      );
-      textPainter.layout();
-      final y = padding + (graphHeight * i / 5) - textPainter.height / 2;
-      textPainter.paint(
-          canvas, Offset(padding - textPainter.width - 5, y));
-    }
-
-    // X-axis labels from dataLabels
-    for (int i = 0; i < dataLabels.length && i < points.length; i++) {
-      textPainter.text = TextSpan(
-        text: dataLabels[i],
-        style: TextStyle(color: labelColor.withValues(alpha: 0.6), fontSize: 10),
-      );
-      textPainter.layout();
-      final x = points[i].dx - textPainter.width / 2;
-      textPainter.paint(canvas, Offset(x, padding + graphHeight + 5));
     }
   }
 

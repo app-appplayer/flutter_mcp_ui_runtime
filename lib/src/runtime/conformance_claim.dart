@@ -3,7 +3,7 @@ import 'runtime_engine.dart';
 
 /// This package's version — the claim's `version_implementation` (§18.8).
 /// A test holds it equal to `pubspec.yaml`.
-const String runtimePackageVersion = '0.9.3';
+const String runtimePackageVersion = '0.9.4';
 
 /// The DSL version the claim is made at (§18.8 `version`).
 const String dslClaimVersion = '1.4';
@@ -11,12 +11,40 @@ const String dslClaimVersion = '1.4';
 /// The advanced widget catalogue of spec §10.1 — what the Advanced Profile
 /// requires to parse and render (§18.5). A test holds it equal to §10.1.
 const List<String> advancedCatalog = [
-  'barcode', 'calendar', 'canvas', 'chart', 'codeEditor', 'dataTable',
-  'diffViewer', 'fileExplorer', 'gantt', 'gauge', 'graph', 'heatmap',
-  'kanban', 'lightbox', 'map', 'markdown', 'mediaPlayer', 'networkGraph',
-  'pdfViewer', 'qrCode', 'resizable', 'richTextEditor', 'signature',
-  'splitter', 'spreadsheet', 'table', 'terminal', 'timeline', 'tree',
+  'barcode',
+  'calendar',
+  'canvas',
+  'chart',
+  'codeEditor',
+  'dataTable',
+  'diffViewer',
+  'fileExplorer',
+  'gantt',
+  'gauge',
+  'graph',
+  'heatmap',
+  'kanban',
+  'lightbox',
+  'linearGauge',
+  'map',
+  'markdown',
+  'mediaPlayer',
+  'networkGraph',
+  'pdfViewer',
+  'qrCode',
+  'resizable',
+  'richTextEditor',
+  'signature',
+  'spectrum',
+  'splitter',
+  'spreadsheet',
+  'table',
+  'terminal',
+  'timeline',
+  'tree',
+  'trend',
   'webView',
+  'xyPlot',
 ];
 
 /// The behaviours §18.5 names in the catalogue — media plays, a web view
@@ -78,8 +106,7 @@ class ConformanceClaim {
             advancedBehaviours.every(capabilities.supports))
           DslProfile.advanced,
         DslProfile.template,
-        if (engine.renderer.definitionResolver != null)
-          DslProfile.composition,
+        if (engine.renderer.definitionResolver != null) DslProfile.composition,
         if (capabilities.supports(RuntimeCapability.payment))
           DslProfile.payment,
         if (capabilities.supports(RuntimeCapability.location))
