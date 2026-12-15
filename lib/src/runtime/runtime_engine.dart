@@ -3,7 +3,8 @@ import '../assets/asset_resolver.dart';
 import '../capabilities/media_registry.dart';
 import '../capabilities/runtime_capabilities.dart';
 import 'dart:convert';
-import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart' as core show MCPUIDSLVersion;
+import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart' as core
+    show MCPUIDSLVersion;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import '../renderer/render_context.dart';
@@ -117,6 +118,17 @@ class RuntimeEngine with ChangeNotifier {
   /// on the rebuild this triggers.
   void setLocale(String locale) => _i18nManager.setLocale(locale);
 
+  /// The host's locale comes before every document's own choice, embedded
+  /// documents included (§12.10) — the user's "use my language everywhere".
+  void enforceHostLocale(bool enforce) =>
+      _i18nManager.enforceHostLocale(enforce);
+
+  /// The host's brightness comes before every document's mode, embedded
+  /// documents included (05 §5.2.1) — the user's "use my brightness
+  /// everywhere".
+  void enforceHostBrightness(bool enforce) =>
+      _themeManager.enforceHostBrightness(enforce);
+
   /// The active locale, in the document's spelling.
   String get locale => _i18nManager.currentLocale;
 
@@ -152,7 +164,8 @@ class RuntimeEngine with ChangeNotifier {
 
   /// Permission manager for runtime permission checks
   PermissionManager? get permissionManager => _actionHandler.permissionManager;
-  BackgroundServiceManager get backgroundServiceManager => _backgroundServiceManager;
+  BackgroundServiceManager get backgroundServiceManager =>
+      _backgroundServiceManager;
   ComputedManager get computedManager => _computedManager;
 
   // Runtime state
@@ -441,6 +454,8 @@ class RuntimeEngine with ChangeNotifier {
 
     // Set the state manager in theme manager for custom theme values
     _themeManager.setStateManager(_stateManager);
+    // A bound `i18n.locale` (`{{app.language}}`) reads the same state.
+    _i18nManager.setStateManager(_stateManager);
 
     // Set up state change forwarding to trigger UI rebuilds
     _stateManager.addListener(() {
@@ -551,9 +566,8 @@ class RuntimeEngine with ChangeNotifier {
       }
 
       if (channelConfig.onData != null) {
-        final rootContext = _renderer
-            .createRootContext(null)
-            .createChildContext(variables: {
+        final rootContext =
+            _renderer.createRootContext(null).createChildContext(variables: {
           'data': data,
           'channelId': channelId,
         });
@@ -566,9 +580,8 @@ class RuntimeEngine with ChangeNotifier {
       _logger.error('Channel "$channelId" error: $error');
       final channelConfig = _channelManager.getConfig(channelId);
       if (channelConfig?.onError != null) {
-        final rootContext = _renderer
-            .createRootContext(null)
-            .createChildContext(variables: {
+        final rootContext =
+            _renderer.createRootContext(null).createChildContext(variables: {
           'error': error.toString(),
           'channelId': channelId,
         });
@@ -587,8 +600,10 @@ class RuntimeEngine with ChangeNotifier {
         final rootContext = _renderer
             .createRootContext(null)
             .createChildContext(variables: {'channelId': channelId});
-        DispatchOrigin.run(DispatchOrigin.runtime,
-            () => _actionHandler.execute(channelConfig!.onConnect!, rootContext));
+        DispatchOrigin.run(
+            DispatchOrigin.runtime,
+            () =>
+                _actionHandler.execute(channelConfig!.onConnect!, rootContext));
       }
     };
     _channelManager.onDisconnect = (channelId) {
@@ -1017,8 +1032,7 @@ class RuntimeEngine with ChangeNotifier {
         _logger.error('Failed to re-read ui://app/info: $e');
       }
     } else {
-      _logger.warning(
-          'ui://app/info updated but no resource reader available');
+      _logger.warning('ui://app/info updated but no resource reader available');
       return;
     }
 
@@ -1129,7 +1143,8 @@ class RuntimeEngine with ChangeNotifier {
 
     // Unsubscribe from all active resource subscriptions before destroying
     if (_resourceSubscriptions.isNotEmpty && _onResourceUnsubscribe != null) {
-      _logger.debug('Unsubscribing from ${_resourceSubscriptions.length} active resources');
+      _logger.debug(
+          'Unsubscribing from ${_resourceSubscriptions.length} active resources');
       final urisToUnsubscribe = List<String>.from(_resourceSubscriptions.keys);
 
       for (final uri in urisToUnsubscribe) {
@@ -1311,8 +1326,7 @@ class RuntimeEngine with ChangeNotifier {
   /// Convert LifecycleDefinition to JSON
   Map<String, dynamic> _lifecycleToJson(LifecycleDefinition lifecycle) {
     return {
-      if (lifecycle.onInit != null)
-        'onInitialize': lifecycle.onInitialize,
+      if (lifecycle.onInit != null) 'onInitialize': lifecycle.onInitialize,
       if (lifecycle.onReady != null) 'onReady': lifecycle.onReady,
       if (lifecycle.onMount != null) 'onMount': lifecycle.onMount,
       if (lifecycle.onUnmount != null) 'onUnmount': lifecycle.onUnmount,
@@ -1345,8 +1359,9 @@ class RuntimeEngine with ChangeNotifier {
       // `{expression, dependencies}`. Both are read, and dependencies are
       // detected from the expression when they are not listed — which is what
       // the DSL promises ("Dependencies are detected automatically").
-      final String? expression =
-          raw is String ? raw : (raw is Map ? raw['expression'] as String? : null);
+      final String? expression = raw is String
+          ? raw
+          : (raw is Map ? raw['expression'] as String? : null);
       final declared = raw is Map ? (raw['dependencies'] as List?) : null;
       final dependencies = declared?.cast<String>() ??
           (expression == null
@@ -1392,8 +1407,8 @@ class RuntimeEngine with ChangeNotifier {
     for (final watcherDef in watchers) {
       if (watcherDef is Map<String, dynamic>) {
         // Accept both DSL spec keys and implementation keys
-        final path = watcherDef['watch'] as String? ??
-            watcherDef['path'] as String?;
+        final path =
+            watcherDef['watch'] as String? ?? watcherDef['path'] as String?;
         // Support both List and Map for actions (P6 backward compatibility)
         final rawActions = watcherDef['actions'] ?? watcherDef['handler'];
         final List<Map<String, dynamic>> actionsList;

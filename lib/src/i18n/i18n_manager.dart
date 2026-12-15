@@ -3,10 +3,18 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:intl/intl.dart' hide TextDirection;
+import '../presentation/presentation_layer.dart';
+import '../state/state_manager.dart';
 import '../utils/mcp_logger.dart';
 
-/// Manager for internationalization support according to MCP UI DSL v1.0
-class I18nManager extends ChangeNotifier {
+/// The language of one document: its `i18n` block (spec §12), its active
+/// locale, and its place in the layer chain.
+///
+/// A document embedded through `view` gets a layer of its own
+/// ([I18nManager.embedded], §12.10, 06 §6.11.5): its own locale choice and
+/// tables first, the embedder's for what it does not declare, and an
+/// enforcing layer above before both.
+class I18nManager extends ChangeNotifier with PresentationLayer<I18nManager> {
   static I18nManager? _instance;
   static I18nManager get instance => _instance ??= I18nManager._();
 
@@ -19,10 +27,112 @@ class I18nManager extends ChangeNotifier {
   /// locale.
   I18nManager.scoped();
 
+  /// The language layer of a document embedded below [parent].
+  ///
+  /// [i18n] is the embedded document's own `i18n` block (null when it
+  /// declares none); [embedderFirst] is `view.i18n: "inherit"`;
+  /// [stateManager] is the embedded scope's state, which a bound
+  /// `i18n.locale` reads. Call [detach] when the embedding view goes away.
+  I18nManager.embedded({
+    required I18nManager parent,
+    Map<String, dynamic>? i18n,
+    bool embedderFirst = false,
+    StateManager? stateManager,
+  }) {
+    _layerParent = parent;
+    _embedderFirst = embedderFirst;
+    _stateManager = stateManager;
+    if (i18n != null) _applyDefinition(i18n, const []);
+    parent.addListener(_onParentChanged);
+  }
 
-  // Current locale
+  // ---------------------------------------------------------------------------
+  // Presentation chain (06 §6.11.5, §12.10)
+  // ---------------------------------------------------------------------------
+
+  I18nManager? _layerParent;
+  bool _embedderFirst = false;
+
+  /// `i18n.enforce` of this layer's document.
+  bool _enforce = false;
+
+  /// `i18n.locale` as a literal, or the state path it is bound to.
+  String? _declaredLocale;
+  String? _localeBinding;
+  StateManager? _stateManager;
+
+  /// The host enforces its locale over every document's choice.
+  bool _hostEnforced = false;
+
+  @override
+  I18nManager? get layerParent => _layerParent;
+
+  @override
+  bool get enforcesBelow => _enforce;
+
+  @override
+  bool get embedderFirst => _embedderFirst;
+
+  /// The state a bound `i18n.locale` (`{{app.language}}`) reads.
+  void setStateManager(StateManager stateManager) {
+    _stateManager = stateManager;
+  }
+
+  /// Stops following the layer above. Called when the embedding view is
+  /// disposed or replaced.
+  void detach() {
+    _layerParent?.removeListener(_onParentChanged);
+  }
+
+  void _onParentChanged() {
+    invalidateLayerOrder();
+    notifyListeners();
+  }
+
+  /// This layer's own choice of locale, or null when it leaves it to the
+  /// layer above. A binding with no value yet is no choice.
+  String? _ownLocale() {
+    final path = _localeBinding;
+    if (path == null) return _declaredLocale;
+    final state = _stateManager;
+    if (state == null) return null;
+    final value = state.get<dynamic>(path) ??
+        (path.startsWith('app.')
+            ? state.get<dynamic>(path.substring(4))
+            : null);
+    return value is String && value.isNotEmpty ? value : null;
+  }
+
+  /// The locale asked of this layer before it is matched to its own tables:
+  /// an enforcing host, the enforcing layers above, its own choice, then the
+  /// layer above's active locale — at the top, the host's.
+  String _requestedLocale() {
+    final root = layerRoot;
+    if (root._hostEnforced) return root._currentLocale;
+    for (final layer in enforcingAbove) {
+      final locale = layer._ownLocale();
+      if (locale != null) return locale;
+    }
+    return _ownLocale() ?? _layerParent?.currentLocale ?? _currentLocale;
+  }
+
+  /// [requested] in this layer's own spelling (§12.6), cached until the
+  /// layer's tables change.
+  String _match(String requested) =>
+      _matched[requested] ??= matchLocale(requested) ?? requested;
+  final Map<String, String> _matched = {};
+
+  /// The host's (or the loaded) locale of a top layer, already matched.
   String _currentLocale = 'en';
-  String get currentLocale => _currentLocale;
+
+  /// The active locale (§12.6, §12.10), in this document's spelling.
+  String get currentLocale {
+    if (_layerParent == null && !_hostEnforced && _localeBinding == null) {
+      final declared = _declaredLocale;
+      return declared == null ? _currentLocale : _match(declared);
+    }
+    return _match(_requestedLocale());
+  }
 
   // Translations storage - nested structure for dot notation support
   final Map<String, Map<String, dynamic>> _translations = {};
@@ -59,6 +169,15 @@ class I18nManager extends ChangeNotifier {
     Map<String, dynamic> i18n, {
     List<String> preferredLocales = const [],
   }) async {
+    _applyDefinition(i18n, preferredLocales);
+
+    // Date patterns need the locale's symbols before the first format call.
+    await initializeDateFormatting();
+    notifyListeners();
+  }
+
+  void _applyDefinition(
+      Map<String, dynamic> i18n, List<String> preferredLocales) {
     _translations.clear();
     _plurals.clear();
     _numberFormats.clear();
@@ -66,6 +185,23 @@ class I18nManager extends ChangeNotifier {
     _directions.clear();
     _declaredLocales.clear();
     _reportedMissing.clear();
+    _matched.clear();
+
+    final enforce = i18n['enforce'] == true;
+    if (enforce != _enforce) {
+      _enforce = enforce;
+      invalidateLayerOrder();
+    }
+    final locale = i18n['locale'];
+    final binding = locale is String
+        ? RegExp(r'^\{\{\s*([^{}]+?)\s*\}\}$')
+            .firstMatch(locale.trim())
+            ?.group(1)
+        : null;
+    _localeBinding = binding;
+    _declaredLocale = binding == null && locale is String && locale.isNotEmpty
+        ? locale
+        : null;
 
     final defaultLocale = i18n['defaultLocale'];
     _fallbackLocale =
@@ -94,10 +230,6 @@ class I18nManager extends ChangeNotifier {
     }
     _currentLocale = chosen ?? _fallbackLocale;
     _hasDefinition = true;
-
-    // Date patterns need the locale's symbols before the first format call.
-    await initializeDateFormatting();
-    notifyListeners();
   }
 
   void _copyLocaleMap(Object? source, Map<String, Map<String, dynamic>> into) {
@@ -143,7 +275,12 @@ class I18nManager extends ChangeNotifier {
   /// Layout direction for the active locale (§12.8.1): the document's
   /// `textDirection` entry, else the script's built-in direction.
   TextDirection get textDirection {
-    final declared = _directions[_currentLocale];
+    final requested = currentLocale;
+    String? declared;
+    for (final layer in resolutionOrder) {
+      declared = layer._directions[layer._match(requested)];
+      if (declared != null) break;
+    }
     if (declared == 'rtl') return TextDirection.rtl;
     if (declared == 'ltr') return TextDirection.ltr;
     return isRtl() ? TextDirection.rtl : TextDirection.ltr;
@@ -161,36 +298,30 @@ class I18nManager extends ChangeNotifier {
     Map<String, dynamic>? named,
     List<dynamic> positional = const [],
   }) {
-    final active =
-        locale == null ? _currentLocale : (matchLocale(locale) ?? locale);
+    final requested = locale ?? currentLocale;
     if (named != null || positional.isNotEmpty) {
-      if (_entry(_plurals, active, key) != null) {
-        return _pluralize(key, named ?? const {}, active);
-      }
-      final number = _entry(_numberFormats, active, key);
-      if (number != null) {
-        return _formatNumberEntry(
-            key,
-            number,
-            positional.isEmpty ? named?.values.first : positional.first,
-            active);
-      }
-      final date = _entry(_dateFormats, active, key);
-      if (date != null) {
-        return _formatDateEntry(
-            key,
-            date,
-            positional.isEmpty ? named?.values.first : positional.first,
-            active);
+      final value = positional.isEmpty ? named?.values.first : positional.first;
+      // The active locale in every layer, then each layer's default (§12.7,
+      // §12.10). A key found in a layer is formatted with that layer's entry.
+      for (final inDefault in const [false, true]) {
+        for (final layer in resolutionOrder) {
+          final active = layer._match(requested);
+          final tag = inDefault ? layer._fallbackLocale : active;
+          if (layer._plurals[tag]?[key] != null) {
+            return layer._pluralize(key, named ?? const {}, active);
+          }
+          final number = layer._numberFormats[tag]?[key];
+          if (number != null) {
+            return layer._formatNumberEntry(key, number, value, active);
+          }
+          final date = layer._dateFormats[tag]?[key];
+          if (date != null) {
+            return layer._formatDateEntry(key, date, value, active);
+          }
+        }
       }
     }
-    return translate(key, params: named, locale: active);
-  }
-
-  /// The entry for [key] under [locale], else under `defaultLocale` (§12.7).
-  dynamic _entry(
-      Map<String, Map<String, dynamic>> table, String locale, String key) {
-    return table[locale]?[key] ?? table[_fallbackLocale]?[key];
+    return translate(key, params: named, locale: requested);
   }
 
   /// §12.7 step 4: the key with a warning marker, and one warning per key per
@@ -393,11 +524,27 @@ class I18nManager extends ChangeNotifier {
 
   /// Set the current locale — the document's spelling of it when the
   /// document carries that locale or its language (§12.6).
+  ///
+  /// This is the host's locale — the user's language. A document that
+  /// declares `i18n.locale` keeps its choice unless the host enforces its
+  /// locale ([enforceHostLocale]).
   void setLocale(String locale) {
     _currentLocale = matchLocale(locale) ?? locale;
     _logger.debug('Locale changed to: $locale');
     notifyListeners();
   }
+
+  /// The host's user asked for its language everywhere: while [enforce] is
+  /// true, the host's locale comes before every document's choice, embedded
+  /// ones included (§12.10). Independent of [setLocale].
+  void enforceHostLocale(bool enforce) {
+    if (_hostEnforced == enforce) return;
+    _hostEnforced = enforce;
+    notifyListeners();
+  }
+
+  /// Whether the host's locale is enforced over documents' choices.
+  bool get hostLocaleEnforced => _hostEnforced;
 
   /// Set the fallback locale
   void setFallbackLocale(String locale) {
@@ -413,6 +560,7 @@ class I18nManager extends ChangeNotifier {
     if (translations != null) {
       _translations.addAll(translations.map(
           (key, value) => MapEntry(key, Map<String, dynamic>.from(value))));
+      _matched.clear();
     }
 
     final remoteUrl = i18nConfig['remoteUrl'] as String?;
@@ -440,6 +588,7 @@ class I18nManager extends ChangeNotifier {
         data.forEach((locale, translations) {
           if (translations is Map) {
             _translations[locale] = Map<String, dynamic>.from(translations);
+            _matched.clear();
           }
         });
         _logger.debug('Loaded remote translations from: $url');
@@ -460,13 +609,23 @@ class I18nManager extends ChangeNotifier {
   /// translation stays visible on screen instead of passing for a label.
   String translate(String key, {Map<String, dynamic>? params, String? locale}) {
     final keys = key.split('.');
-    final active =
-        locale == null ? _currentLocale : (matchLocale(locale) ?? locale);
-    var value = _getFromLocale(active, keys);
-    if (value == null && active != _fallbackLocale) {
-      value = _getFromLocale(_fallbackLocale, keys);
+    final requested = locale ?? currentLocale;
+    final order = resolutionOrder;
+    // The active locale in every layer before any layer's default: the text
+    // in the right language from another layer beats this document's own
+    // text in its default language (§12.7, §12.10).
+    dynamic value;
+    for (final layer in order) {
+      value = layer._getFromLocale(layer._match(requested), keys);
+      if (value != null) break;
     }
-    if (value == null) return _missing(key, active);
+    if (value == null) {
+      for (final layer in order) {
+        value = layer._getFromLocale(layer._fallbackLocale, keys);
+        if (value != null) break;
+      }
+    }
+    if (value == null) return _missing(key, _match(requested));
     if (value is String && params != null) {
       return _interpolate(value, params);
     }
@@ -508,7 +667,7 @@ class I18nManager extends ChangeNotifier {
   String plural(String key, int count, {Map<String, dynamic>? params}) {
     final all = {...?params, 'count': count};
     // A key holding plain text has no forms to choose from; it is the text.
-    final entry = _getFromLocale(_currentLocale, key.split('.')) ??
+    final entry = _getFromLocale(currentLocale, key.split('.')) ??
         _getFromLocale(_fallbackLocale, key.split('.'));
     if (entry is String) return _interpolate(entry, all);
     // A missing category falls back to `other` (§12.3.1).
@@ -521,7 +680,7 @@ class I18nManager extends ChangeNotifier {
 
   /// Get plural form based on CLDR plural rules for major locales
   String _getPluralForm(int count) {
-    final lang = _currentLocale.split(RegExp(r'[-_]')).first.toLowerCase();
+    final lang = currentLocale.split(RegExp(r'[-_]')).first.toLowerCase();
 
     switch (lang) {
       // English, German, Dutch, Italian, Spanish, Portuguese, etc.
@@ -600,7 +759,17 @@ class I18nManager extends ChangeNotifier {
 
   /// RTL locales based on CLDR data
   static const Set<String> _rtlLocales = {
-    'ar', 'he', 'fa', 'ur', 'ps', 'sd', 'yi', 'ku', 'ckb', 'dv', 'syr',
+    'ar',
+    'he',
+    'fa',
+    'ur',
+    'ps',
+    'sd',
+    'yi',
+    'ku',
+    'ckb',
+    'dv',
+    'syr',
   };
 
   /// Determine if the current locale is RTL
@@ -610,7 +779,7 @@ class I18nManager extends ChangeNotifier {
     if (rtlSetting == 'true') return true;
     if (rtlSetting == 'false') return false;
     // "auto" or null — detect from locale
-    final lang = _currentLocale.split(RegExp(r'[-_]')).first.toLowerCase();
+    final lang = currentLocale.split(RegExp(r'[-_]')).first.toLowerCase();
     return _rtlLocales.contains(lang);
   }
 
@@ -633,6 +802,11 @@ class I18nManager extends ChangeNotifier {
     _directions.clear();
     _declaredLocales.clear();
     _reportedMissing.clear();
+    _matched.clear();
+    _declaredLocale = null;
+    _localeBinding = null;
+    _enforce = false;
+    invalidateLayerOrder();
     _hasDefinition = false;
   }
 
@@ -678,6 +852,7 @@ class I18nManager extends ChangeNotifier {
   void loadLocaleTranslations(
       String locale, Map<String, dynamic> translations) {
     _translations[locale] = translations;
+    _matched.clear();
     _logger.debug('Loaded translations for locale: $locale');
     notifyListeners();
   }
@@ -691,7 +866,7 @@ class I18nManager extends ChangeNotifier {
   /// Check if a translation key exists for the current locale
   bool hasKey(String key) {
     final keys = key.split('.');
-    dynamic value = _translations[_currentLocale];
+    dynamic value = _translations[currentLocale];
 
     for (final k in keys) {
       if (value is Map) {
@@ -707,16 +882,19 @@ class I18nManager extends ChangeNotifier {
 
   /// Return all top-level keys for the current locale
   Set<String> get translationKeys {
-    final localeTranslations = _translations[_currentLocale];
+    final localeTranslations = _translations[currentLocale];
     if (localeTranslations == null) return {};
     return localeTranslations.keys.toSet();
   }
 
   /// Format a number as currency using basic Dart formatting
   String formatCurrency(num value, {String? currency, String? locale}) {
-    final effectiveLocale = locale ?? _currentLocale;
-    final effectiveCurrency = currency ?? _defaultCurrencyForLocale(effectiveLocale);
-    final formatted = _formatNumberWithGrouping(value.toDouble(), effectiveLocale, decimalDigits: 2);
+    final effectiveLocale = locale ?? currentLocale;
+    final effectiveCurrency =
+        currency ?? _defaultCurrencyForLocale(effectiveLocale);
+    final formatted = _formatNumberWithGrouping(
+        value.toDouble(), effectiveLocale,
+        decimalDigits: 2);
     final symbol = _currencySymbol(effectiveCurrency);
     return '$symbol$formatted';
   }
@@ -732,7 +910,7 @@ class I18nManager extends ChangeNotifier {
 
   /// Format a number with locale-specific grouping
   String formatNumber(num value, {String? locale}) {
-    final effectiveLocale = locale ?? _currentLocale;
+    final effectiveLocale = locale ?? currentLocale;
     if (value is int) {
       return _addThousandSeparator(value.toString(), effectiveLocale);
     }
@@ -744,9 +922,10 @@ class I18nManager extends ChangeNotifier {
 
   /// Format as percentage
   String formatPercent(double value, {String? locale}) {
-    final effectiveLocale = locale ?? _currentLocale;
+    final effectiveLocale = locale ?? currentLocale;
     final percentage = (value * 100).round();
-    final formatted = _addThousandSeparator(percentage.toString(), effectiveLocale);
+    final formatted =
+        _addThousandSeparator(percentage.toString(), effectiveLocale);
     return '$formatted%';
   }
 
@@ -767,7 +946,8 @@ class I18nManager extends ChangeNotifier {
     return isNegative ? '-${buffer.toString()}' : buffer.toString();
   }
 
-  String _formatNumberWithGrouping(double value, String locale, {int decimalDigits = 2}) {
+  String _formatNumberWithGrouping(double value, String locale,
+      {int decimalDigits = 2}) {
     final fixed = value.toStringAsFixed(decimalDigits);
     final parts = fixed.split('.');
     final intPart = _addThousandSeparator(parts[0], locale);
@@ -795,33 +975,54 @@ class I18nManager extends ChangeNotifier {
   String _defaultCurrencyForLocale(String locale) {
     final lang = locale.split(RegExp(r'[-_]')).first.toLowerCase();
     switch (lang) {
-      case 'en': return 'USD';
-      case 'ko': return 'KRW';
-      case 'ja': return 'JPY';
-      case 'de': case 'fr': case 'es': case 'it': case 'nl': case 'pt': return 'EUR';
-      case 'ru': return 'RUB';
-      case 'zh': return 'CNY';
-      default: return 'USD';
+      case 'en':
+        return 'USD';
+      case 'ko':
+        return 'KRW';
+      case 'ja':
+        return 'JPY';
+      case 'de':
+      case 'fr':
+      case 'es':
+      case 'it':
+      case 'nl':
+      case 'pt':
+        return 'EUR';
+      case 'ru':
+        return 'RUB';
+      case 'zh':
+        return 'CNY';
+      default:
+        return 'USD';
     }
   }
 
   String _currencySymbol(String currency) {
     switch (currency.toUpperCase()) {
-      case 'USD': return '\$';
-      case 'EUR': return '€';
-      case 'GBP': return '£';
-      case 'JPY': return '¥';
-      case 'KRW': return '₩';
-      case 'CNY': return '¥';
-      case 'RUB': return '₽';
-      default: return '$currency ';
+      case 'USD':
+        return '\$';
+      case 'EUR':
+        return '€';
+      case 'GBP':
+        return '£';
+      case 'JPY':
+        return '¥';
+      case 'KRW':
+        return '₩';
+      case 'CNY':
+        return '¥';
+      case 'RUB':
+        return '₽';
+      default:
+        return '$currency ';
     }
   }
 
   String _formatDateWithPattern(DateTime date, String pattern) {
     var result = pattern;
     result = result.replaceAll('yyyy', date.year.toString().padLeft(4, '0'));
-    result = result.replaceAll('yy', (date.year % 100).toString().padLeft(2, '0'));
+    result =
+        result.replaceAll('yy', (date.year % 100).toString().padLeft(2, '0'));
     result = result.replaceAll('MM', date.month.toString().padLeft(2, '0'));
     result = result.replaceAll('dd', date.day.toString().padLeft(2, '0'));
     result = result.replaceAll('HH', date.hour.toString().padLeft(2, '0'));

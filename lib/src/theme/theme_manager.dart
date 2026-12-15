@@ -2,6 +2,7 @@ import '../utils/color_parser.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart';
 
+import '../presentation/presentation_layer.dart';
 import '../utils/mcp_logger.dart';
 import '../state/state_manager.dart';
 import 'theme_builder.dart';
@@ -24,7 +25,12 @@ import 'theme_builder.dart';
 /// A host that is itself "the system" for its bundles (a player whose
 /// light/dark setting the bundle should follow) reports through
 /// [setHostBrightness]; a bundle that chose `light` or `dark` keeps it.
-class ThemeManager with ChangeNotifier {
+///
+/// A document embedded through `view` gets a layer of its own
+/// ([ThemeManager.embedded], spec 05 §5.2.1, 06 §6.11.5): its own tokens
+/// first, the embedder's for what it does not declare, and an enforcing layer
+/// above before both. A layer's color scheme is one unit.
+class ThemeManager with ChangeNotifier, PresentationLayer<ThemeManager> {
   final MCPLogger _logger = MCPLogger('ThemeManager');
 
   static final ThemeManager _instance = ThemeManager._internal();
@@ -40,6 +46,185 @@ class ThemeManager with ChangeNotifier {
   /// open side by side took each other's palette — and each engine's state
   /// manager replaced the previous one's for `theme.mode` overrides.
   ThemeManager.scoped();
+
+  /// The theme layer of a document embedded below [parent].
+  ///
+  /// [theme] is the embedded document's own `theme` block (null when it
+  /// declares none); [embedderFirst] is `view.theme: "inherit"`;
+  /// [stateManager] is the embedded scope's state, which a bound
+  /// `theme.mode` reads. Call [detach] when the embedding view goes away.
+  ThemeManager.embedded({
+    required ThemeManager parent,
+    Map<String, dynamic>? theme,
+    bool embedderFirst = false,
+    StateManager? stateManager,
+  }) {
+    _layerParent = parent;
+    _embedderFirst = embedderFirst;
+    _stateManager = stateManager;
+    if (theme != null) {
+      _reportRetiredRoles(theme);
+      final own = ThemeDefinition.fromJson(theme);
+      _ownDefinition = own;
+      _enforce = own.enforce;
+      _modeBinding = _modeBindingPath(own.mode);
+      _ownMode = _modeBinding == null ? own.mode : null;
+    }
+    parent.addListener(_onParentChanged);
+    _rebuildLayer();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Presentation chain (06 §6.11.5)
+  // ---------------------------------------------------------------------------
+
+  ThemeManager? _layerParent;
+  bool _embedderFirst = false;
+
+  /// `theme.enforce` of this layer's document.
+  bool _enforce = false;
+
+  /// The host enforces its brightness over every document's mode.
+  bool _hostEnforced = false;
+
+  /// An embedded layer's own declared theme, or null when it declares none.
+  ThemeDefinition? _ownDefinition;
+
+  /// An embedded layer's own literal mode (null when bound or absent).
+  String? _ownMode;
+
+  /// An embedded layer's resolved tokens per mode (`light` / `dark`), the
+  /// variant already applied. Null on a top layer.
+  Map<String, Map<String, dynamic>>? _flat;
+
+  @override
+  ThemeManager? get layerParent => _layerParent;
+
+  @override
+  bool get enforcesBelow => _enforce;
+
+  @override
+  bool get embedderFirst => _embedderFirst;
+
+  /// Whether this layer's document declares a theme of its own. An embedded
+  /// layer without one resolves to exactly its embedder's theme.
+  bool get declaresOwnTheme => _ownDefinition != null;
+
+  /// Stops following the layer above. Called when the embedding view is
+  /// disposed or replaced.
+  void detach() {
+    _layerParent?.removeListener(_onParentChanged);
+  }
+
+  void _onParentChanged() {
+    _rebuildLayer();
+    notifyListeners();
+  }
+
+  /// Resolves an embedded layer's tokens for both modes: the layer above,
+  /// then this layer's own, then each enforcing layer above, lowest first so
+  /// the highest wins.
+  void _rebuildLayer() {
+    final parent = _layerParent;
+    if (parent == null) return;
+    invalidateLayerOrder();
+    final enforcers = enforcingAbove;
+    final flat = <String, Map<String, dynamic>>{};
+    for (final mode in const ['light', 'dark']) {
+      var merged = Map<String, dynamic>.from(parent._effectiveTokens(mode));
+      final own = _ownTokens(mode);
+      if (own != null) merged = _overlayLayer(merged, own);
+      for (final layer in enforcers.reversed) {
+        final tokens = layer._ownTokens(mode);
+        if (tokens != null) merged = _overlayLayer(merged, tokens);
+      }
+      flat[mode] = merged;
+    }
+    _flat = flat;
+    _themeData = flat['light']!;
+    _definition = ThemeDefinition.fromJson(flat['light']!);
+    _isCustomized = true;
+    _invalidateSchemeCache();
+  }
+
+  /// This layer's resolved tokens for [mode].
+  Map<String, dynamic> _effectiveTokens(String mode) {
+    final flat = _flat;
+    if (flat != null) return flat[mode]!;
+    if (!_isCustomized) {
+      final defaults = mode == 'dark'
+          ? ThemeDefinition.defaultDark()
+          : ThemeDefinition.defaultLight();
+      return _flatten(defaults.toJson(), mode);
+    }
+    return _flatten(_themeData, mode);
+  }
+
+  /// The tokens this layer's own document declares for [mode], or null when
+  /// it declares no theme.
+  Map<String, dynamic>? _ownTokens(String mode) {
+    if (_layerParent == null) {
+      return _isCustomized ? _flatten(_themeData, mode) : null;
+    }
+    final own = _ownDefinition;
+    return own == null ? null : _flatten(own.toJson(), mode);
+  }
+
+  /// One layer's tokens for [mode]: its base with its `light` / `dark`
+  /// variant applied, without the keys that are not tokens.
+  static Map<String, dynamic> _flatten(Map<String, dynamic> data, String mode) {
+    final base = Map<String, dynamic>.from(data)
+      ..remove('light')
+      ..remove('dark')
+      ..remove('mode')
+      ..remove('enforce');
+    final variant = data[mode];
+    if (variant is! Map) return base;
+    final tokens = Map<String, dynamic>.from(variant)
+      ..remove('mode')
+      ..remove('enforce');
+    return _deepMerge(base, tokens);
+  }
+
+  /// [layer] over [base], token by token — except the color scheme, which
+  /// is one unit: roles from two schemes would break the contrast pairs each
+  /// was derived to keep (05 §5.2.1).
+  static Map<String, dynamic> _overlayLayer(
+    Map<String, dynamic> base,
+    Map<String, dynamic> layer,
+  ) {
+    final result = Map<String, dynamic>.from(base);
+    if (layer.containsKey('color')) result.remove('color');
+    return _deepMerge(result, layer);
+  }
+
+  /// This layer's own choice of `light` or `dark`; null for `system` or none.
+  String? _declaredMode() {
+    final Object? mode;
+    if (_layerParent == null) {
+      mode = _documentMode();
+    } else if (_modeBinding != null) {
+      mode = _boundMode();
+    } else {
+      mode = _ownMode;
+    }
+    return mode == 'light' || mode == 'dark' ? mode as String : null;
+  }
+
+  /// An embedded layer's mode: an enforcing host, then the enforcing layers
+  /// above, then its own choice, then the layer above's effective mode.
+  String _chainMode() {
+    final root = layerRoot;
+    final host = root._hostBrightnessOverride;
+    if (root._hostEnforced && host != null) {
+      return host == Brightness.dark ? 'dark' : 'light';
+    }
+    for (final layer in enforcingAbove) {
+      final mode = layer._declaredMode();
+      if (mode != null) return mode;
+    }
+    return _declaredMode() ?? _layerParent!._resolveEffectiveMode();
+  }
 
   /// Active strongly-typed theme definition.
   ThemeDefinition _definition = ThemeDefinition.defaultLight();
@@ -185,6 +370,10 @@ class ThemeManager with ChangeNotifier {
   void setThemeDefinition(ThemeDefinition definition) {
     _definition = definition;
     _themeData = definition.toJson();
+    if (_enforce != definition.enforce) {
+      _enforce = definition.enforce;
+      invalidateLayerOrder();
+    }
     final binding = _modeBindingPath(definition.mode);
     _modeBinding = binding;
     if (binding != null) {
@@ -232,13 +421,27 @@ class ThemeManager with ChangeNotifier {
 
   /// The host's brightness, used when the document's mode is `system`
   /// (the host is the system its bundles follow). A document that chose
-  /// `light` or `dark` keeps its choice. Pass `null` to fall back to the
+  /// `light` or `dark` keeps its choice unless the host enforces its
+  /// brightness ([enforceHostBrightness]). Pass `null` to fall back to the
   /// platform brightness.
   void setHostBrightness(Brightness? brightness) {
     if (_hostBrightnessOverride == brightness) return;
     _hostBrightnessOverride = brightness;
     notifyListeners();
   }
+
+  /// The host's user asked for its brightness everywhere: while [enforce] is
+  /// true and the host has a brightness, it comes before every document's
+  /// mode, embedded ones included (06 §6.11.5). Independent of
+  /// [setHostBrightness], so a brightness update keeps the setting.
+  void enforceHostBrightness(bool enforce) {
+    if (_hostEnforced == enforce) return;
+    _hostEnforced = enforce;
+    notifyListeners();
+  }
+
+  /// Whether the host's brightness is enforced over documents' modes.
+  bool get hostBrightnessEnforced => _hostEnforced;
 
   /// Hook invoked when the OS platform brightness toggles. Only meaningful
   /// when the requested mode is `system` and no host brightness is set.
@@ -258,6 +461,8 @@ class ThemeManager with ChangeNotifier {
     _themeData = _definition.toJson();
     _themeMode = 'system';
     _modeBinding = null;
+    _enforce = false;
+    invalidateLayerOrder();
     _isCustomized = false;
     _invalidateSchemeCache();
     notifyListeners();
@@ -270,6 +475,9 @@ class ThemeManager with ChangeNotifier {
     _themeMode = 'system';
     _modeBinding = null;
     _hostBrightnessOverride = null;
+    _hostEnforced = false;
+    _enforce = false;
+    invalidateLayerOrder();
     _stateManager = null;
     _isCustomized = false;
     _invalidateSchemeCache();
@@ -307,19 +515,9 @@ class ThemeManager with ChangeNotifier {
   /// definition. `theme.mode` is special: state-manager overrides win.
   dynamic getThemeValue(String path) {
     if (path == 'mode') {
-      // A binding is the document's own answer and takes precedence over
-      // the undocumented `theme.mode` state key.
-      if (_modeBinding != null) {
-        final bound = _boundMode();
-        return const ['light', 'dark', 'system'].contains(bound)
-            ? bound as String
-            : 'system';
-      }
-      final stateMode = _stateManager?.get<dynamic>('theme.mode');
-      if (const ['light', 'dark', 'system'].contains(stateMode)) {
-        return stateMode as String;
-      }
-      return _themeMode;
+      // An embedded layer answers with the mode the chain gives it.
+      if (_layerParent != null) return _chainMode();
+      return _documentMode();
     }
 
     if (_stateManager != null) {
@@ -327,17 +525,24 @@ class ThemeManager with ChangeNotifier {
       if (stateValue != null) return stateValue;
     }
 
-    // Mode-specific override (`theme.light` / `theme.dark`)
-    // wins over the base section for the active mode. Resolve the path
-    // against the override first; on miss, fall back to the base.
     final mode = _resolveEffectiveMode();
-    final override = _themeData[mode];
-    if (override is Map<String, dynamic>) {
-      final hit = _resolvePath(override, path);
+    final flat = _flat;
+    if (flat != null) {
+      // An embedded layer's tokens are already resolved per mode.
+      final hit = _resolvePath(flat[mode]!, path);
+      if (hit != null) return hit;
+    } else {
+      // Mode-specific override (`theme.light` / `theme.dark`)
+      // wins over the base section for the active mode. Resolve the path
+      // against the override first; on miss, fall back to the base.
+      final override = _themeData[mode];
+      if (override is Map<String, dynamic>) {
+        final hit = _resolvePath(override, path);
+        if (hit != null) return hit;
+      }
+      final hit = _resolvePath(_themeData, path);
       if (hit != null) return hit;
     }
-    final hit = _resolvePath(_themeData, path);
-    if (hit != null) return hit;
 
     // Legacy colour roles. Material 3 folded the background family
     // into the surface family, so `ColorSchemeDefinition` carries no
@@ -481,6 +686,10 @@ class ThemeManager with ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   ThemeDefinition? _modeSpecific(bool dark) {
+    final flat = _flat;
+    if (flat != null) {
+      return ThemeDefinition.fromJson(flat[dark ? 'dark' : 'light']!);
+    }
     if (dark) {
       return _definition.dark != null
           ? _definition.merge(_definition.dark!)
@@ -609,10 +818,36 @@ class ThemeManager with ChangeNotifier {
 
   /// The mode asked for before `system` is resolved (rung 1 of the class
   /// rule): the document's mode, bound or literal.
-  String _requestedMode() => (getThemeValue('mode') as String?) ?? _themeMode;
+  String _requestedMode() {
+    if (_layerParent != null) return _chainMode();
+    final host = _hostBrightnessOverride;
+    if (_hostEnforced && host != null) {
+      return host == Brightness.dark ? 'dark' : 'light';
+    }
+    return _documentMode();
+  }
+
+  /// The top document's own mode: its binding, else the `theme.mode` state
+  /// key (kept for bundles that already write it), else the literal.
+  String _documentMode() {
+    // A binding is the document's own answer and takes precedence over
+    // the undocumented `theme.mode` state key.
+    if (_modeBinding != null) {
+      final bound = _boundMode();
+      return const ['light', 'dark', 'system'].contains(bound)
+          ? bound as String
+          : 'system';
+    }
+    final stateMode = _stateManager?.get<dynamic>('theme.mode');
+    if (const ['light', 'dark', 'system'].contains(stateMode)) {
+      return stateMode as String;
+    }
+    return _themeMode;
+  }
 
   /// `light` or `dark` — the one answer every reader uses (§5.2).
   String _resolveEffectiveMode() {
+    if (_layerParent != null) return _chainMode();
     final requested = _requestedMode();
     if (requested == 'light' || requested == 'dark') return requested;
     final host = _hostBrightnessOverride;

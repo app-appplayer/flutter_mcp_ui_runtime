@@ -1,3 +1,34 @@
+## [0.9.6] - 2026-12-15
+
+### Fixed
+- An embedded document reads its own `i18n` block (spec 12 §12.10). A `view`
+  handed the embedded subtree the embedder's table, so a board's page with
+  its own translations showed `!!indoorAir` on every tile.
+- `view.theme: "own"` takes effect. The value was accepted and ignored; the
+  embedded subtree always drew with the embedder's theme.
+- `view` enforces a nesting depth and detects a source that embeds itself
+  (spec 06 §6.11.4); either fails that view to its fallback instead of
+  recursing. `ViewFactory.maxDepth` (default 8) is the host setting.
+
+### Changed
+- Theme and language resolve over the layer chain (spec 06 §6.11.5): an
+  embedded document's own items first, the embedder's for what it does not
+  declare, enforcing layers before both. `view.theme` defaults to `own` — a
+  document with no theme of its own looks the same as before — and
+  `view.i18n` is new; `"inherit"` on either puts the embedder first.
+  A layer's color scheme is one unit; mode and the active locale are items.
+
+### Added
+- `theme.enforce` and `i18n.enforce`: a document's theme or language comes
+  first for everything it embeds.
+- `i18n.locale`: a document's own choice of active locale, literal or bound
+  to its state (`{{app.language}}`), before the host's `setLocale`.
+- `MCPUIRuntime.enforceHostBrightness` / `enforceHostLocale` (and on the
+  engine, `ThemeManager`, `I18nManager`): the host's value comes before every
+  document's choice, for a user who asked for one setting everywhere.
+- `ThemeManager.embedded`, `I18nManager.embedded` and the
+  `PresentationLayer` chain they share.
+
 ## [0.9.5] - 2026-12-15
 
 ### Fixed

@@ -127,6 +127,17 @@ class MCPUIRuntime {
   /// host's language when the document carries it, else its `defaultLocale`.
   void setLocale(String locale) => _engine.setLocale(locale);
 
+  /// The host's locale comes before every document's own `i18n.locale`,
+  /// embedded documents included (spec §12.10) — for a host whose user
+  /// asked for one language everywhere.
+  void enforceHostLocale(bool enforce) => _engine.enforceHostLocale(enforce);
+
+  /// The host's brightness comes before every document's `theme.mode`,
+  /// embedded documents included (spec 05 §5.2.1) — for a host whose user
+  /// asked for one brightness everywhere.
+  void enforceHostBrightness(bool enforce) =>
+      _engine.enforceHostBrightness(enforce);
+
   /// The document's active locale, in the document's own spelling.
   String get locale => _engine.locale;
 

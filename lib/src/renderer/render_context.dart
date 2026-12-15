@@ -94,7 +94,8 @@ class RenderContext {
       idPath: childPath,
     )
       ..definitionResolver = _definitionResolver
-      ..origin = origin;
+      ..origin = origin
+      ..embedPath = embedPath;
   }
 
   /// Resolves a qualified `DefinitionSource` for the `view` widget
@@ -139,6 +140,12 @@ class RenderContext {
   /// it through would put one device's identity on its siblings.
   Map<String, dynamic>? origin;
 
+  /// The embedded sources this subtree sits inside, outermost first — one
+  /// entry per `view` level (06 §6.11.4). Its length is the embedding depth;
+  /// an entry naming an origin and uri is what a cycle is checked against.
+  /// Inherited by every descendant context, like [origin].
+  List<String> embedPath = const <String>[];
+
   /// Calls [tool] against the origin this subtree is scoped to.
   ///
   /// Reads through to the renderer so the construction site does not have to
@@ -171,13 +178,19 @@ class RenderContext {
   /// single, explicit, one-way channel in: values are seeded at mount and
   /// mutations inside the embedded scope do not propagate back out.
   ///
-  /// [inheritTheme] false corresponds to `view.theme: "own"`, where the
-  /// embedded definition keeps its own theme rather than adopting the
-  /// embedder's — appropriate when embedding a whole third-party application
-  /// whose identity should be preserved.
+  /// The embedded definition is a theme and language layer of its own
+  /// (06 §6.11.5): [theme] / [i18n] are its `theme` and `i18n` blocks, and
+  /// [themeEmbedderFirst] / [i18nEmbedderFirst] are `view.theme` /
+  /// `view.i18n` set to `"inherit"`. The returned scope's [themeManager] and
+  /// [i18nManager] are new layers below this context's; the caller detaches
+  /// them when the view goes away. [embedKey] is appended to [embedPath].
   RenderContext createEmbeddedScope({
     Map<String, dynamic>? props,
-    bool inheritTheme = true,
+    Map<String, dynamic>? theme,
+    Map<String, dynamic>? i18n,
+    bool themeEmbedderFirst = false,
+    bool i18nEmbedderFirst = false,
+    String embedKey = '',
   }) {
     // A fresh StateManager is what makes the isolation real; sharing the
     // embedder's would let bindings on either side read the other's tree.
@@ -191,8 +204,18 @@ class RenderContext {
       stateManager: scopedState,
       bindingEngine: bindingEngine,
       actionHandler: actionHandler,
-      themeManager: themeManager,
-      i18nManager: i18nManager,
+      themeManager: ThemeManager.embedded(
+        parent: themeManager,
+        theme: theme,
+        embedderFirst: themeEmbedderFirst,
+        stateManager: scopedState,
+      ),
+      i18nManager: I18nManager.embedded(
+        parent: i18nManager,
+        i18n: i18n,
+        embedderFirst: i18nEmbedderFirst,
+        stateManager: scopedState,
+      ),
       parentId: parentId,
       buildContext: buildContext,
       engine: engine,
@@ -204,6 +227,7 @@ class RenderContext {
     );
     embedded.definitionResolver = definitionResolver;
     embedded.origin = origin;
+    embedded.embedPath = [...embedPath, embedKey];
     return embedded;
   }
 
@@ -238,7 +262,8 @@ class RenderContext {
       idPath: _idPath,
     )
       ..definitionResolver = _definitionResolver
-      ..origin = origin;
+      ..origin = origin
+      ..embedPath = embedPath;
   }
 
   /// The active form-factor label (§14.1.3), or null with no live context.

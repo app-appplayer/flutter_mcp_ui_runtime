@@ -10,6 +10,7 @@ import '../../models/ui_definition.dart' show LifecycleDefinition;
 import '../../routing/page_activity_scope.dart';
 import '../../runtime/lifecycle_runner.dart';
 import '../../state/state_manager.dart';
+import '../../theme/theme_manager.dart';
 import '../../utils/mcp_logger.dart';
 import '../widget_factory.dart';
 
@@ -45,6 +46,10 @@ typedef DefinitionResolver = Future<Map<String, dynamic>> Function(
 /// Resolution failure is LOCAL: the view renders `fallback` and fires
 /// `onError`, while siblings and the embedding page keep rendering.
 class ViewFactory extends WidgetFactory {
+  /// The deepest a `view` may sit inside other views (06 §6.11.4). A host
+  /// setting; a source past it fails to its `fallback` rather than recursing.
+  static int maxDepth = 8;
+
   @override
   Widget build(Map<String, dynamic> definition, RenderContext context) {
     final rawSource = definition['source'];
@@ -69,7 +74,8 @@ class ViewFactory extends WidgetFactory {
       fallback: definition['fallback'],
       loading: definition['loading'],
       onError: actionOf(definition['onError'], context),
-      themeMode: definition['theme'] as String? ?? 'inherit',
+      themeEmbedderFirst: definition['theme'] == 'inherit',
+      i18nEmbedderFirst: definition['i18n'] == 'inherit',
       context: context,
     );
   }
@@ -96,7 +102,8 @@ class _ViewWidget extends StatefulWidget {
     required this.fallback,
     required this.loading,
     required this.onError,
-    required this.themeMode,
+    required this.themeEmbedderFirst,
+    required this.i18nEmbedderFirst,
     required this.context,
   });
 
@@ -105,7 +112,11 @@ class _ViewWidget extends StatefulWidget {
   final dynamic fallback;
   final dynamic loading;
   final Map<String, dynamic>? onError;
-  final String themeMode;
+
+  /// `view.theme` / `view.i18n` = `"inherit"`: the embedder's values come
+  /// first in this subtree (06 §6.11.5). The default, `"own"`, is false.
+  final bool themeEmbedderFirst;
+  final bool i18nEmbedderFirst;
   final RenderContext context;
 
   @override
@@ -141,8 +152,31 @@ class _ViewWidgetState extends State<_ViewWidget> {
   // one resolve. An in-place branch would be a second mechanism for the same
   // rule and could never run.
 
+  /// This view's entry in the embedding path: origin and uri for a source
+  /// that names a resource, empty for an inline one (06 §6.11.4).
+  String _embedKey = '';
+
   Future<void> _resolve() async {
     final source = widget.source;
+
+    final ref =
+        source is Map ? source[r'$ref'] : (source is String ? source : null);
+    if (ref is String) {
+      final from = source is Map ? source['from'] : null;
+      _embedKey = '${from == null ? '' : jsonEncode(from)}|$ref';
+    }
+    // Depth and cycles fail this view, never the page (06 §6.11.4).
+    final path = widget.context.embedPath;
+    if (path.length >= ViewFactory.maxDepth) {
+      _fail(StateError('view: nested deeper than ${ViewFactory.maxDepth} '
+          'levels — the source is not resolved'));
+      return;
+    }
+    if (_embedKey.isNotEmpty && path.contains(_embedKey)) {
+      _fail(StateError('view: $_embedKey embeds itself — the source is not '
+          'resolved'));
+      return;
+    }
 
     // Inline definition — nothing to fetch.
     if (source is Map) {
@@ -206,7 +240,7 @@ class _ViewWidgetState extends State<_ViewWidget> {
         // one mounts — otherwise switching source leaves the old
         // subscription running against a scope nobody reads.
         _disposeDefinitionLifecycle();
-        _scope = null;
+        _releaseScope();
         _definition = resolved;
         // Held for the embedded scope: rendering the definition is half the
         // job — everything inside it (tool calls, reads, subscriptions) belongs
@@ -282,12 +316,9 @@ class _ViewWidgetState extends State<_ViewWidget> {
     // definition had put there — a subscription would write the device's value,
     // that write would trigger a rebuild, and the rebuild would throw the value
     // away. The reading rendered its label and never a number, forever.
-    final embedded = _scope ??= widget.context.createEmbeddedScope(
-      props: widget.props,
-      inheritTheme: widget.themeMode != 'own',
-    )..origin = _origin;
-
     final def = _definition!;
+    final embedded = _scope ??= _createScope(def);
+
     // An embedded application definition renders its initial route; an embedded
     // page or widget renders directly.
     final content = def['type'] == 'application'
@@ -321,9 +352,77 @@ class _ViewWidgetState extends State<_ViewWidget> {
     // tile threw with it.
     return _EmbeddedStateScope(
       state: embedded.stateManager,
-      build: (ctx) => widget.context.renderer
-          .renderWidget(content, embedded.withBuildContext(ctx)),
+      build: (ctx) => _presented(
+        ctx,
+        embedded,
+        widget.context.renderer
+            .renderWidget(content, embedded.withBuildContext(ctx)),
+      ),
     );
+  }
+
+  /// The embedded definition's scope: its own state, and its own theme and
+  /// language layer below the embedder's (06 §6.11.3, §6.11.5).
+  RenderContext _createScope(Map<String, dynamic> def) {
+    Map<String, dynamic>? block(String key) {
+      final value = def[key];
+      return value is Map ? Map<String, dynamic>.from(value) : null;
+    }
+
+    final scope = widget.context.createEmbeddedScope(
+      props: widget.props,
+      theme: block('theme'),
+      i18n: block('i18n'),
+      themeEmbedderFirst: widget.themeEmbedderFirst,
+      i18nEmbedderFirst: widget.i18nEmbedderFirst,
+      embedKey: _embedKey,
+    )..origin = _origin;
+    scope.themeManager.addListener(_onPresentationChanged);
+    scope.i18nManager.addListener(_onPresentationChanged);
+    return scope;
+  }
+
+  /// A layer above changed its theme or language (a host brightness or
+  /// locale switch, a reloaded embedder).
+  void _onPresentationChanged() {
+    if (mounted) setState(() {});
+  }
+
+  /// Lets go of the scope's theme and language layers.
+  void _releaseScope() {
+    final scope = _scope;
+    _scope = null;
+    if (scope == null) return;
+    scope.themeManager
+      ..removeListener(_onPresentationChanged)
+      ..detach();
+    scope.i18nManager
+      ..removeListener(_onPresentationChanged)
+      ..detach();
+  }
+
+  ThemeData? _theme;
+  String? _themeKey;
+
+  /// [child] drawn with the embedded layer's resolved theme and text
+  /// direction, so widgets reading the ambient scheme agree with
+  /// `{{theme.*}}` (05 §5.2.1). A layer that declares no theme resolves to
+  /// its embedder's exactly and keeps the ambient one.
+  Widget _presented(BuildContext ctx, RenderContext scope, Widget child) {
+    var result = child;
+    final direction = scope.i18nManager.textDirection;
+    if (scope.i18nManager.hasDefinition &&
+        Directionality.maybeOf(ctx) != direction) {
+      result = Directionality(textDirection: direction, child: result);
+    }
+    final ThemeManager theme = scope.themeManager;
+    if (!theme.declaresOwnTheme) return result;
+    final key = theme.fingerprint;
+    if (_themeKey != key || _theme == null) {
+      _themeKey = key;
+      _theme = theme.toFlutterTheme();
+    }
+    return Theme(data: _theme!, child: result);
   }
 
   /// Seeds `state.initial` and runs the embedded definition's lifecycle
@@ -404,6 +503,7 @@ class _ViewWidgetState extends State<_ViewWidget> {
     // could start a subscription and never release it: the tile went away and
     // the node kept streaming to a scope nobody was reading.
     _disposeDefinitionLifecycle();
+    _releaseScope();
     super.dispose();
   }
 
