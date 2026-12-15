@@ -1,3 +1,25 @@
+## [0.9.7] - 2026-12-15
+
+### Added
+- `view.route` (spec 02 §2.13.1): with an application source, the page of
+  that key in its `routes`, shown as part of the application — its theme and
+  language layer with the page's own `theme` over it, its state and
+  lifecycle, the page's initial state for keys the application lacks, the
+  page's lifecycle. A key `routes` does not hold, or `route` on a source that
+  is not an application, fails the view to its `fallback`.
+- `ThemeManager.setLayerTheme` — replaces an embedded layer's own theme.
+
+### Fixed
+- Navigation from inside an embedded application moves within its view,
+  among its own routes. It moved the embedding screen instead. Back returns
+  through the pages the view moved to, then leaves. A move an embedded scope
+  cannot take is reported to the action, never performed on the embedder.
+- Two `view`s of one source side by side failed the whole row with a
+  duplicate-key error.
+- A dashboard shown through `view` ignored its `dashboard.onTap` and
+  `dashboard.refreshInterval`. Both now hold as on a host's dashboard
+  screen; parts with their own tap keep it.
+
 ## [0.9.6] - 2026-12-15
 
 ### Fixed

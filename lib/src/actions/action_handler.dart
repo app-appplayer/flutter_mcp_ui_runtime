@@ -1259,6 +1259,16 @@ class NavigationActionExecutor extends ActionExecutor {
       }
     }
 
+    // A move from inside an embedded definition belongs to that definition
+    // (02 §2.13.1): its view takes what it can, and what it cannot is
+    // reported — never performed on the embedder's navigator, which moved the
+    // screen around the view instead. `pop` from where the view started is
+    // the one move that leaves it.
+    if (context.embedPath.isNotEmpty && actionType != 'pop') {
+      return ActionResult.error('navigation.$actionType: "${route ?? ''}" is '
+          'not a route of the embedded definition');
+    }
+
     // Otherwise, use the global navigator key for actual navigation
     MCPLogger('NavigationActionExecutor')
         .debug('Getting navigatorKey from NavigationService');

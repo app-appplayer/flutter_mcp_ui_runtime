@@ -61,15 +61,25 @@ class ViewFactory extends WidgetFactory {
     // qualified ref's `from.connection` is normally a binding too, since an app
     // stores connection ids in state after opening them in `lifecycle.onInit`.
     final source = context.resolve<dynamic>(rawSource);
+    final rawRoute = definition['route'];
+    final route = rawRoute == null ? null : context.resolve<dynamic>(rawRoute);
 
-    return _ViewWidget(
+    // Unkeyed around the keyed view: the key is for this position alone, and
+    // siblings may embed the same source (two tiles of one device) — keyed
+    // directly, they collided and the whole row failed to build.
+    return KeyedSubtree(
+        child: _ViewWidget(
       // Keyed by what it renders, so a rebuild that produces an equal source
       // keeps the same State — and its already-resolved definition. Without
       // this an embedded application whose route is a uri built a fresh nested
       // view each frame, each one resolving from scratch: the tile flickered
       // between content and spinner and then stayed on the spinner.
-      key: ValueKey<String>(_sourceKey(source)),
+      // The route is part of what it renders: one application shown as its
+      // dashboard and as one of its pages are two views.
+      key: ValueKey<String>(
+          route == null ? _sourceKey(source) : '${_sourceKey(source)}#$route'),
       source: source,
+      route: route,
       props: _asMap(definition['props']),
       fallback: definition['fallback'],
       loading: definition['loading'],
@@ -77,7 +87,7 @@ class ViewFactory extends WidgetFactory {
       themeEmbedderFirst: definition['theme'] == 'inherit',
       i18nEmbedderFirst: definition['i18n'] == 'inherit',
       context: context,
-    );
+    ));
   }
 
   /// Stable identity for a source: equal sources give equal keys.
@@ -98,6 +108,7 @@ class _ViewWidget extends StatefulWidget {
   const _ViewWidget({
     super.key,
     required this.source,
+    required this.route,
     required this.props,
     required this.fallback,
     required this.loading,
@@ -108,6 +119,11 @@ class _ViewWidget extends StatefulWidget {
   });
 
   final dynamic source;
+
+  /// `view.route`: the key in an application source's `routes` of the page
+  /// shown as part of that application (§2.13.1). Null = what the source
+  /// shows by itself.
+  final dynamic route;
   final Map<String, dynamic>? props;
   final dynamic fallback;
   final dynamic loading;
@@ -125,6 +141,10 @@ class _ViewWidget extends StatefulWidget {
 
 class _ViewWidgetState extends State<_ViewWidget> {
   Map<String, dynamic>? _definition;
+
+  /// The page `view.route` names, shown within [_definition] (an
+  /// application); null without a route.
+  Map<String, dynamic>? _page;
   Map<String, dynamic>? _origin;
 
   static final _log = MCPLogger('ViewFactory');
@@ -182,7 +202,23 @@ class _ViewWidgetState extends State<_ViewWidget> {
     if (source is Map) {
       final map = Map<String, dynamic>.from(source);
       if (!map.containsKey(r'$ref')) {
-        setState(() => _definition = map);
+        if (widget.route == null) {
+          setState(() => _definition = map);
+          return;
+        }
+        setState(() => _resolving = true);
+        try {
+          final page = await _routePage(map, null, widget.route);
+          if (!mounted) return;
+          setState(() {
+            _definition = map;
+            _page = page;
+            _resolving = false;
+          });
+        } catch (e) {
+          if (!mounted) return;
+          _fail(e);
+        }
         return;
       }
       await _resolveQualified(map);
@@ -233,6 +269,12 @@ class _ViewWidgetState extends State<_ViewWidget> {
             : Map<String, dynamic>.from(origin as Map),
       );
       if (!mounted) return;
+      final originMap =
+          origin == null ? null : Map<String, dynamic>.from(origin as Map);
+      final page = widget.route == null
+          ? null
+          : await _routePage(resolved, originMap, widget.route);
+      if (!mounted) return;
       setState(() {
         // A different definition means a different scope: reusing it would let
         // one origin's state show up under another's identity.
@@ -242,17 +284,58 @@ class _ViewWidgetState extends State<_ViewWidget> {
         _disposeDefinitionLifecycle();
         _releaseScope();
         _definition = resolved;
+        _page = page;
+        _history.clear();
         // Held for the embedded scope: rendering the definition is half the
         // job — everything inside it (tool calls, reads, subscriptions) belongs
         // to the origin it came from, not to the app's own server.
-        _origin =
-            origin == null ? null : Map<String, dynamic>.from(origin as Map);
+        _origin = originMap;
         _resolving = false;
       });
     } catch (e) {
       if (!mounted) return;
       _fail(e);
     }
+  }
+
+  /// The page `view.route` names in the application [app] (§2.13.1).
+  ///
+  /// A route value is an inline page or a uri; a uri is read from the
+  /// application's own origin, since the route belongs to the application
+  /// that declared it. Throws — failing the view to its fallback — for a
+  /// source that is not an application or a key its `routes` does not hold.
+  Future<Map<String, dynamic>> _routePage(
+    Map<String, dynamic> app,
+    Map<String, dynamic>? origin,
+    dynamic route,
+  ) async {
+    if (route is! String) {
+      throw StateError('view.route must be a string');
+    }
+    if (app['type'] != 'application') {
+      throw StateError('view.route "$route" needs an application source');
+    }
+    final routes = app['routes'];
+    if (routes is! Map || !routes.containsKey(route)) {
+      throw StateError('view.route "$route" is not a route of the application');
+    }
+    final value = routes[route];
+    if (value is Map && !value.containsKey(r'$ref')) {
+      return Map<String, dynamic>.from(value);
+    }
+    final ref = value is Map ? value[r'$ref'] : value;
+    if (ref is! String) {
+      throw StateError('view.route "$route" has no page');
+    }
+    final resolver = widget.context.definitionResolver;
+    if (resolver == null) {
+      throw StateError('view: no definition resolver registered — the page '
+          'of route "$route" cannot be read');
+    }
+    final from = value is Map && value['from'] is Map
+        ? Map<String, dynamic>.from(value['from'] as Map)
+        : (origin ?? const <String, dynamic>{});
+    return resolver(ref, from);
   }
 
   void _fail(Object error) {
@@ -319,15 +402,25 @@ class _ViewWidgetState extends State<_ViewWidget> {
     final def = _definition!;
     final embedded = _scope ??= _createScope(def);
 
-    // An embedded application definition renders its initial route; an embedded
-    // page or widget renders directly.
-    final content = def['type'] == 'application'
-        ? _embeddedApplicationContent(def)
-        : (def['type'] == 'page' || def['type'] == 'screen')
-            ? def['content']
-            : def;
+    // An application with a route shows that page; an application shows its
+    // dashboard, else its initial route; a page or widget renders directly.
+    final page = _page;
+    final content = page != null
+        ? page['content']
+        : def['type'] == 'application'
+            ? _embeddedApplicationContent(def)
+            : (def['type'] == 'page' || def['type'] == 'screen')
+                ? def['content']
+                : def;
 
     if (content == null) return const _UnavailableIndicator();
+
+    // What the application declared for its dashboard (11 §11.9.3) holds
+    // where the dashboard is shown, here as on a host's dashboard screen.
+    final dashboard = page == null && def['type'] == 'application'
+        ? _dashboardShown(def)
+        : null;
+    _syncRefresh(dashboard?['refreshInterval']);
 
     // The embedded definition's own lifecycle runs, once per mount.
     //
@@ -350,14 +443,34 @@ class _ViewWidgetState extends State<_ViewWidget> {
     // of the view, but the element it was first built under is not: reading
     // the tree through a replaced one throws, and every later update of the
     // tile threw with it.
-    return _EmbeddedStateScope(
+    final onTap = dashboard?['onTap'];
+    final shown = _EmbeddedStateScope(
       state: embedded.stateManager,
-      build: (ctx) => _presented(
-        ctx,
-        embedded,
-        widget.context.renderer
-            .renderWidget(content, embedded.withBuildContext(ctx)),
-      ),
+      build: (ctx) {
+        final scoped = embedded.withBuildContext(ctx);
+        var tree = widget.context.renderer.renderWidget(content, scoped);
+        // The whole card's tap, when the application declared one. Parts it
+        // coded to answer a tap of their own still take that tap; the card
+        // answers everywhere else. None declared, nothing is added.
+        if (onTap is Map) {
+          final action = Map<String, dynamic>.from(onTap);
+          tree = GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onTap: () => embedded.actionHandler.execute(action, scoped),
+            child: tree,
+          );
+        }
+        return _presented(ctx, embedded, tree);
+      },
+    );
+    // Back goes through the pages this view moved to before it leaves.
+    if (_history.isEmpty) return shown;
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _popPage();
+      },
+      child: shown,
     );
   }
 
@@ -371,15 +484,174 @@ class _ViewWidgetState extends State<_ViewWidget> {
 
     final scope = widget.context.createEmbeddedScope(
       props: widget.props,
-      theme: block('theme'),
+      theme: _layerTheme(def),
       i18n: block('i18n'),
       themeEmbedderFirst: widget.themeEmbedderFirst,
       i18nEmbedderFirst: widget.i18nEmbedderFirst,
       embedKey: _embedKey,
+      navigationHandler: _navigate,
     )..origin = _origin;
     scope.themeManager.addListener(_onPresentationChanged);
     scope.i18nManager.addListener(_onPresentationChanged);
     return scope;
+  }
+
+  /// The application's `dashboard`, when it is what this view shows: its
+  /// `content` is drawn (see [_embeddedApplicationContent]).
+  static Map<String, dynamic>? _dashboardShown(Map<String, dynamic> app) {
+    final dashboard = app['dashboard'];
+    if (dashboard is! Map || dashboard['content'] == null) return null;
+    return Map<String, dynamic>.from(dashboard);
+  }
+
+  Timer? _refreshTimer;
+  int? _refreshMs;
+
+  /// `dashboard.refreshInterval`: the dashboard's bindings are re-evaluated
+  /// at that interval while it is shown, and not otherwise.
+  void _syncRefresh(dynamic interval) {
+    final ms = interval is num && interval > 0 ? interval.toInt() : null;
+    if (ms == _refreshMs) return;
+    _refreshMs = ms;
+    _refreshTimer?.cancel();
+    _refreshTimer = ms == null
+        ? null
+        : Timer.periodic(Duration(milliseconds: ms), (_) {
+            if (mounted) setState(() {});
+          });
+  }
+
+  /// The layer's theme: the definition's, and over it the `theme` of the
+  /// page an application shows (06 §6.11.5).
+  Map<String, dynamic>? _layerTheme(Map<String, dynamic> def) {
+    final value = def['theme'];
+    final app = value is Map ? Map<String, dynamic>.from(value) : null;
+    final own = _page?['theme'];
+    if (own is! Map) return app;
+    final over = Map<String, dynamic>.from(own);
+    return app == null ? over : _merge(app, over);
+  }
+
+  /// Seeds a page shown within its application and returns its lifecycle,
+  /// not yet mounted: as when the application runs on its own, the page's
+  /// initial state fills only keys the application's state does not hold.
+  LifecycleRunner _seedPage(Map<String, dynamic> page, RenderContext scope) {
+    final initial = (page['state'] as Map?)?['initial'] ?? page['initialState'];
+    if (initial is Map) {
+      initial.forEach((k, v) {
+        if (scope.stateManager.get('$k') == null) scope.setValue('$k', v);
+      });
+    }
+    final hooks = LifecycleDefinition.fromDefinition(page);
+    for (final w in hooks.aliasWarnings) {
+      _log.warning('embedded page: $w');
+    }
+    return LifecycleRunner(
+      lifecycle: hooks,
+      label: 'embedded page',
+      execute: (action, hook) => scope.actionHandler.execute(action, scope),
+    );
+  }
+
+  /// What was shown under the current page, most recent last: the page (null
+  /// = what the source shows by itself) and its paused lifecycle.
+  final List<({Map<String, dynamic>? page, LifecycleRunner? runner})> _history =
+      [];
+
+  /// Navigation from inside the embedded definition (02 §2.13.1).
+  ///
+  /// An embedded application moves within this view, among its own routes —
+  /// the screen around it stays where it is. `false` = not this view's move
+  /// (a definition that is not an application, a key its `routes` does not
+  /// hold, `pop` from what the view started on); the action executor then
+  /// reports it rather than moving the embedder, except `pop`, which leaves.
+  bool _navigate(String action, String route, Map<String, dynamic> params) {
+    final app = _definition;
+    final scope = _scope;
+    if (app == null || scope == null || app['type'] != 'application') {
+      return false;
+    }
+    switch (action) {
+      case 'pop':
+        if (_history.isEmpty) return false;
+        _popPage();
+        return true;
+      case 'popToRoot':
+        while (_history.isNotEmpty) {
+          _popPage();
+        }
+        return true;
+      case 'push':
+      case 'replace':
+      case 'pushAndClear':
+        final routes = app['routes'];
+        if (routes is! Map || !routes.containsKey(route)) return false;
+        unawaited(_openPage(action, route, app, scope));
+        return true;
+    }
+    return false;
+  }
+
+  Future<void> _openPage(String action, String route, Map<String, dynamic> app,
+      RenderContext scope) async {
+    final Map<String, dynamic> page;
+    try {
+      page = await _routePage(app, _origin, route);
+    } catch (e) {
+      _log.warning('view: navigation.$action to "$route" failed: $e');
+      return;
+    }
+    if (!mounted || !identical(_scope, scope)) return;
+    final current = _pageRunner;
+    switch (action) {
+      case 'push':
+        if (current != null) unawaited(current.pause());
+        _history.add((page: _page, runner: current));
+      case 'replace':
+        if (current != null) unawaited(current.unmount());
+      default: // pushAndClear
+        if (current != null) unawaited(current.unmount());
+        for (final entry in _history.reversed) {
+          final below = entry.runner;
+          if (below != null) unawaited(below.unmount());
+        }
+        _history.clear();
+    }
+    final runner = _seedPage(page, scope);
+    setState(() {
+      _page = page;
+      _pageRunner = runner;
+    });
+    scope.themeManager.setLayerTheme(_layerTheme(_definition!));
+    await runner.mount();
+  }
+
+  void _popPage() {
+    final scope = _scope;
+    if (scope == null || _history.isEmpty) return;
+    final current = _pageRunner;
+    if (current != null) unawaited(current.unmount());
+    final previous = _history.removeLast();
+    setState(() {
+      _page = previous.page;
+      _pageRunner = previous.runner;
+    });
+    scope.themeManager.setLayerTheme(_layerTheme(_definition!));
+    final runner = previous.runner;
+    if (runner != null) unawaited(runner.resume());
+  }
+
+  static Map<String, dynamic> _merge(
+      Map<String, dynamic> base, Map<String, dynamic> over) {
+    final result = Map<String, dynamic>.from(base);
+    over.forEach((key, value) {
+      final current = result[key];
+      result[key] = value is Map && current is Map
+          ? _merge(Map<String, dynamic>.from(current),
+              Map<String, dynamic>.from(value))
+          : value;
+    });
+    return result;
   }
 
   /// A layer above changed its theme or language (a host brightness or
@@ -451,6 +723,13 @@ class _ViewWidgetState extends State<_ViewWidget> {
       execute: (action, hook) => scope.actionHandler.execute(action, scope),
     );
 
+    // A page shown within its application starts as it does when the
+    // application runs on its own: its initial state fills only keys the
+    // application's state does not hold, and its own lifecycle runs after the
+    // application's (§2.13.1).
+    final page = _page;
+    if (page != null) _pageRunner = _seedPage(page, scope);
+
     // Scheduled as a microtask, not a post-frame callback.
     //
     // A hook must not run during build (it writes state), but waiting for the
@@ -460,6 +739,8 @@ class _ViewWidgetState extends State<_ViewWidget> {
     scheduleMicrotask(() async {
       if (!mounted) return;
       await _runner!.mount();
+      if (!mounted) return;
+      await _pageRunner?.mount();
     });
   }
 
@@ -467,6 +748,14 @@ class _ViewWidgetState extends State<_ViewWidget> {
   /// or a screen that closed left its subscription running, so the node kept
   /// streaming to a view that no longer exists.
   void _disposeDefinitionLifecycle() {
+    final page = _pageRunner;
+    _pageRunner = null;
+    if (page != null) unawaited(page.unmount());
+    for (final entry in _history.reversed) {
+      final below = entry.runner;
+      if (below != null) unawaited(below.unmount());
+    }
+    _history.clear();
     final runner = _runner;
     if (runner == null) return;
     _runner = null;
@@ -474,6 +763,9 @@ class _ViewWidgetState extends State<_ViewWidget> {
   }
 
   LifecycleRunner? _runner;
+
+  /// The lifecycle of the page `view.route` names, beside the application's.
+  LifecycleRunner? _pageRunner;
   ValueListenable<bool>? _pageActive;
 
   @override
@@ -493,11 +785,15 @@ class _ViewWidgetState extends State<_ViewWidget> {
   void _onPageActivityChanged() {
     final runner = _runner;
     if (runner == null) return;
-    unawaited((_pageActive?.value ?? true) ? runner.resume() : runner.pause());
+    final active = _pageActive?.value ?? true;
+    unawaited(active ? runner.resume() : runner.pause());
+    final page = _pageRunner;
+    if (page != null) unawaited(active ? page.resume() : page.pause());
   }
 
   @override
   void dispose() {
+    _refreshTimer?.cancel();
     _pageActive?.removeListener(_onPageActivityChanged);
     // The view had no dispose at all, which is why an embedded definition
     // could start a subscription and never release it: the tile went away and

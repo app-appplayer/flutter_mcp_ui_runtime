@@ -191,6 +191,8 @@ class RenderContext {
     bool themeEmbedderFirst = false,
     bool i18nEmbedderFirst = false,
     String embedKey = '',
+    bool Function(String action, String route, Map<String, dynamic> params)?
+        navigationHandler,
   }) {
     // A fresh StateManager is what makes the isolation real; sharing the
     // embedder's would let bindings on either side read the other's tree.
@@ -219,6 +221,8 @@ class RenderContext {
       parentId: parentId,
       buildContext: buildContext,
       engine: engine,
+      // The embedded definition's own navigation (its view's routing), never
+      // the embedder's: a move inside it must not move the screen around it.
       navigationHandler: navigationHandler,
       resourceHandler: resourceHandler,
       // Deliberately NOT inheriting localVariables: they are the embedder's.

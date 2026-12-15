@@ -121,6 +121,29 @@ class ThemeManager with ChangeNotifier, PresentationLayer<ThemeManager> {
     notifyListeners();
   }
 
+  /// Replaces an embedded layer's own theme — the page an embedded
+  /// application moved to brings its own `theme` over the application's
+  /// (02 §2.13.1). Null = the layer declares none. No effect on a top layer.
+  void setLayerTheme(Map<String, dynamic>? theme) {
+    if (_layerParent == null) return;
+    if (theme == null) {
+      _ownDefinition = null;
+      _enforce = false;
+      _modeBinding = null;
+      _ownMode = null;
+    } else {
+      _reportRetiredRoles(theme);
+      final own = ThemeDefinition.fromJson(theme);
+      _ownDefinition = own;
+      _enforce = own.enforce;
+      _modeBinding = _modeBindingPath(own.mode);
+      _ownMode = _modeBinding == null ? own.mode : null;
+    }
+    _rebuildLayer();
+    _invalidateSchemeCache();
+    notifyListeners();
+  }
+
   /// Resolves an embedded layer's tokens for both modes: the layer above,
   /// then this layer's own, then each enforcing layer above, lowest first so
   /// the highest wins.
