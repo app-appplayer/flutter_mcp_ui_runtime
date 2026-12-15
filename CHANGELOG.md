@@ -1,3 +1,33 @@
+## [0.9.8] - 2026-12-16
+
+### Fixed
+- `theme.fonts` (spec 05 §5.17) is applied. Each family's `weights` files
+  load through the same asset resolver as every `AssetRef` (and `http(s)` by
+  GET) under an engine family name that carries the file references, so two
+  documents' same-named families stay apart. Text naming the family — inline
+  `style`, typography roles, `ThemeData.textTheme` — draws with it, with the
+  declared `fallbacks` after it and `variableAxes` set from the weight
+  (`wght` follows `fontWeight`, other axes their default). An embedded
+  layer's family comes from its own theme, else the layer above.
+- `fontFamily` as a list (§5.4.2) is the family and its fallback chain; it
+  used to fail the text style.
+- A typography role's `fontFamily` reaches `variant` text; it was dropped.
+- `numberField` keeps what is typed: `-` no longer empties the field and `3`
+  no longer turns into `3.0` while typing. Text that is not a number yet
+  leaves the binding unchanged; leaving the field shows the display form; a
+  value changed from outside replaces the text.
+- `numberField` with `decimalPlaces: 0` shows `200`, not `200.0`, and its
+  stepper writes integers; typed and stepped values are rounded to
+  `decimalPlaces`.
+- `otpInput` takes a bound value changed from outside — clearing the binding
+  clears the cells — and runs `onComplete` once when the code fills, not
+  again for each key pressed on a full code. A key pressed on a filled cell
+  replaces its character, and every cell write leaves the caret after it.
+
+### Removed
+- The internal `FontManager` placeholder (`src/theme/font_manager.dart`, not
+  exported): it loaded nothing yet reported fonts as loaded.
+
 ## [0.9.7] - 2026-12-15
 
 ### Added

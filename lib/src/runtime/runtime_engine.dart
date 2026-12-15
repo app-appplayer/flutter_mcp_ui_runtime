@@ -1488,7 +1488,10 @@ class RuntimeEngine with ChangeNotifier {
     _actionHandler = ActionHandler()..navigatorKey = navigatorKey;
     _stateManager = StateManager();
     _entrySession = EntrySession(stateManager: _stateManager);
-    _themeManager = ThemeManager.scoped();
+    _themeManager = ThemeManager.scoped()
+      // Font files resolve like every other AssetRef, through the resolver
+      // the host wires (read at load time, so a later assignment counts).
+      ..fontAssetSource = () => assetResolver;
     _computedManager = ComputedManager(
       stateManager: _stateManager,
       bindingEngine: _bindingEngine,

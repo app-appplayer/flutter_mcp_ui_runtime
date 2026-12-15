@@ -5,6 +5,8 @@ import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart';
 import '../presentation/presentation_layer.dart';
 import '../utils/mcp_logger.dart';
 import '../state/state_manager.dart';
+import '../assets/asset_resolver.dart';
+import 'font_registry.dart';
 import 'theme_builder.dart';
 
 /// Theme manager for the DSL theme block.
@@ -62,6 +64,7 @@ class ThemeManager with ChangeNotifier, PresentationLayer<ThemeManager> {
     _layerParent = parent;
     _embedderFirst = embedderFirst;
     _stateManager = stateManager;
+    _ownFonts = _fontsOf(theme);
     if (theme != null) {
       _reportRetiredRoles(theme);
       final own = ThemeDefinition.fromJson(theme);
@@ -126,6 +129,7 @@ class ThemeManager with ChangeNotifier, PresentationLayer<ThemeManager> {
   /// (02 §2.13.1). Null = the layer declares none. No effect on a top layer.
   void setLayerTheme(Map<String, dynamic>? theme) {
     if (_layerParent == null) return;
+    _ownFonts = _fontsOf(theme);
     if (theme == null) {
       _ownDefinition = null;
       _enforce = false;
@@ -357,6 +361,7 @@ class ThemeManager with ChangeNotifier, PresentationLayer<ThemeManager> {
 
   /// Set the theme from a JSON map (1.3 — 14 domains).
   void setTheme(Map<String, dynamic> theme) {
+    _ownFonts = _fontsOf(theme);
     _reportRetiredRoles(theme);
     final def = ThemeDefinition.fromJson(theme);
     setThemeDefinition(def);
@@ -480,6 +485,7 @@ class ThemeManager with ChangeNotifier, PresentationLayer<ThemeManager> {
 
   /// Reset to defaults.
   void resetTheme() {
+    _ownFonts = null;
     _definition = ThemeDefinition.defaultLight();
     _themeData = _definition.toJson();
     _themeMode = 'system';
@@ -493,6 +499,7 @@ class ThemeManager with ChangeNotifier, PresentationLayer<ThemeManager> {
 
   /// Test-only reset.
   void reset() {
+    _ownFonts = null;
     _definition = ThemeDefinition.defaultLight();
     _themeData = _definition.toJson();
     _themeMode = 'system';
@@ -651,7 +658,7 @@ class ThemeManager with ChangeNotifier, PresentationLayer<ThemeManager> {
 
   /// Resolved [TextStyle] for an M3 typography role.
   TextStyle? getTextStyleValue(String role) =>
-      _buildTextStyle(getTextStyle(role));
+      applyFonts(_buildTextStyle(getTextStyle(role)));
 
   /// Spacing token (`xxs`/`xs`/`sm`/`md`/`lg`/`xl`/`2xl`/`3xl`/`4xl`).
   num? getSpacing(String key) => getThemeValue('spacing.$key') as num?;
@@ -679,6 +686,94 @@ class ThemeManager with ChangeNotifier, PresentationLayer<ThemeManager> {
   double? getElevationValue(String key) => getElevation(key)?.toDouble();
 
   // ---------------------------------------------------------------------------
+  // Fonts — `theme.fonts` (05 §5.17)
+  // ---------------------------------------------------------------------------
+
+  /// This layer's own `theme.fonts`, as its document declares it.
+  /// `ThemeDefinition` carries no fonts, so the map is kept beside it.
+  Map<String, dynamic>? _ownFonts;
+
+  AssetResolver Function()? _fontAssetSource;
+
+  /// Where this layer reads font files from. Set by the engine on its top
+  /// layer; an embedded layer reads through the layer above.
+  set fontAssetSource(AssetResolver Function()? source) =>
+      _fontAssetSource = source;
+
+  AssetResolver get _fontAssets {
+    final own = _fontAssetSource;
+    if (own != null) return own();
+    final parent = _layerParent;
+    return parent == null ? AssetResolver.builtin : parent._fontAssets;
+  }
+
+  static Map<String, dynamic>? _fontsOf(Map<String, dynamic>? theme) {
+    final fonts = theme?['fonts'];
+    return fonts is Map ? Map<String, dynamic>.from(fonts) : null;
+  }
+
+  /// The declaration of [family] from the nearest layer that declares it —
+  /// this layer, then the layers above — or null when none does.
+  ResolvedFont? fontFor(String family) {
+    final declaration = FontDeclaration.fromJson(_ownFonts?[family]);
+    if (declaration != null) {
+      return ResolvedFont(
+        engineFamily: declaration.engineFamily(family),
+        declaration: declaration,
+      );
+    }
+    return _layerParent?.fontFor(family);
+  }
+
+  /// [style] drawn with the fonts this layer's chain declares: the family
+  /// mapped to its engine name (its files start loading on first use), the
+  /// declared fallbacks appended, and variable axes set from the weight.
+  /// A family no layer declares is left as written.
+  TextStyle? applyFonts(TextStyle? style) {
+    if (style == null) return null;
+    final family = style.fontFamily;
+    if (family == null) return style;
+    final font = fontFor(family);
+    if (font == null) return style;
+    FontRegistry.instance.ensureLoaded(font, _fontAssets);
+    final declaration = font.declaration;
+    final weight = style.fontWeight?.value ?? 400;
+    return style.copyWith(
+      fontFamily: font.engineFamily,
+      fontFamilyFallback: declaration.fallbacks.isEmpty
+          ? style.fontFamilyFallback
+          : <String>[...?style.fontFamilyFallback, ...declaration.fallbacks],
+      fontVariations: declaration.axes.isEmpty
+          ? style.fontVariations
+          : <FontVariation>[
+              for (final axis in declaration.axes)
+                FontVariation(axis.tag, axis.valueFor(weight)),
+            ],
+    );
+  }
+
+  TextTheme _applyFontsToTextTheme(TextTheme t) {
+    TextStyle? f(TextStyle? s) => applyFonts(s);
+    return t.copyWith(
+      displayLarge: f(t.displayLarge),
+      displayMedium: f(t.displayMedium),
+      displaySmall: f(t.displaySmall),
+      headlineLarge: f(t.headlineLarge),
+      headlineMedium: f(t.headlineMedium),
+      headlineSmall: f(t.headlineSmall),
+      titleLarge: f(t.titleLarge),
+      titleMedium: f(t.titleMedium),
+      titleSmall: f(t.titleSmall),
+      bodyLarge: f(t.bodyLarge),
+      bodyMedium: f(t.bodyMedium),
+      bodySmall: f(t.bodySmall),
+      labelLarge: f(t.labelLarge),
+      labelMedium: f(t.labelMedium),
+      labelSmall: f(t.labelSmall),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
   // Flutter ThemeData
   // ---------------------------------------------------------------------------
 
@@ -697,7 +792,8 @@ class ThemeManager with ChangeNotifier, PresentationLayer<ThemeManager> {
             : (dark
                 ? ThemeDefinition.defaultDark()
                 : ThemeDefinition.defaultLight()));
-    return McpUiThemeBuilder.build(modeDef, isDark: dark);
+    final built = McpUiThemeBuilder.build(modeDef, isDark: dark);
+    return built.copyWith(textTheme: _applyFontsToTextTheme(built.textTheme));
   }
 
   /// Spec alias.
@@ -905,7 +1001,16 @@ class ThemeManager with ChangeNotifier, PresentationLayer<ThemeManager> {
   TextStyle? _buildTextStyle(dynamic data) {
     if (data is! Map<String, dynamic>) return null;
     final size = (data['fontSize'] as num?)?.toDouble();
+    // A family or a fallback chain (05 §5.4.2), as `ThemeData.textTheme`
+    // reads it, so `variant` draws with the role's family too.
+    final family = data['fontFamily'];
+    final chain = family is List
+        ? family.whereType<String>().where((f) => f.isNotEmpty).toList()
+        : const <String>[];
     return TextStyle(
+      fontFamily:
+          family is String ? family : (chain.isEmpty ? null : chain.first),
+      fontFamilyFallback: chain.length > 1 ? chain.sublist(1) : null,
       fontSize: size,
       fontWeight: _parseFontWeight(data['fontWeight']),
       letterSpacing: (data['letterSpacing'] as num?)?.toDouble(),

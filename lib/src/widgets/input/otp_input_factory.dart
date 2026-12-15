@@ -25,8 +25,8 @@ class OtpInputFactory extends WidgetFactory {
     final autofill = context.resolve<bool?>(properties['autofill']) ?? true;
     // Canonical `onComplete`; `autoSubmit` is the older spelling and
     // still works.
-    final autoSubmit = actionOf(
-        properties['onComplete'] ?? properties['autoSubmit'], context);
+    final autoSubmit =
+        actionOf(properties['onComplete'] ?? properties['autoSubmit'], context);
     final onChange = actionOf(properties['onChange'], context);
 
     final current = binding != null
@@ -55,10 +55,10 @@ class OtpInputFactory extends WidgetFactory {
       onChanged: (value) {
         if (binding != null) context.setValue(binding, value);
         emit(onChange, value);
-        // Fires once the last cell is filled, so the common case needs no
-        // separate button.
-        if (value.length == length) emit(autoSubmit, value);
       },
+      // Fires once the last cell is filled, so the common case needs no
+      // separate button.
+      onComplete: (value) => emit(autoSubmit, value),
     );
   }
 }
@@ -68,6 +68,7 @@ class _OtpField extends StatefulWidget {
     required this.length,
     required this.value,
     required this.onChanged,
+    required this.onComplete,
     required this.masked,
     required this.enabled,
     required this.numeric,
@@ -77,6 +78,7 @@ class _OtpField extends StatefulWidget {
   final int length;
   final String value;
   final ValueChanged<String> onChanged;
+  final ValueChanged<String> onComplete;
   final bool masked;
   final bool enabled;
   final bool numeric;
@@ -109,6 +111,53 @@ class _OtpFieldState extends State<_OtpField> {
 
   String get _joined => _controllers.map((c) => c.text).join();
 
+  /// Whether the code was full at the last report — `onComplete` fires on the
+  /// step from not full to full, once. Keys pressed on a full code used to
+  /// run it again for every key, and a document that submits a PIN there
+  /// spent one attempt per key.
+  late bool _full = widget.value.length >= widget.length;
+
+  /// What each cell held after the last change, to tell a key pressed on a
+  /// filled cell from a paste into an empty one.
+  late final List<String> _cells = [
+    for (final c in _controllers) c.text,
+  ];
+
+  /// Writes one cell with the caret after its character. A bare `.text`
+  /// write leaves no valid caret, and a delete from the keyboard has nothing
+  /// to act on.
+  void _setCell(int i, String ch) {
+    _controllers[i].value = TextEditingValue(
+      text: ch,
+      selection: TextSelection.collapsed(offset: ch.length),
+    );
+    _cells[i] = ch;
+  }
+
+  void _report() {
+    final value = _joined;
+    widget.onChanged(value);
+    final full = value.length == widget.length;
+    if (full && !_full) widget.onComplete(value);
+    _full = full;
+  }
+
+  /// A bound value changed from outside — a reset after a wrong code, a tool
+  /// answer — reaches the cells (§2.6.0: binding is two-way). An empty value
+  /// clears them and puts the caret back in the first cell.
+  @override
+  void didUpdateWidget(covariant _OtpField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final value = widget.value;
+    if (value == _joined) return;
+    final hadFocus = _nodes.any((n) => n.hasFocus);
+    for (var i = 0; i < widget.length; i++) {
+      _setCell(i, i < value.length ? value[i] : '');
+    }
+    _full = value.length >= widget.length;
+    if (value.isEmpty && hadFocus) _nodes[0].requestFocus();
+  }
+
   /// Distributes a pasted or autofilled string across the cells.
   ///
   /// This is the behaviour a composed row cannot have: the platform delivers
@@ -119,24 +168,36 @@ class _OtpFieldState extends State<_OtpField> {
     var i = from;
     for (final ch in chars) {
       if (i >= widget.length) break;
-      _controllers[i].text = ch;
+      _setCell(i, ch);
       i++;
     }
     final next = i.clamp(0, widget.length - 1);
     _nodes[next].requestFocus();
     setState(() {});
-    widget.onChanged(_joined);
+    _report();
   }
 
   void _onCellChanged(int index, String value) {
+    final before = _cells[index];
+    if (value.length == 2 && before.length == 1) {
+      // A key pressed on a filled cell: the new character takes the cell.
+      // Spreading the pair from here put the OLD character back and the code
+      // did not change at all.
+      final typed = value[0] == before ? value[1] : value[0];
+      _setCell(index, typed);
+      if (index < widget.length - 1) _nodes[index + 1].requestFocus();
+      _report();
+      return;
+    }
     if (value.length > 1) {
       _distribute(value, index);
       return;
     }
+    _cells[index] = value;
     if (value.isNotEmpty && index < widget.length - 1) {
       _nodes[index + 1].requestFocus();
     }
-    widget.onChanged(_joined);
+    _report();
   }
 
   KeyEventResult _onKey(int index, KeyEvent event) {
@@ -147,8 +208,8 @@ class _OtpFieldState extends State<_OtpField> {
         _controllers[index].text.isEmpty &&
         index > 0) {
       _nodes[index - 1].requestFocus();
-      _controllers[index - 1].clear();
-      widget.onChanged(_joined);
+      _setCell(index - 1, '');
+      _report();
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -178,9 +239,8 @@ class _OtpFieldState extends State<_OtpField> {
                 // meant to keep the cell to one digit. `_distribute` does
                 // that instead: whatever arrives is spread one character per
                 // cell.
-                keyboardType: widget.numeric
-                    ? TextInputType.number
-                    : TextInputType.text,
+                keyboardType:
+                    widget.numeric ? TextInputType.number : TextInputType.text,
                 inputFormatters: widget.numeric
                     ? [FilteringTextInputFormatter.digitsOnly]
                     : null,
@@ -199,8 +259,6 @@ class _OtpFieldState extends State<_OtpField> {
 
     // The platform needs one field declaring one-time-code intent; a runtime
     // without autofill support renders normally rather than failing.
-    return widget.autofill
-        ? AutofillGroup(child: row)
-        : row;
+    return widget.autofill ? AutofillGroup(child: row) : row;
   }
 }

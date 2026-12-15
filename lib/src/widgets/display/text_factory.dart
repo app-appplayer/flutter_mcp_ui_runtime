@@ -23,8 +23,7 @@ class TextWidgetFactory extends WidgetFactory {
     var value = context.resolve<String>(textValue);
 
     // Apply text transform
-    final textTransform =
-        context.resolve<String?>(properties['textTransform']);
+    final textTransform = context.resolve<String?>(properties['textTransform']);
     if (textTransform != null) {
       switch (textTransform) {
         case 'uppercase':
@@ -43,8 +42,7 @@ class TextWidgetFactory extends WidgetFactory {
 
     // Resolve `variant` first (M3 typography role) so it can act as the
     // base TextStyle. Inline `style` then layers on top via `merge`.
-    final variantValue =
-        context.resolve(properties['variant']) as String?;
+    final variantValue = context.resolve(properties['variant']) as String?;
     final variantStyle = _resolveVariantStyle(variantValue, context);
     final inlineStyle = _parseTextStyle(
         properties[core.PropertyKeys.style], context,
@@ -76,17 +74,20 @@ class TextWidgetFactory extends WidgetFactory {
     if (mergedStyle?.color == null) {
       final resolved = context.themeManager.getColorValue('onSurface');
       if (resolved != null) {
-        mergedStyle = (mergedStyle ?? const TextStyle())
-            .copyWith(color: resolved);
+        mergedStyle =
+            (mergedStyle ?? const TextStyle()).copyWith(color: resolved);
       }
     }
+
+    // Draw with the fonts the theme chain declares (05 §5.17).
+    mergedStyle = context.themeManager.applyFonts(mergedStyle);
 
     // Resolve shader-fill: Phase 1.B `style.shader` (Gradient ref).
     // When set we wrap with `ShaderMask` so the gradient covers the
     // glyph bounds at paint time. The base TextStyle's `color` is
     // ignored (white srcIn — the mask provides the colour).
-    final inlineStyleMap = _coerceStyleMap(
-        properties[core.PropertyKeys.style], context);
+    final inlineStyleMap =
+        _coerceStyleMap(properties[core.PropertyKeys.style], context);
     final shaderSpec = inlineStyleMap?['shader'];
     final Gradient? gradient = shaderSpec is Map
         ? BoxDecorationResolver.resolveGradient(shaderSpec, context, this)
@@ -130,9 +131,10 @@ class TextWidgetFactory extends WidgetFactory {
           ? TextScaler.linear(
               readDimension(properties['textScaleFactor'], context) ?? 1.0)
           : null,
-      semanticsLabel:
-          context.resolve(properties['semanticsLabel']) as String? ??
-              context.resolve(properties['ariaLabel'] ?? properties['aria-label']) as String?,
+      semanticsLabel: context.resolve(properties['semanticsLabel'])
+              as String? ??
+          context.resolve(properties['ariaLabel'] ?? properties['aria-label'])
+              as String?,
     );
 
     if (gradient != null) {
@@ -192,9 +194,16 @@ class TextWidgetFactory extends WidgetFactory {
       final resolvedColor = context.resolve(colorValue);
       final parsedColor = parseColor(resolvedColor, context);
 
+      // `fontFamily` is a family or a fallback chain (05 §5.4.2): the
+      // first entry is the family, the rest its fallbacks.
+      final family =
+          context.resolve<dynamic>(style[core.PropertyKeys.fontFamily]);
+      final chain = family is List
+          ? family.whereType<String>().where((f) => f.isNotEmpty).toList()
+          : const <String>[];
+
       return TextStyle(
-        fontSize:
-            readDimension(style[core.PropertyKeys.fontSize], context),
+        fontSize: readDimension(style[core.PropertyKeys.fontSize], context),
         fontWeight: _parseFontWeight(
             context.resolve(style[core.PropertyKeys.fontWeight])),
         fontStyle: _parseFontStyle(context.resolve(style['fontStyle'])),
@@ -203,17 +212,19 @@ class TextWidgetFactory extends WidgetFactory {
         wordSpacing: readDimension(style['wordSpacing'], context),
         height: readLineHeight(style, context, fontSize: fontSize),
         decoration: _parseTextDecoration(context.resolve(style['decoration'])),
-        decorationColor: parseColor(context.resolve(style['decorationColor']), context),
+        decorationColor:
+            parseColor(context.resolve(style['decorationColor']), context),
         decorationStyle: _parseTextDecorationStyle(
             context.resolve(style['decorationStyle'])),
         decorationThickness:
             readDimension(style['decorationThickness'], context),
         fontFamily:
-            context.resolve(style[core.PropertyKeys.fontFamily]) as String?,
+            family is String ? family : (chain.isEmpty ? null : chain.first),
+        fontFamilyFallback: chain.length > 1 ? chain.sublist(1) : null,
         fontFeatures: _parseFontFeatures(style['fontFeatures']),
         shadows: _parseShadows(style['shadows'], context),
-        backgroundColor: parseColor(
-            context.resolve(style['backgroundColor']), context),
+        backgroundColor:
+            parseColor(context.resolve(style['backgroundColor']), context),
       );
     }
 
@@ -396,7 +407,8 @@ class TextWidgetFactory extends WidgetFactory {
       if (shadow is Map<String, dynamic>) {
         final offset = shadow['offset'] as Map<String, dynamic>?;
         return Shadow(
-          color: parseColor(context.resolve(shadow['color']), context) ?? Colors.black,
+          color: parseColor(context.resolve(shadow['color']), context) ??
+              Colors.black,
           offset: offset != null
               ? Offset(
                   readDimension(offset['x'], context) ?? 0,
@@ -448,10 +460,9 @@ class _DropCapText extends StatelessWidget {
     // takes precedence; otherwise the first user-perceived character
     // (handles emoji + combining marks via the `characters` package
     // shipped with Flutter).
-    final cap =
-        glyphOverride != null && glyphOverride!.isNotEmpty
-            ? glyphOverride!
-            : (text.runes.isEmpty ? '' : String.fromCharCode(text.runes.first));
+    final cap = glyphOverride != null && glyphOverride!.isNotEmpty
+        ? glyphOverride!
+        : (text.runes.isEmpty ? '' : String.fromCharCode(text.runes.first));
     final rest = glyphOverride != null && glyphOverride!.isNotEmpty
         ? text
         : text.substring(cap.length);
