@@ -140,14 +140,14 @@ packages:
       path: "../../../flutter_mcp_ui_core"
       relative: true
     source: path
-    version: "0.7.0"
+    version: "0.7.7"
   flutter_mcp_ui_runtime:
     dependency: "direct main"
     description:
       path: "../.."
       relative: true
     source: path
-    version: "0.9.0"
+    version: "0.10.0"
   flutter_plugin_android_lifecycle:
     dependency: transitive
     description:
@@ -282,10 +282,10 @@ packages:
     dependency: transitive
     description:
       name: mcp_bundle
-      sha256: "571a390b4918d8f165c450c3f0b84d959b3b0fc513320ec46b00b2c2f4cfbd3c"
+      sha256: fddd4cfbd9ebfb17120daf5d2589ec1794f48a473b92199df52b6277002be8b7
       url: "https://pub.dev"
     source: hosted
-    version: "0.4.14"
+    version: "0.4.17"
   meta:
     dependency: transitive
     description:
