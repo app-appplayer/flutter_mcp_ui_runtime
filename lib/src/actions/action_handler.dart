@@ -50,6 +50,17 @@ Map<String, dynamic>? _callbackOf(dynamic raw) {
 
 class ActionHandler {
   final Map<String, ActionExecutor> _executors = {};
+
+  /// Counts every change of a permission's status, across the permission
+  /// managers a new declaration replaces, so what shows
+  /// `{{permissions.<name>.status}}` can redraw (spec 08 §8.4.5).
+  final ValueNotifier<int> permissionStatusRevision = ValueNotifier<int>(0);
+
+  void _followStatusOf(ClientActionHandler handler) {
+    handler.permissionManager.statusRevision
+        .addListener(() => permissionStatusRevision.value++);
+  }
+
   final Map<String, Function> _toolExecutors = {};
 
   /// Actions still waiting on a result, by cancellation id (§4.15).
@@ -123,6 +134,7 @@ class ActionHandler {
 
     // v1.1 Client action executors
     final clientHandler = ClientActionHandler(null);
+    _followStatusOf(clientHandler);
     final clientExecutor = ClientActionExecutorWrapper(clientHandler);
     for (final actionType in ClientActionTypes.all) {
       _executors[actionType] = clientExecutor;
@@ -152,6 +164,7 @@ class ActionHandler {
     // the sub-operation from `action['action']`. Flat legacy
     // `permission.revoke` key remains for backward compatibility.
     final permissionExecutor = PermissionRevokeActionExecutor();
+    permissionExecutor._actionHandler = this;
     _executors['permission'] = permissionExecutor;
     _executors['permission.revoke'] = permissionExecutor;
 
@@ -211,6 +224,12 @@ class ActionHandler {
     _toolExecutors.remove(toolName);
   }
 
+  /// The channel manager the channel actions run on; null until one is set.
+  ChannelManager? get channelManager {
+    final executor = _executors['channel.start'];
+    return executor is ChannelActionExecutor ? executor.channelManager : null;
+  }
+
   /// Set the channel manager for v1.1 channel actions
   void setChannelManager(ChannelManager manager) {
     final executor = _executors['channel.start'];
@@ -229,10 +248,28 @@ class ActionHandler {
   void setPermissionsConfig(PermissionsConfig? config) {
     if (config == null) return;
     final previousTrust = permissionManager?.trustLevel;
+    final previousPrompt = permissionManager?.promptHandler;
+    final previousGrants =
+        permissionManager?.grantedPermissions ?? const <String>{};
+    final previousServer = permissionManager?.serverId;
     final clientHandler = ClientActionHandler(config);
     if (previousTrust != null) {
       clientHandler.permissionManager.trustLevel = previousTrust;
     }
+    // What the host answers prompts with, and what the host granted, are
+    // the host's, not the document's.
+    if (previousPrompt != null) {
+      clientHandler.permissionManager.registerPromptHandler(previousPrompt);
+    }
+    for (final granted in previousGrants) {
+      clientHandler.permissionManager.grant(granted);
+    }
+    // Whose decisions these are does not change with the declaration.
+    if (previousServer != null) {
+      clientHandler.permissionManager.setServerId(previousServer);
+    }
+    _followStatusOf(clientHandler);
+    permissionStatusRevision.value++;
     final clientExecutor = ClientActionExecutorWrapper(clientHandler);
     for (final actionType in ClientActionTypes.all) {
       _executors[actionType] = clientExecutor;
@@ -2233,6 +2270,13 @@ class ClientActionExecutorWrapper extends ActionExecutor {
 class ChannelActionExecutor extends ActionExecutor {
   static final _logger = MCPLogger('ChannelActionExecutor');
 
+  static ActionResult _refused(String channel, ChannelRefused refused) =>
+      ActionResult.error(
+        refused.message,
+        errorCode: refused.code,
+        errorDetails: <String, dynamic>{'channel': channel},
+      );
+
   /// External channel manager reference, set by runtime engine
   ChannelManager? channelManager;
 
@@ -2296,6 +2340,9 @@ class ChannelActionExecutor extends ActionExecutor {
     try {
       switch (op) {
         case 'start':
+          final refused =
+              await manager.admit(channelName, surface: context.buildContext);
+          if (refused != null) return _refused(channelName, refused);
           await manager.startChannel(channelName);
           _logger.debug('Channel started: $channelName');
           return ActionResult.success();
@@ -2306,12 +2353,20 @@ class ChannelActionExecutor extends ActionExecutor {
           return ActionResult.success();
 
         case 'toggle':
+          if (!manager.isActive(channelName)) {
+            final refused =
+                await manager.admit(channelName, surface: context.buildContext);
+            if (refused != null) return _refused(channelName, refused);
+          }
           await manager.toggleChannel(channelName);
           _logger.debug('Channel toggled: $channelName');
           return ActionResult.success();
 
         case 'restart':
           await manager.stopChannel(channelName);
+          final refused =
+              await manager.admit(channelName, surface: context.buildContext);
+          if (refused != null) return _refused(channelName, refused);
           await manager.startChannel(channelName);
           _logger.debug('Channel restarted: $channelName');
           return ActionResult.success();
@@ -2799,6 +2854,7 @@ class IdentityActionExecutor extends ActionExecutor {
 /// Executes permission revoke actions (v1.1)
 class PermissionRevokeActionExecutor extends ActionExecutor {
   static final _logger = MCPLogger('PermissionRevokeActionExecutor');
+  ActionHandler? _actionHandler;
 
   @override
   Future<ActionResult> execute(
@@ -2847,8 +2903,18 @@ class PermissionRevokeActionExecutor extends ActionExecutor {
           'Permission type is required for revoke action');
     }
 
+    // The grant itself is withdrawn first (spec 08 §8.7): stored grants are
+    // cleared, running actions under it end refused, and channels that run
+    // under it stop. The state write below then redraws what shows a status.
+    final manager = _actionHandler?.permissionManager;
+    final channels = _actionHandler?.channelManager;
     for (final permission in permissions) {
       _logger.debug('Revoking permission: $permission');
+      if (manager != null) {
+        await manager.revokePermission(permission);
+        await channels
+            ?.stopChannelsRequiring(manager.canonicalName(permission));
+      }
       // Update permission state binding
       context.setValue('permissions.$permission.status', 'revoked');
     }

@@ -1,3 +1,43 @@
+## [0.10.1] - 2026-12-22
+
+### Added
+- A page's own `permissions` declaration governs the client actions fired from it (spec 08 §8.4.2). A page reached through a route keeps its declaration; it was dropped, and only the declaration of the root definition applied. Each category the page declares is the page's, each one it leaves out is the application's. `PageDefinition.permissions` carries it, `PermissionsConfig.inEffect` combines the two, and `PermissionManager.checkAndPrompt` · `checkOnly` · `isPathAllowed` · `isDomainAllowed` · `isCommandAllowed` take the page's declaration as `page`.
+- A permission declaration written as the specification shows it is read: the nested form (`{"file": {"read": {...}}}`), the field names `paths`, `extensions`, `domains`, `commands` and `methods`, a `maxSize` with a unit (`"10MB"`, powers of 1024; `FilePermissionConfig.parseByteSize`), `system.notification`, and a `system.info` list. Such a declaration was read as declaring nothing, so its actions failed with `PERMISSION_DENIED`. The dotted (`"file.read"`) and short (`fileRead`) spellings and the `allowed*` field names read as before.
+- `client.writeFile` and `client.saveFile` write `encoding: base64` content as its bytes, so bytes read with `encoding: base64` are written back unchanged (spec 04 §4.12.3). `append: true` adds the bytes to the end of the file.
+- `ResourceResult.errorCode`: a `client://` read or write refused in a browser carries `UNSUPPORTED` (spec 08 §8.2.5); it carried a message only.
+
+### Changed (to what the specification states)
+- A channel is held to its category where the declaration in effect declares it (spec 08 §8.6.2): `client.watchFile` and `client.watchDirectory` to the `file.read` paths, `client.websocket` to the `network.websocket` hosts. A channel the declaration does not admit, or whose category the user denied or revoked, stays `disconnected`, its `onError` fires with `PERMISSION_DENIED` and the `channel` action that asked for the start fails with it. A start asked for by a `channel` action prompts the user when the category waits for consent; a channel starting on its own does not start until the consent is given. A document that declares nothing for the category runs its channels as before, at any trust level. A page-scoped channel is held to its page's declaration laid over the application's.
+- A page that declares a permission category is held to its own declaration of it. An action the application's declaration admitted and the page's does not is refused with `PERMISSION_DENIED`; before, the page's declaration was not read.
+- A `system.info` declaration that lists items (`["platform", "memory"]`) hands back those items only from `client.getSystemInfo`. `true` covers every item as before.
+- An encoding name the host does not know fails with `UNSUPPORTED` on `client.readFile`, `client.writeFile` and `client.saveFile`; it was read and written as UTF-8. The names are `utf-8` · `utf8`, `latin1` · `iso-8859-1`, `ascii` · `us-ascii`, and `base64`.
+- `client.writeFile` with `encoding: base64` writes the decoded bytes; it wrote the base64 text. Content its encoding cannot carry fails with `INVALID_CONTENT` and writes nothing.
+- A `maxSize` that is not a size throws a `FormatException` when the declaration is read.
+
+### Fixed
+- A declared file extension matches with or without its leading dot and in any case; `json` did not match a `.json` file.
+- `{{permissions.<name>.status}}` reads the permission's status (spec 08 §8.4.5) as an action under it would meet it on that page — `granted`, `denied`, `pending`, `revoked`, `unavailable` — and redraws when the status changes. It read `false`, and inside a sentence or a comparison (`"File access: {{permissions.file.read.status}}"`) it read nothing.
+- `{{permissions.<name>}}` reads whether the declaration in effect declares the permission; a `file.read` declared for some paths read `false`. A path under `permissions` that names no permission (`permissions.canEdit`) is the document's own state again; it read `false`.
+- `permission` / `revoke` withdraws the grant (spec 08 §8.7); it only wrote the word `revoked` into state. The grants stored for the permission are cleared, a grant the host gave is withdrawn, the next action or channel start under it asks the user again and stays `PERMISSION_DENIED` until the user grants it, an action running under it answers `PERMISSION_DENIED` at the revocation, and a channel running under it (`client.watchFile` under `file.read`) stops with its `onDisconnect`.
+- A channel's `onError` receives `event.message`, `event.channel` and, for a refused start, `event.code`.
+- `client.websocket` connects in a browser (it used `dart:io` alone and could not).
+- `onConnect` of a `client.websocket` channel fires once the socket is open. It fired as soon as the start returned, also when the connection could not be made; the failed connection is now reported through `onError`, and with `autoReconnect: false` it fails the start.
+- A channel that cannot start reports it through `onError` and no longer leaves an unhandled error or keeps the channels declared after it from being set up. `event.code` is `UNSUPPORTED` when the host cannot run the channel.
+- In a browser, file and command actions and file watches answer `UNSUPPORTED` without a permission prompt first.
+- `client.listFiles` on a declared path is no longer refused when the `file.read` declaration names `extensions` (a directory has none); the listing shows the files of the declared extensions and every directory.
+- The stored permission decisions are read when a status, a prompt or a channel first needs them; constructing a runtime reads no store.
+- A prompt handler the host registered, the grants the host gave and the server the decisions are scoped to are kept when a document's declaration is installed.
+- `maxSize` is held against the bytes a write carries: text under its encoding, the bytes base64 content encodes, or the bytes themselves. It was held against the number of characters.
+- A consent stored for one path or host admits a channel on that path or host only.
+- `PermissionManager.setServerId` reads the decisions of that server; a status is never answered from another server's decisions.
+
+### Added (host API)
+- `PermissionStorage.clearEveryServer()` clears every decision stored on the device, whichever server it was stored for — for a host on a device several accounts share. A running `PermissionManager` drops what it holds with it.
+- `PermissionManager.recordDecision(permission, decision, {scope})` records a decision the host took from the user on its own surface; it stands as one given in the runtime's prompt. `PermissionManager.hostCannotDo`, `PermissionManager.statusOf`, `isRevoked`, `revocations`, `statusRevision`, `ready`, `canonicalName`, `promptHandler`, `serverId`, `channelRefusal`, `admitChannel`; `PermissionStorage.serverId`. `PermissionManager.grant` ends a revocation.
+- `PermissionsConfig.websocket` (`network.websocket`, `{"domains": [...]}`), `PermissionChecker.checkWebSocket`, `checkChannel` and `config`.
+- `ChannelManager.startRefusal`, `stopChannelsRequiring`, `ChannelRefused`; `admit(channelId, surface:)` decides a start ahead of it, asking the user on the surface, and answers a `ChannelRefused` when the channel may not start; `declareOnPage` records the declaration of the page that declares a channel. `ClientPermissions.getChannelPermission`.
+- `ActionHandler.channelManager` and `permissionStatusRevision`; `StateManager.touch`.
+
 ## [0.10.0] - 2026-12-22
 
 ### Added

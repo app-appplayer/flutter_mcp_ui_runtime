@@ -4,6 +4,8 @@
 /// to ensure secure client action execution.
 library permission_checker;
 
+import 'dart:convert';
+
 import 'package:path/path.dart' as p;
 
 import '../models/ui_definition.dart';
@@ -14,6 +16,22 @@ class PermissionChecker {
   final PermissionsConfig? _config;
 
   PermissionChecker(this._config);
+
+  /// The declaration this checker weighs against.
+  PermissionsConfig? get config => _config;
+
+  /// Whether [extension] (as `p.extension` returns it, `.json`) is one of
+  /// [allowed]. A declaration names an extension with or without its dot and
+  /// in any case — `json`, `.json` and `JSON` are the same extension.
+  static bool extensionListed(String extension, List<String> allowed) {
+    String bare(String value) {
+      final lower = value.trim().toLowerCase();
+      return lower.startsWith('.') ? lower.substring(1) : lower;
+    }
+
+    final wanted = bare(extension);
+    return allowed.any((item) => bare(item) == wanted);
+  }
 
   /// Check if a file read operation is allowed
   PermissionResult checkFileRead(String path) {
@@ -33,7 +51,7 @@ class PermissionChecker {
     if (config.allowedExtensions != null &&
         config.allowedExtensions!.isNotEmpty) {
       final ext = p.extension(path).toLowerCase();
-      if (!config.allowedExtensions!.contains(ext)) {
+      if (!extensionListed(ext, config.allowedExtensions!)) {
         return PermissionResult.denied(
           'File extension "$ext" not in allowed list',
         );
@@ -43,6 +61,21 @@ class PermissionChecker {
     return PermissionResult.allowed(
       requiresConfirmation: config.requireConfirmation ?? false,
     );
+  }
+
+  /// Check if a directory may be read — listed or watched. A directory has
+  /// no extension to hold against the declared ones: the paths decide, and
+  /// the declared extensions decide which of its files are shown.
+  PermissionResult checkDirectoryRead(String path) {
+    final declared = _config?.fileRead;
+    if (declared == null) {
+      return PermissionResult.denied('File read permission not configured');
+    }
+    final result = _validatePath(path, declared.allowedPaths);
+    return result.allowed
+        ? PermissionResult.allowed(
+            requiresConfirmation: declared.requireConfirmation ?? false)
+        : result;
   }
 
   /// Check if a file write operation is allowed
@@ -63,7 +96,7 @@ class PermissionChecker {
     if (config.allowedExtensions != null &&
         config.allowedExtensions!.isNotEmpty) {
       final ext = p.extension(path).toLowerCase();
-      if (!config.allowedExtensions!.contains(ext)) {
+      if (!extensionListed(ext, config.allowedExtensions!)) {
         return PermissionResult.denied(
           'File extension "$ext" not in allowed list',
         );
@@ -89,9 +122,51 @@ class PermissionChecker {
     if (_config?.http == null) {
       return PermissionResult.denied('HTTP permission not configured');
     }
+    return _checkHost(_config!.http!, url, method: method);
+  }
 
-    final config = _config!.http!;
+  /// Check if a WebSocket connection to [url] is allowed
+  PermissionResult checkWebSocket(String url) {
+    if (_config?.websocket == null) {
+      return PermissionResult.denied('WebSocket permission not configured');
+    }
+    return _checkHost(_config!.websocket!, url);
+  }
 
+  /// What a channel of [channelType] is weighed by before it starts (spec 08
+  /// §8.1): a file watch by `file.read` over its path, a system monitor by
+  /// `system.info`, a WebSocket by `network.websocket` over its host. A
+  /// channel that reaches nothing of the user's needs no permission.
+  PermissionResult checkChannel(
+      String channelType, Map<String, dynamic>? params) {
+    switch (channelType) {
+      case 'client.watchFile':
+        final path = params?['path'] as String?;
+        if (path == null || path.isEmpty) {
+          return PermissionResult.denied('Path parameter required');
+        }
+        return checkFileRead(path);
+      case 'client.watchDirectory':
+        final path = params?['path'] as String?;
+        if (path == null || path.isEmpty) {
+          return PermissionResult.denied('Path parameter required');
+        }
+        return checkDirectoryRead(path);
+      case 'client.systemMonitor':
+        return checkSystemInfo();
+      case 'client.websocket':
+        final url = params?['url'] as String?;
+        if (url == null || url.isEmpty) {
+          return PermissionResult.denied('URL parameter required');
+        }
+        return checkWebSocket(url);
+      default:
+        return PermissionResult.allowed();
+    }
+  }
+
+  PermissionResult _checkHost(HttpPermissionConfig config, String url,
+      {String? method}) {
     // Parse URL to get domain
     final uri = Uri.tryParse(url);
     if (uri == null) {
@@ -255,6 +330,24 @@ class PermissionChecker {
     return PermissionResult.allowed();
   }
 
+  /// How many bytes a write carries, which is what `maxSize` limits: the
+  /// bytes themselves, the bytes base64 content encodes, or the text under
+  /// its encoding. Null when there is no content to measure.
+  static int? _bytesOf(Map<String, dynamic> params) {
+    final content = params['content'];
+    if (content == null) return null;
+    if (content is List) return content.length;
+    final text = content.toString();
+    final encoding = (params['encoding'] as String? ?? 'utf-8').toLowerCase();
+    if (encoding == 'base64') {
+      final data = text.replaceAll(RegExp(r'[=\s]'), '');
+      return data.length * 3 ~/ 4;
+    }
+    return encoding == 'utf-8' || encoding == 'utf8'
+        ? utf8.encode(text).length
+        : text.length;
+  }
+
   /// Check permission for a client action type
   PermissionResult checkAction(
     String actionType,
@@ -268,20 +361,24 @@ class PermissionChecker {
         // `readFile` action re-validates the chosen path against
         // the same allowlist before opening it.
         if (_config?.fileRead == null) {
-          return PermissionResult.denied(
-              'File read permission not configured');
+          return PermissionResult.denied('File read permission not configured');
         }
         return PermissionResult.allowed(
-          requiresConfirmation:
-              _config!.fileRead!.requireConfirmation ?? false,
+          requiresConfirmation: _config!.fileRead!.requireConfirmation ?? false,
         );
       case ClientActionTypes.readFile:
-      case ClientActionTypes.listFiles:
         final path = params['path'] as String?;
         if (path == null) {
           return PermissionResult.denied('Path parameter required');
         }
         return checkFileRead(path);
+
+      case ClientActionTypes.listFiles:
+        final path = params['path'] as String?;
+        if (path == null) {
+          return PermissionResult.denied('Path parameter required');
+        }
+        return checkDirectoryRead(path);
 
       case ClientActionTypes.writeFile:
       case ClientActionTypes.saveFile:
@@ -289,8 +386,7 @@ class PermissionChecker {
         if (path == null) {
           return PermissionResult.denied('Path parameter required');
         }
-        final content = params['content'] as String?;
-        return checkFileWrite(path, fileSize: content?.length);
+        return checkFileWrite(path, fileSize: _bytesOf(params));
 
       case ClientActionTypes.httpRequest:
         final url = params['url'] as String?;

@@ -7,6 +7,8 @@ import 'dart:convert';
 import '../../platform/host_platform.dart';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
+import 'package:path/path.dart' as p;
+import '../../permissions/permission_checker.dart';
 
 import '../../actions/action_result.dart';
 import '../../renderer/render_context.dart';
@@ -114,6 +116,10 @@ class FileActionExecutor {
       final encoding = action['encoding'] as String? ?? 'utf-8';
       final asBase64 = encoding.toLowerCase() == 'base64';
       final asBinary = action['binary'] as bool? ?? false;
+      final codec = _textEncoding(encoding);
+      if (!asBase64 && !asBinary && codec == null) {
+        return _unknownEncoding(encoding);
+      }
 
       final file = File(path);
 
@@ -179,7 +185,6 @@ class FileActionExecutor {
           'lastModified': lastModified,
         });
       } else {
-        final codec = _getEncoding(encoding);
         // UTF-8 spends up to four bytes on a character, so a byte range is
         // set on whole characters; the single-byte encodings need nothing.
         final read = codec == utf8
@@ -188,7 +193,7 @@ class FileActionExecutor {
                 offset: offset,
                 bytes: await _readRange(file, offset, length),
               );
-        final content = codec.decode(read.bytes);
+        final content = codec!.decode(read.bytes);
         return ActionResult.success(data: {
           'path': path,
           'content': content,
@@ -231,6 +236,8 @@ class FileActionExecutor {
       final encoding = action['encoding'] as String? ?? 'utf-8';
       final append = action['append'] as bool? ?? false;
       final createDirectory = action['createDirectory'] as bool? ?? true;
+      final toWrite = _bytesToWrite(content, encoding);
+      if (toWrite.error != null) return toWrite.error!;
 
       final file = File(path);
       final existedBefore = await file.exists();
@@ -243,31 +250,10 @@ class FileActionExecutor {
         }
       }
 
-      // Write content
-      if (content is List<int>) {
-        // Binary content
-        if (append && await file.exists()) {
-          final existing = await file.readAsBytes();
-          await file.writeAsBytes([...existing, ...content]);
-        } else {
-          await file.writeAsBytes(content);
-        }
-      } else {
-        // Text content
-        final textContent = content.toString();
-        if (append) {
-          await file.writeAsString(
-            textContent,
-            mode: FileMode.append,
-            encoding: _getEncoding(encoding),
-          );
-        } else {
-          await file.writeAsString(
-            textContent,
-            encoding: _getEncoding(encoding),
-          );
-        }
-      }
+      await file.writeAsBytes(
+        toWrite.bytes!,
+        mode: append ? FileMode.append : FileMode.write,
+      );
 
       final stat = await file.stat();
       return ActionResult.success(data: {
@@ -292,6 +278,12 @@ class FileActionExecutor {
       if (content == null) {
         return ActionResult.error('Content parameter is required');
       }
+
+      // Settled before the dialog opens: a save that cannot be written is
+      // refused without asking the user where to put it.
+      final toWrite =
+          _bytesToWrite(content, action['encoding'] as String? ?? 'utf-8');
+      if (toWrite.error != null) return toWrite.error!;
 
       final fileName = action['fileName'] as String?;
       final allowedExtensions = (action['allowedExtensions'] as List<dynamic>?)
@@ -324,15 +316,7 @@ class FileActionExecutor {
           await parent.create(recursive: true);
         }
 
-        if (content is List<int>) {
-          await file.writeAsBytes(content);
-        } else {
-          final encoding = action['encoding'] as String? ?? 'utf-8';
-          await file.writeAsString(
-            content.toString(),
-            encoding: _getEncoding(encoding),
-          );
-        }
+        await file.writeAsBytes(toWrite.bytes!);
 
         final stat = await file.stat();
         return ActionResult.success(data: {
@@ -350,11 +334,14 @@ class FileActionExecutor {
     }
   }
 
-  /// List files in a directory
+  /// List files in a directory. With [extensions] — the ones a `file.read`
+  /// declaration names — only the files the document may read are listed;
+  /// directories are always listed.
   Future<ActionResult> listFiles(
     Map<String, dynamic> action,
-    RenderContext context,
-  ) async {
+    RenderContext context, {
+    List<String>? extensions,
+  }) async {
     if (HostPlatform.isWeb) {
       return ActionResult.error('File listing not supported on web platform',
           errorCode: 'UNSUPPORTED');
@@ -387,8 +374,16 @@ class FileActionExecutor {
       }).toList();
 
       var files = <Map<String, dynamic>>[];
+      final declared =
+          extensions == null || extensions.isEmpty ? null : extensions;
       for (final entity in entities) {
         final stat = await entity.stat();
+        if (declared != null &&
+            stat.type != FileSystemEntityType.directory &&
+            !PermissionChecker.extensionListed(
+                p.extension(entity.path), declared)) {
+          continue;
+        }
         files.add({
           'path': entity.path,
           'name': entity.path.split(Platform.pathSeparator).last,
@@ -534,8 +529,9 @@ class FileActionExecutor {
     return mimeTypes[ext] ?? 'application/octet-stream';
   }
 
-  /// Get encoding from string name
-  Encoding _getEncoding(String name) {
+  /// The text encoding [name] names, or null when it names none this host
+  /// reads and writes.
+  static Encoding? _textEncoding(String name) {
     switch (name.toLowerCase()) {
       case 'utf-8':
       case 'utf8':
@@ -544,9 +540,47 @@ class FileActionExecutor {
       case 'iso-8859-1':
         return latin1;
       case 'ascii':
+      case 'us-ascii':
         return ascii;
       default:
-        return utf8;
+        return null;
+    }
+  }
+
+  /// An encoding name is never guessed at: text read or written under the
+  /// wrong encoding is silently different text.
+  static ActionResult _unknownEncoding(String name) => ActionResult.error(
+        'Unsupported encoding: $name',
+        errorCode: 'UNSUPPORTED',
+        errorDetails: {'encoding': name},
+      );
+
+  /// The bytes a write puts in the file: the content as bytes, base64 text
+  /// decoded (`encoding: base64`), or text under its encoding. Content that
+  /// its encoding cannot carry fails with `INVALID_CONTENT`.
+  static ({List<int>? bytes, ActionResult? error}) _bytesToWrite(
+      dynamic content, String encoding) {
+    if (content is List<int>) return (bytes: content, error: null);
+    final text = content.toString();
+    try {
+      if (encoding.toLowerCase() == 'base64') {
+        return (bytes: base64.decode(base64.normalize(text)), error: null);
+      }
+      final codec = _textEncoding(encoding);
+      if (codec == null) {
+        return (bytes: null, error: _unknownEncoding(encoding));
+      }
+      return (bytes: codec.encode(text), error: null);
+    } on Object catch (e) {
+      if (e is! FormatException && e is! ArgumentError) rethrow;
+      return (
+        bytes: null,
+        error: ActionResult.error(
+          'Content is not valid $encoding',
+          errorCode: 'INVALID_CONTENT',
+          errorDetails: {'encoding': encoding},
+        ),
+      );
     }
   }
 }

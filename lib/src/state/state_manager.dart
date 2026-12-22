@@ -57,6 +57,10 @@ class StateManager extends ChangeNotifier {
   /// Stream of state change events
   Stream<StateChangeEvent> get stream => _stateChangeController.stream;
 
+  /// Redraws what reads this state without changing it — for a value a
+  /// binding reads from the host (a permission's status) that has changed.
+  void touch() => notifyListeners();
+
   /// Get the current state
   Map<String, dynamic> get state => Map<String, dynamic>.from(_state);
 
@@ -86,7 +90,6 @@ class StateManager extends ChangeNotifier {
   Map<String, dynamic> _carryHostRoots() => <String, dynamic>{
         for (final root in _hostRoots)
           if (_state.containsKey(root)) root: _state[root],
-
       };
 
   /// Initialize state with initial values. Roots reserved by

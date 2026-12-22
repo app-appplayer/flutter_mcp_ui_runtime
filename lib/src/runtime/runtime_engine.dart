@@ -541,6 +541,23 @@ class RuntimeEngine with ChangeNotifier {
     // rather than a feature-gated concern.
     _actionHandler.setChannelManager(_channelManager);
 
+    _channelManager.startRefusal = (config, page, surface) =>
+        _actionHandler.permissionManager?.admitChannel(config,
+            page: page, surface: surface is BuildContext ? surface : null);
+
+    // `{{permissions.<name>.status}}` reads the manager in use; it is looked
+    // up on each read because a declaration replaces the manager.
+    _bindingEngine.permissionBindingResolver
+      ..initialize(_parsedUIDefinition!.permissions)
+      ..statusSource = (permission, page) =>
+          _actionHandler.permissionManager?.statusOf(permission, page: page);
+
+    // A status that changes outside a state write — a grant given in a
+    // prompt, a decision read back from the store — redraws what shows it.
+    _actionHandler.permissionStatusRevision
+      ..removeListener(_onPermissionStatusChanged)
+      ..addListener(_onPermissionStatusChanged);
+
     // v1.1: Wire permissions config to ActionHandler for client actions
     if (_parsedUIDefinition!.permissions != null) {
       _actionHandler.setPermissionsConfig(_parsedUIDefinition!.permissions);
@@ -584,6 +601,19 @@ class RuntimeEngine with ChangeNotifier {
             _renderer.createRootContext(null).createChildContext(variables: {
           'error': error.toString(),
           'channelId': channelId,
+          'event': <String, dynamic>{
+            'channel': channelId,
+            'message': error is ChannelRefused
+                ? error.message
+                : error is UnsupportedError
+                    ? error.message ?? '$error'
+                    : '$error',
+            // What this host cannot do is told apart from what failed.
+            if (error is ChannelRefused)
+              'code': error.code
+            else if (error is UnsupportedError)
+              'code': 'UNSUPPORTED',
+          },
         });
         DispatchOrigin.run(DispatchOrigin.runtime,
             () => _actionHandler.execute(channelConfig!.onError!, rootContext));
@@ -1134,8 +1164,18 @@ class RuntimeEngine with ChangeNotifier {
   }
 
   /// Destroys the runtime and cleans up resources
+  void _onPermissionStatusChanged() {
+    if (!_isInitialized) return;
+    // A cached widget was built from the status as it was.
+    _renderer.clearCache();
+    _stateManager.touch();
+  }
+
   Future<void> destroy() async {
     if (!_isInitialized) return;
+
+    _actionHandler.permissionStatusRevision
+        .removeListener(_onPermissionStatusChanged);
 
     if (enableDebugMode) {
       _logger.info('Destroying...');

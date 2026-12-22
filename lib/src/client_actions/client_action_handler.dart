@@ -3,6 +3,8 @@
 /// Routes and executes client-side actions with permission checking.
 library client_action_handler;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../actions/action_result.dart';
@@ -10,6 +12,7 @@ import '../renderer/render_context.dart';
 import '../core/constants/client_action_types.dart';
 import '../permissions/permission_manager.dart';
 import '../models/ui_definition.dart';
+import '../routing/page_state_scope.dart';
 import 'executors/file_action_executor.dart';
 import 'executors/http_action_executor.dart';
 import 'executors/storage_action_executor.dart';
@@ -99,6 +102,12 @@ class ClientActionHandler {
     // every executor.
     action = _flattenParams(action);
 
+    // What this host cannot do answers `UNSUPPORTED` from its executor,
+    // before a permission is weighed or asked for.
+    if (PermissionManager.hostCannotDo(type)) {
+      return _dispatch(type, action, context, null);
+    }
+
     // Check permissions. `_flattenParams` above is synchronous, but the render
     // context this BuildContext came from can be torn down between the action
     // being dispatched and reaching here (a page popped mid-action), so the
@@ -124,11 +133,17 @@ class ClientActionHandler {
     }
 
     final buildContext = context.buildContext;
+    // The declaration of the page the action was fired from (§8.4.2). With
+    // no surface the page is unknown and the application's alone applies.
+    final page = buildContext != null && buildContext.mounted
+        ? MCPPageWidget.declarationOf(buildContext)
+        : null;
     if (buildContext != null && buildContext.mounted) {
       final permissionResult = await _permissionManager.checkAndPrompt(
         context: buildContext,
         actionType: type,
         params: action,
+        page: page,
       );
 
       if (!permissionResult.allowed) {
@@ -154,6 +169,15 @@ class ClientActionHandler {
         return ActionResult.error(
           'Trust level "${_permissionManager.trustLevel.name}" does not admit '
           '"$type"',
+          errorCode: 'PERMISSION_DENIED',
+        );
+      }
+      // Read from what is already held: this path waits on nothing, and a
+      // store that does not answer must not hold the action.
+      if (_permissionManager.revokes(type, action)) {
+        return ActionResult.error(
+          'The permission for "$type" was revoked, and there is no surface '
+          'to ask for it again on',
           errorCode: 'PERMISSION_DENIED',
         );
       }
@@ -187,7 +211,42 @@ class ClientActionHandler {
       }
     }
 
-    // Route to appropriate executor
+    // A permission revoked while the action runs ends the action there: it
+    // answers `PERMISSION_DENIED` at once and what it started is not handed
+    // back (§8.7). What the host already did — bytes written, a request
+    // sent — is not undone.
+    final required = ClientPermissions.getRequiredPermission(type);
+    if (required == null) return _dispatch(type, action, context, page);
+
+    final ended = Completer<ActionResult>();
+    final revoked = _permissionManager.revocations
+        .where((permission) => permission == required)
+        .listen((_) {
+      if (ended.isCompleted) return;
+      ended.complete(ActionResult.error(
+        'Permission "$required" was revoked while the action ran',
+        errorCode: 'PERMISSION_DENIED',
+      ));
+    });
+    unawaited(_dispatch(type, action, context, page).then((result) {
+      if (!ended.isCompleted) ended.complete(result);
+    }, onError: (Object error, StackTrace stack) {
+      if (!ended.isCompleted) ended.completeError(error, stack);
+    }));
+    try {
+      return await ended.future;
+    } finally {
+      await revoked.cancel();
+    }
+  }
+
+  /// Routes a permitted action to its executor.
+  Future<ActionResult> _dispatch(
+    String type,
+    Map<String, dynamic> action,
+    RenderContext context,
+    PermissionsConfig? page,
+  ) async {
     switch (type) {
       case ClientActionTypes.selectFile:
         return _fileExecutor.selectFile(action, context);
@@ -198,11 +257,23 @@ class ClientActionHandler {
       case ClientActionTypes.saveFile:
         return _fileExecutor.saveFile(action, context);
       case ClientActionTypes.listFiles:
-        return _fileExecutor.listFiles(action, context);
+        return _fileExecutor.listFiles(
+          action,
+          context,
+          extensions: _permissionManager.enabled
+              ? _permissionManager
+                  .declarationInEffect(page)
+                  ?.fileRead
+                  ?.allowedExtensions
+              : null,
+        );
       case ClientActionTypes.httpRequest:
         return _httpExecutor.request(action, context);
       case ClientActionTypes.getSystemInfo:
-        return _systemExecutor.getSystemInfo(action, context);
+        return _onlyDeclaredInfo(
+          await _systemExecutor.getSystemInfo(action, context),
+          _permissionManager.declarationInEffect(page)?.systemInfoItems,
+        );
       case ClientActionTypes.exec:
         return _shellExecutor.exec(action, context);
       case ClientActionTypes.clipboard:
@@ -219,6 +290,18 @@ class ClientActionHandler {
       default:
         return Future.value(ActionResult.error('Unknown client action: $type'));
     }
+  }
+
+  /// Keeps the items a `system.info` declaration lists; a declaration that
+  /// lists none covers every item.
+  static ActionResult _onlyDeclaredInfo(
+      ActionResult result, List<String>? items) {
+    final data = result.data;
+    if (items == null || !result.success || data is! Map) return result;
+    return ActionResult.success(data: <String, dynamic>{
+      for (final entry in data.entries)
+        if (items.contains(entry.key)) entry.key.toString(): entry.value,
+    });
   }
 
   /// Resolves the bindings in an action's arguments: every entry of `params`

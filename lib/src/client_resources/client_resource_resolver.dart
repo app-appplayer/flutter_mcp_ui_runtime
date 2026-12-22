@@ -113,53 +113,70 @@ class ResourceContentType {
     switch (ext.toLowerCase()) {
       // Text types
       case 'txt':
-        return const ResourceContentType(isBinary: false, mimeType: 'text/plain');
+        return const ResourceContentType(
+            isBinary: false, mimeType: 'text/plain');
       case 'json':
-        return const ResourceContentType(isBinary: false, mimeType: 'application/json');
+        return const ResourceContentType(
+            isBinary: false, mimeType: 'application/json');
       case 'md':
-        return const ResourceContentType(isBinary: false, mimeType: 'text/markdown');
+        return const ResourceContentType(
+            isBinary: false, mimeType: 'text/markdown');
       case 'csv':
         return const ResourceContentType(isBinary: false, mimeType: 'text/csv');
       case 'yaml':
       case 'yml':
-        return const ResourceContentType(isBinary: false, mimeType: 'text/yaml');
+        return const ResourceContentType(
+            isBinary: false, mimeType: 'text/yaml');
       case 'xml':
-        return const ResourceContentType(isBinary: false, mimeType: 'application/xml');
+        return const ResourceContentType(
+            isBinary: false, mimeType: 'application/xml');
       case 'html':
       case 'htm':
-        return const ResourceContentType(isBinary: false, mimeType: 'text/html');
+        return const ResourceContentType(
+            isBinary: false, mimeType: 'text/html');
       case 'css':
         return const ResourceContentType(isBinary: false, mimeType: 'text/css');
       case 'js':
-        return const ResourceContentType(isBinary: false, mimeType: 'application/javascript');
+        return const ResourceContentType(
+            isBinary: false, mimeType: 'application/javascript');
       case 'dart':
-        return const ResourceContentType(isBinary: false, mimeType: 'text/x-dart');
+        return const ResourceContentType(
+            isBinary: false, mimeType: 'text/x-dart');
       // Binary image types
       case 'png':
         return const ResourceContentType(isBinary: true, mimeType: 'image/png');
       case 'jpg':
       case 'jpeg':
-        return const ResourceContentType(isBinary: true, mimeType: 'image/jpeg');
+        return const ResourceContentType(
+            isBinary: true, mimeType: 'image/jpeg');
       case 'gif':
         return const ResourceContentType(isBinary: true, mimeType: 'image/gif');
       case 'webp':
-        return const ResourceContentType(isBinary: true, mimeType: 'image/webp');
+        return const ResourceContentType(
+            isBinary: true, mimeType: 'image/webp');
       case 'svg':
-        return const ResourceContentType(isBinary: false, mimeType: 'image/svg+xml');
+        return const ResourceContentType(
+            isBinary: false, mimeType: 'image/svg+xml');
       case 'ico':
-        return const ResourceContentType(isBinary: true, mimeType: 'image/x-icon');
+        return const ResourceContentType(
+            isBinary: true, mimeType: 'image/x-icon');
       // Binary document types
       case 'pdf':
-        return const ResourceContentType(isBinary: true, mimeType: 'application/pdf');
+        return const ResourceContentType(
+            isBinary: true, mimeType: 'application/pdf');
       case 'zip':
-        return const ResourceContentType(isBinary: true, mimeType: 'application/zip');
+        return const ResourceContentType(
+            isBinary: true, mimeType: 'application/zip');
       case 'gz':
-        return const ResourceContentType(isBinary: true, mimeType: 'application/gzip');
+        return const ResourceContentType(
+            isBinary: true, mimeType: 'application/gzip');
       case 'tar':
-        return const ResourceContentType(isBinary: true, mimeType: 'application/x-tar');
+        return const ResourceContentType(
+            isBinary: true, mimeType: 'application/x-tar');
       // Binary audio/video
       case 'mp3':
-        return const ResourceContentType(isBinary: true, mimeType: 'audio/mpeg');
+        return const ResourceContentType(
+            isBinary: true, mimeType: 'audio/mpeg');
       case 'mp4':
         return const ResourceContentType(isBinary: true, mimeType: 'video/mp4');
       case 'wav':
@@ -298,7 +315,8 @@ class ClientResourceResolver {
   Future<ResourceResult> _resolveFile(String path,
       {String? encodingHint}) async {
     if (HostPlatform.isWeb) {
-      return ResourceResult.error('File access not supported on web');
+      return ResourceResult.error('File access not supported on web',
+          errorCode: 'UNSUPPORTED');
     }
 
     try {
@@ -380,7 +398,8 @@ class ClientResourceResolver {
   /// Resolve workspace:// resource
   Future<ResourceResult> _resolveWorkspace(String relativePath) async {
     if (HostPlatform.isWeb) {
-      return ResourceResult.error('Workspace access not supported on web');
+      return ResourceResult.error('Workspace access not supported on web',
+          errorCode: 'UNSUPPORTED');
     }
 
     if (workingDirectory == null) {
@@ -424,8 +443,8 @@ class ClientResourceResolver {
       // to `/private/var/folders/...`, so a workspace under the system temp
       // directory could be written to and never read back.
       final resolvedPath = p.normalize(file.resolveSymbolicLinksSync());
-      final resolvedWorkspace = p.normalize(
-          Directory(workingDirectory!).resolveSymbolicLinksSync());
+      final resolvedWorkspace =
+          p.normalize(Directory(workingDirectory!).resolveSymbolicLinksSync());
       if (!resolvedPath.startsWith(resolvedWorkspace) &&
           !resolvedPath.startsWith(normalizedWorkspace)) {
         return ResourceResult.error(
@@ -463,7 +482,8 @@ class ClientResourceResolver {
   /// Resolve temp:// resource
   Future<ResourceResult> _resolveTemp(String name) async {
     if (HostPlatform.isWeb) {
-      return ResourceResult.error('Temp access not supported on web');
+      return ResourceResult.error('Temp access not supported on web',
+          errorCode: 'UNSUPPORTED');
     }
 
     if (_tempDirectory == null) {
@@ -602,7 +622,8 @@ class ClientResourceResolver {
   /// Write to file:// resource
   Future<ResourceResult> _writeFile(String path, String content) async {
     if (HostPlatform.isWeb) {
-      return ResourceResult.error('File write not supported on web');
+      return ResourceResult.error('File write not supported on web',
+          errorCode: 'UNSUPPORTED');
     }
 
     try {
@@ -626,7 +647,8 @@ class ClientResourceResolver {
   Future<ResourceResult> _writeWorkspace(
       String relativePath, String content) async {
     if (HostPlatform.isWeb) {
-      return ResourceResult.error('Workspace write not supported on web');
+      return ResourceResult.error('Workspace write not supported on web',
+          errorCode: 'UNSUPPORTED');
     }
 
     if (workingDirectory == null) {
@@ -663,7 +685,8 @@ class ClientResourceResolver {
   /// Write to temp:// resource
   Future<ResourceResult> _writeTemp(String name, String content) async {
     if (HostPlatform.isWeb) {
-      return ResourceResult.error('Temp write not supported on web');
+      return ResourceResult.error('Temp write not supported on web',
+          errorCode: 'UNSUPPORTED');
     }
 
     if (_tempDirectory == null) {
@@ -762,6 +785,11 @@ class ResourceResult {
   /// Error message if failed
   final String? error;
 
+  /// The error code of a failed read or write, as the client actions name
+  /// them (spec 08 §8.2.5) — `UNSUPPORTED` where this host has no such
+  /// resource. Null when the failure carries a message only.
+  final String? errorCode;
+
   const ResourceResult._({
     required this.success,
     this.content,
@@ -770,6 +798,7 @@ class ResourceResult {
     this.mimeType,
     this.encoding,
     this.error,
+    this.errorCode,
   });
 
   /// Create a successful result
@@ -791,10 +820,11 @@ class ResourceResult {
   }
 
   /// Create an error result
-  factory ResourceResult.error(String message) {
+  factory ResourceResult.error(String message, {String? errorCode}) {
     return ResourceResult._(
       success: false,
       error: message,
+      errorCode: errorCode,
     );
   }
 
@@ -1069,8 +1099,8 @@ class ResourceTransformer {
               ..sort((a, b) {
                 final aVal = a is Map ? a[by] : a;
                 final bVal = b is Map ? b[by] : b;
-                final cmp = Comparable.compare(
-                    aVal as Comparable, bVal as Comparable);
+                final cmp =
+                    Comparable.compare(aVal as Comparable, bVal as Comparable);
                 return order == 'desc' ? -cmp : cmp;
               });
           }

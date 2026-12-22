@@ -35,7 +35,8 @@ import '../binding/binding_engine.dart';
 /// (`registerToolExecutor`) whereas the canonical version uses the type-safe
 /// [ActionExecutor] typedef (`registerAction`/`registerExecutor`).
 /// This class will be removed in a future release.
-@Deprecated('Use MCPUIRuntime from package:flutter_mcp_ui_runtime/flutter_mcp_ui_runtime.dart instead. '
+@Deprecated(
+    'Use MCPUIRuntime from package:flutter_mcp_ui_runtime/flutter_mcp_ui_runtime.dart instead. '
     'This duplicate in src/runtime/ uses untyped Function signatures and will be removed.')
 class MCPUIRuntime {
   MCPUIRuntime({
@@ -275,15 +276,12 @@ class MCPUIRuntime {
   /// Gets the channel manager from the engine
   ChannelManager get channelManager => _engine.channelManager;
 
-  /// Gets the permission manager
-  ///
-  /// Creates a PermissionManager on demand since the engine does not
-  /// maintain one directly.
+  /// The permission manager the client actions are weighed by: what a host
+  /// revokes, grants or answers prompts on here is what the actions meet.
   PermissionManager? _permissionManager;
-  PermissionManager get permissionManager {
-    _permissionManager ??= PermissionManager(null);
-    return _permissionManager!;
-  }
+  PermissionManager get permissionManager =>
+      _engine.permissionManager ??
+      (_permissionManager ??= PermissionManager(null));
 
   /// Gets the UI definition from the engine
   Map<String, dynamic>? getUIDefinition() => _engine.uiDefinition;

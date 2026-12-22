@@ -150,12 +150,12 @@ void main() {
     });
 
     test('it survives a round trip, including the default', () {
-      final round = HttpPermissionConfig.fromJson(
-          HttpPermissionConfig.fromJson({
-            'allowedDomains': ['example.test'],
-            'blockedDomains': ['evil.test'],
-            'allowedMethods': ['GET'],
-          }).toJson());
+      final round =
+          HttpPermissionConfig.fromJson(HttpPermissionConfig.fromJson({
+        'allowedDomains': ['example.test'],
+        'blockedDomains': ['evil.test'],
+        'allowedMethods': ['GET'],
+      }).toJson());
 
       expect(round.allowedDomains, ['example.test']);
       expect(round.blockedDomains, ['evil.test']);
@@ -198,16 +198,16 @@ void main() {
     });
 
     test('it survives a round trip, arguments included', () {
-      final round = ShellPermissionConfig.fromJson(
-          ShellPermissionConfig.fromJson({
-            'allowedCommands': ['echo'],
-            'allowedWorkingDirs': ['/tmp'],
-            'timeout': 5000,
-            'args': {
-              'deny': ['--force'],
-              'allowPatterns': ['^-'],
-            },
-          }).toJson());
+      final round =
+          ShellPermissionConfig.fromJson(ShellPermissionConfig.fromJson({
+        'allowedCommands': ['echo'],
+        'allowedWorkingDirs': ['/tmp'],
+        'timeout': 5000,
+        'args': {
+          'deny': ['--force'],
+          'allowPatterns': ['^-'],
+        },
+      }).toJson());
 
       expect(round.allowedCommands, ['echo']);
       expect(round.timeout, 5000);
@@ -258,6 +258,119 @@ void main() {
       expect(json, isEmpty,
           reason: 'a config full of explicit nulls reads as "declared and '
               'empty" to anything merging two of them');
+    });
+  });
+
+  group('the nested declaration of the specification (§8.4.2)', () {
+    final config = PermissionsConfig.fromJson({
+      'file': {
+        'read': {
+          'paths': ['./config', './data'],
+          'extensions': ['json', 'txt'],
+        },
+        'write': {
+          'paths': ['./output'],
+          'maxSize': '10MB',
+        },
+      },
+      'network': {
+        'http': {
+          'domains': ['api.example.com', '*.mydomain.com'],
+        },
+      },
+      'system': {
+        'info': ['platform', 'memory'],
+        'exec': {
+          'commands': ['ls', 'cat', 'echo'],
+        },
+      },
+    });
+
+    test('file.read carries its paths and extensions', () {
+      expect(config.fileRead!.allowedPaths, ['./config', './data']);
+      expect(config.fileRead!.allowedExtensions, ['json', 'txt']);
+    });
+
+    test('file.write carries its paths and its size in bytes', () {
+      expect(config.fileWrite!.allowedPaths, ['./output']);
+      expect(config.fileWrite!.maxSize, 10 * 1024 * 1024);
+    });
+
+    test('network.http carries its domains', () {
+      expect(
+          config.http!.allowedDomains, ['api.example.com', '*.mydomain.com']);
+    });
+
+    test('system.exec carries its commands', () {
+      expect(config.shell!.allowedCommands, ['ls', 'cat', 'echo']);
+    });
+
+    test('system.info is declared by its list', () {
+      expect(config.systemInfo, isTrue);
+    });
+
+    test('a category the declaration leaves out stays undeclared', () {
+      expect(config.clipboard, isNull);
+      expect(config.notification, isNull);
+    });
+
+    test('the nested and the dotted spelling read the same', () {
+      final dotted = PermissionsConfig.fromJson({
+        'file.read': {
+          'allowedPaths': ['./config', './data'],
+          'allowedExtensions': ['json', 'txt'],
+        },
+      });
+      expect(dotted.fileRead!.allowedPaths, config.fileRead!.allowedPaths);
+      expect(dotted.fileRead!.allowedExtensions,
+          config.fileRead!.allowedExtensions);
+    });
+
+    test('system.notification and system.clipboard read nested and dotted', () {
+      final nested = PermissionsConfig.fromJson({
+        'system': {'notification': true, 'clipboard': true},
+      });
+      final dotted = PermissionsConfig.fromJson({
+        'system.notification': true,
+        'system.clipboard': true,
+      });
+      expect(nested.notification, isTrue);
+      expect(nested.clipboard, isTrue);
+      expect(dotted.notification, isTrue);
+      expect(dotted.clipboard, isTrue);
+    });
+
+    test('an empty system.info list declares nothing', () {
+      final empty = PermissionsConfig.fromJson({
+        'system': {'info': <String>[]},
+      });
+      expect(empty.systemInfo, isFalse);
+    });
+  });
+
+  group('a size is bytes, from a number or from text with a unit', () {
+    test('a number is bytes', () {
+      expect(FilePermissionConfig.parseByteSize(2048), 2048);
+    });
+
+    test('units are powers of 1024, in any case, with or without a space', () {
+      expect(FilePermissionConfig.parseByteSize('10MB'), 10 * 1024 * 1024);
+      expect(FilePermissionConfig.parseByteSize('512 kb'), 512 * 1024);
+      expect(FilePermissionConfig.parseByteSize('1.5GB'), 1610612736);
+      expect(FilePermissionConfig.parseByteSize('4MiB'), 4 * 1024 * 1024);
+      expect(FilePermissionConfig.parseByteSize('300'), 300);
+      expect(FilePermissionConfig.parseByteSize('300B'), 300);
+    });
+
+    test('an absent size is no limit', () {
+      expect(FilePermissionConfig.parseByteSize(null), isNull);
+    });
+
+    test('a value that is not a size is refused, never read as no limit', () {
+      expect(() => FilePermissionConfig.parseByteSize('large'),
+          throwsFormatException);
+      expect(() => FilePermissionConfig.parseByteSize(true),
+          throwsFormatException);
     });
   });
 }

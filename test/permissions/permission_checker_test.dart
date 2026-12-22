@@ -18,6 +18,42 @@ void main() {
         expect(result.allowed, true);
       });
 
+      test('the declaration of the specification (§8.4.2) admits its files',
+          () {
+        final checker = PermissionChecker(PermissionsConfig.fromJson({
+          'file': {
+            'read': {
+              'paths': ['/Users/test/config'],
+              'extensions': ['json', 'txt'],
+            },
+            'write': {
+              'paths': ['/Users/test/output'],
+              'extensions': ['.CSV'],
+              'maxSize': '1KB',
+            },
+          },
+        }));
+
+        expect(checker.checkFileRead('/Users/test/config/app.json').allowed,
+            isTrue);
+        expect(checker.checkFileRead('/Users/test/config/app.JSON').allowed,
+            isTrue);
+        expect(checker.checkFileRead('/Users/test/config/app.yaml').allowed,
+            isFalse);
+        expect(checker.checkFileRead('/Users/test/other/app.json').allowed,
+            isFalse);
+        expect(
+            checker
+                .checkFileWrite('/Users/test/output/a.csv', fileSize: 1024)
+                .allowed,
+            isTrue);
+        expect(
+            checker
+                .checkFileWrite('/Users/test/output/a.csv', fileSize: 1025)
+                .allowed,
+            isFalse);
+      });
+
       test('TC-007 Normal: required permission denied when not configured', () {
         final checker = PermissionChecker(null);
         final result = checker.checkFileRead('/any/path');
@@ -134,8 +170,8 @@ void main() {
           ),
         ));
 
-        final result = checker.checkFileWrite('/home/user/output.txt',
-            fileSize: 500);
+        final result =
+            checker.checkFileWrite('/home/user/output.txt', fileSize: 500);
         expect(result.allowed, true);
       });
 
@@ -147,8 +183,8 @@ void main() {
           ),
         ));
 
-        final result = checker.checkFileWrite('/home/user/large.bin',
-            fileSize: 2048);
+        final result =
+            checker.checkFileWrite('/home/user/large.bin', fileSize: 2048);
         expect(result.allowed, false);
         expect(result.reason, contains('exceeds maximum'));
       });
@@ -353,7 +389,8 @@ void main() {
       });
 
       test('notification allowed when configured', () {
-        final checker = PermissionChecker(PermissionsConfig(notification: true));
+        final checker =
+            PermissionChecker(PermissionsConfig(notification: true));
         expect(checker.checkNotification().allowed, true);
       });
 
@@ -396,7 +433,9 @@ void main() {
         );
       });
 
-      test('TC-031 Error: undeclared action type denied with PERMISSION_NOT_DECLARED', () {
+      test(
+          'TC-031 Error: undeclared action type denied with PERMISSION_NOT_DECLARED',
+          () {
         final checker = PermissionChecker(PermissionsConfig());
         final result = checker.checkAction('custom.unknown', {});
         expect(result.allowed, false);
@@ -435,7 +474,9 @@ void main() {
   group('Wildcard allowlists', () {
     test('file.read allowedPaths `*` matches any real path', () {
       final cfg = PermissionsConfig.fromJson({
-        'file.read': {'allowedPaths': ['*']},
+        'file.read': {
+          'allowedPaths': ['*']
+        },
       });
       final checker = PermissionChecker(cfg);
 
@@ -451,7 +492,9 @@ void main() {
       // subtree. Either rejection path (explicit traversal block or
       // allowlist miss) is acceptable.
       final cfg = PermissionsConfig.fromJson({
-        'file.read': {'allowedPaths': ['/Users/jsha/Documents']},
+        'file.read': {
+          'allowedPaths': ['/Users/jsha/Documents']
+        },
       });
       final checker = PermissionChecker(cfg);
 
@@ -462,14 +505,14 @@ void main() {
 
     test('network.http allowedDomains `*` matches any host', () {
       final cfg = PermissionsConfig.fromJson({
-        'network.http': {'allowedDomains': ['*']},
+        'network.http': {
+          'allowedDomains': ['*']
+        },
       });
       final checker = PermissionChecker(cfg);
 
-      expect(
-          checker.checkHttp('https://example.com/api').allowed, isTrue);
-      expect(
-          checker.checkHttp('https://random.host:8080/x').allowed, isTrue);
+      expect(checker.checkHttp('https://example.com/api').allowed, isTrue);
+      expect(checker.checkHttp('https://random.host:8080/x').allowed, isTrue);
     });
 
     test('network.http `*.example.com` still a subdomain wildcard', () {
@@ -480,8 +523,7 @@ void main() {
       });
       final checker = PermissionChecker(cfg);
 
-      expect(
-          checker.checkHttp('https://api.example.com/x').allowed, isTrue);
+      expect(checker.checkHttp('https://api.example.com/x').allowed, isTrue);
       expect(checker.checkHttp('https://example.com/x').allowed, isTrue);
       expect(checker.checkHttp('https://evil.tld/').allowed, isFalse);
     });

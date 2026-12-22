@@ -5,9 +5,9 @@ library websocket_channel;
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import '../channel_manager.dart';
+import 'socket_link.dart';
 
 /// Channel that provides WebSocket bidirectional communication
 class WebSocketChannel implements Channel {
@@ -38,7 +38,7 @@ class WebSocketChannel implements Channel {
   /// Heartbeat message to send (defaults to 'ping')
   final String? heartbeatMessage;
 
-  WebSocket? _socket;
+  SocketLink? _socket;
   StreamController<dynamic>? _controller;
   bool _isActive = false;
   int _reconnectCount = 0;
@@ -65,7 +65,7 @@ class WebSocketChannel implements Channel {
     _controller = StreamController<dynamic>.broadcast();
     _reconnectCount = 0;
 
-    await _connect();
+    await _connect(first: true);
   }
 
   @override
@@ -83,8 +83,7 @@ class WebSocketChannel implements Channel {
   }
 
   @override
-  Stream<dynamic> get stream =>
-      _controller?.stream ?? const Stream.empty();
+  Stream<dynamic> get stream => _controller?.stream ?? const Stream.empty();
 
   @override
   bool get isActive => _isActive;
@@ -102,10 +101,14 @@ class WebSocketChannel implements Channel {
     }
   }
 
-  /// Connect to the WebSocket server
-  Future<void> _connect() async {
+  /// Connect to the WebSocket server.
+  ///
+  /// A connection that cannot be made is retried when [autoReconnect] is on,
+  /// and the channel stays inactive until one is made. With it off there is
+  /// nothing more to wait for, so the [first] connection fails the start.
+  Future<void> _connect({bool first = false}) async {
     try {
-      _socket = await WebSocket.connect(
+      _socket = await openSocketLink(
         url,
         protocols: protocols,
         headers: headers,
@@ -121,7 +124,7 @@ class WebSocketChannel implements Channel {
         'timestamp': DateTime.now().toIso8601String(),
       });
 
-      _socket!.listen(
+      _socket!.messages.listen(
         (data) {
           _resetHeartbeatTimeout();
           dynamic parsed = data;
@@ -156,17 +159,22 @@ class WebSocketChannel implements Channel {
             'timestamp': DateTime.now().toIso8601String(),
           });
 
-          if (autoReconnect &&
-              _reconnectCount < maxReconnectAttempts) {
+          if (autoReconnect && _reconnectCount < maxReconnectAttempts) {
             _scheduleReconnect();
           }
         },
       );
     } catch (e) {
-      _controller?.addError(e);
+      if (first && !autoReconnect) {
+        await _controller?.close();
+        _controller = null;
+        rethrow;
+      }
+      // On the next turn of the event loop: the first failure happens inside
+      // `start()`, before anyone can be listening to the stream.
+      Timer.run(() => _controller?.addError(e));
 
-      if (autoReconnect &&
-          _reconnectCount < maxReconnectAttempts) {
+      if (autoReconnect && _reconnectCount < maxReconnectAttempts) {
         _scheduleReconnect();
       }
     }

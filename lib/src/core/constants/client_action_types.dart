@@ -108,6 +108,22 @@ abstract final class ClientPermissions {
   /// Permission to use WebSocket connections
   static const String websocket = 'network.websocket';
 
+  /// The permission a channel of [channelType] runs under; null for a
+  /// channel that needs none.
+  static String? getChannelPermission(String channelType) {
+    switch (channelType) {
+      case 'client.watchFile':
+      case 'client.watchDirectory':
+        return fileRead;
+      case 'client.systemMonitor':
+        return systemInfo;
+      case 'client.websocket':
+        return websocket;
+      default:
+        return null;
+    }
+  }
+
   /// Map action types to required permissions
   static String? getRequiredPermission(String actionType) {
     switch (actionType) {

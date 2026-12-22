@@ -5,6 +5,7 @@ library channel_manager;
 
 import 'dart:async';
 
+import '../core/constants/client_action_types.dart';
 import '../models/ui_definition.dart';
 import '../utils/mcp_logger.dart';
 import 'channel_message.dart';
@@ -82,6 +83,21 @@ class ChannelManager {
   /// (`onDisconnect` — graceful or error-driven stop).
   void Function(String channelId)? onDisconnect;
 
+  /// Says why a channel may not start, or null when it may. Set by the
+  /// runtime to the permission gate: a channel is held to its category where
+  /// the declaration declares it, and does not start under a category the
+  /// user denied or revoked (spec 08 §8.6.2, §8.7). `page` is
+  /// the declaration of the page that declared the channel; `surface` is
+  /// what the user can be asked on (a `BuildContext`), absent when the
+  /// channel starts on its own.
+  FutureOr<String?> Function(
+          ChannelConfig config, PermissionsConfig? page, Object? surface)?
+      startRefusal;
+
+  /// The permission declaration of the page each page-scoped channel was
+  /// declared on.
+  final Map<String, PermissionsConfig> _declaringPages = {};
+
   /// Resolves a `client.mcpStream` channel's `uri`/`params` to a live source
   /// stream. Registered by the host via `MCPUIRuntime.registerStreamSource`;
   /// `null` until a host wires at least one scheme. Keeps the manager
@@ -97,10 +113,22 @@ class ChannelManager {
     }
   }
 
+  /// Records the permission declaration of the page that declares
+  /// [channelIds], before they are initialized: a page-scoped channel is
+  /// held to its page's declaration laid over the application's. A channel
+  /// already registered keeps what it was declared under.
+  void declareOnPage(Iterable<String> channelIds, PermissionsConfig? page) {
+    if (page == null) return;
+    for (final id in channelIds) {
+      if (!_channels.containsKey(id)) _declaringPages[id] = page;
+    }
+  }
+
   /// Subscribe to channel data updates with a callback.
   ///
   /// Returns a [StreamSubscription] that can be used with [unsubscribe].
-  StreamSubscription? subscribe(String channelName, void Function(dynamic data) onData) {
+  StreamSubscription? subscribe(
+      String channelName, void Function(dynamic data) onData) {
     final controller = _controllers[channelName];
     if (controller == null) return null;
     return controller.stream.listen(onData);
@@ -144,16 +172,19 @@ class ChannelManager {
     }
 
     // Parse flow control config if present
-    final flowControlJson = config.params?['flowControl'] as Map<String, dynamic>?;
+    final flowControlJson =
+        config.params?['flowControl'] as Map<String, dynamic>?;
     if (flowControlJson != null) {
       final flowControl = FlowControlConfig.fromJson(flowControlJson);
       _flowControlConfigs[channelId] = flowControl;
 
       if (flowControl.inbound != null) {
-        _inboundChannelRateLimiters[channelId] = ChannelRateLimiter(flowControl.inbound!);
+        _inboundChannelRateLimiters[channelId] =
+            ChannelRateLimiter(flowControl.inbound!);
       }
       if (flowControl.outbound != null) {
-        _outboundChannelRateLimiters[channelId] = ChannelRateLimiter(flowControl.outbound!);
+        _outboundChannelRateLimiters[channelId] =
+            ChannelRateLimiter(flowControl.outbound!);
       }
     }
 
@@ -164,14 +195,22 @@ class ChannelManager {
     final controller = StreamController<dynamic>.broadcast();
     _controllers[channelId] = controller;
 
-    // Start listening to channel
+    // Start listening to channel. A channel that cannot start has said so
+    // through [onError]; it does not keep the channels declared after it
+    // from being set up.
     if (config.autoStart) {
-      await _startChannel(channelId, channel, controller);
+      try {
+        await _startChannel(channelId, channel, controller);
+      } on Object catch (error) {
+        _logger.warning('Channel $channelId did not start: $error');
+      }
     }
   }
 
   /// Dispose and fully remove a channel by ID.
   Future<void> disposeChannel(String channelId) async {
+    _declaringPages.remove(channelId);
+    _admitted.remove(channelId);
     // Cancel subscription
     final subscription = _subscriptions.remove(channelId);
     await subscription?.cancel();
@@ -207,7 +246,9 @@ class ChannelManager {
     }
   }
 
-  /// Start a channel
+  /// Start a channel. A channel its permission does not admit is not
+  /// started: it stays `disconnected` and [onError] receives a
+  /// [ChannelRefused].
   Future<void> startChannel(String channelId) async {
     final channel = _channels[channelId];
     final controller = _controllers[channelId];
@@ -219,6 +260,44 @@ class ChannelManager {
     await _startChannel(channelId, channel, controller);
   }
 
+  /// Decides whether [channelId] may start, asking the user on [surface]
+  /// when its permission waits for consent. Answers the refusal — after
+  /// reporting it through [onError] — or null, in which case the next start
+  /// of the channel goes ahead without being weighed again.
+  Future<ChannelRefused?> admit(String channelId, {Object? surface}) async {
+    final refused = await _refusalOf(channelId, surface);
+    if (refused == null) {
+      if (_channelConfigs.containsKey(channelId)) _admitted.add(channelId);
+      return null;
+    }
+    _report(channelId, refused);
+    return refused;
+  }
+
+  /// Channels [admit] has let through and that have not started yet.
+  final Set<String> _admitted = {};
+
+  Future<ChannelRefused?> _refusalOf(String channelId, Object? surface) async {
+    final config = _channelConfigs[channelId];
+    if (config == null) return null;
+    final reason =
+        await startRefusal?.call(config, _declaringPages[channelId], surface);
+    return reason == null ? null : ChannelRefused(reason);
+  }
+
+  void _connected(String channelId) {
+    _channelStates[channelId] = ChannelState.connected;
+    _restartCounts[channelId] = 0;
+    _logger.debug('Channel started: $channelId');
+    onConnect?.call(channelId);
+  }
+
+  void _report(String channelId, ChannelRefused refused) {
+    _channelStates[channelId] = ChannelState.disconnected;
+    _logger.warning('Channel $channelId not started: ${refused.message}');
+    onError?.call(channelId, refused);
+  }
+
   /// Stop a channel.
   ///
   /// The state has to move with it. Cancelling the subscription stopped the
@@ -227,6 +306,7 @@ class ChannelManager {
   /// that would never deliver again. `toggleChannel` read the same stale
   /// picture and refused to turn it back on.
   Future<void> stopChannel(String channelId) async {
+    _admitted.remove(channelId);
     final subscription = _subscriptions.remove(channelId);
     await subscription?.cancel();
 
@@ -236,6 +316,22 @@ class ChannelManager {
     if (_channels.containsKey(channelId)) {
       _channelStates[channelId] = ChannelState.disconnected;
       onDisconnect?.call(channelId);
+    }
+  }
+
+  /// Stops every running channel whose type runs under [permission] — a
+  /// file watch under `file.read`, for one. Each reports its disconnect
+  /// (spec 08 §8.7).
+  Future<void> stopChannelsRequiring(String permission) async {
+    final ids = _channelConfigs.entries
+        .where((entry) =>
+            ClientPermissions.getChannelPermission(entry.value.type) ==
+                permission &&
+            _subscriptions.containsKey(entry.key))
+        .map((entry) => entry.key)
+        .toList();
+    for (final id in ids) {
+      await stopChannel(id);
     }
   }
 
@@ -393,8 +489,8 @@ class ChannelManager {
 
       case 'client.systemMonitor':
         return SystemMonitorChannel(
-          metrics: (config.params?['metrics'] as List<dynamic>?)
-              ?.cast<String>(),
+          metrics:
+              (config.params?['metrics'] as List<dynamic>?)?.cast<String>(),
           interval: config.params?['interval'] as int? ?? 5000,
         );
 
@@ -406,28 +502,25 @@ class ChannelManager {
         // McpStreamChannel.start throws a StateError naming the uri.
         return McpStreamChannel(
           uri: config.params?['uri'] as String? ?? '',
-          params: (config.params?['params'] as Map<String, dynamic>?) ??
-              const {},
+          params:
+              (config.params?['params'] as Map<String, dynamic>?) ?? const {},
           open: (uri, p) => streamSourceResolver?.call(uri, p),
         );
 
       case 'client.websocket':
         return WebSocketChannel(
           url: config.params?['url'] as String? ?? '',
-          protocols: (config.params?['protocols'] as List<dynamic>?)
-              ?.cast<String>(),
+          protocols:
+              (config.params?['protocols'] as List<dynamic>?)?.cast<String>(),
           headers: (config.params?['headers'] as Map<String, dynamic>?)
               ?.map((k, v) => MapEntry(k, v.toString())),
           autoReconnect: config.params?['autoReconnect'] as bool? ?? true,
           maxReconnectAttempts:
               config.params?['maxReconnectAttempts'] as int? ?? 5,
           reconnectDelay: config.params?['reconnectDelay'] as int? ?? 1000,
-          heartbeatInterval:
-              config.params?['heartbeatInterval'] as int?,
-          heartbeatTimeout:
-              config.params?['heartbeatTimeout'] as int?,
-          heartbeatMessage:
-              config.params?['heartbeatMessage'] as String?,
+          heartbeatInterval: config.params?['heartbeatInterval'] as int?,
+          heartbeatTimeout: config.params?['heartbeatTimeout'] as int?,
+          heartbeatMessage: config.params?['heartbeatMessage'] as String?,
         );
 
       default:
@@ -443,8 +536,8 @@ class ChannelManager {
       Map<String, dynamic>? bpConfig) {
     if (bpConfig == null) return null;
 
-    final strategyStr =
-        bpConfig['overflowStrategy'] as String? ?? bpConfig['strategy'] as String?;
+    final strategyStr = bpConfig['overflowStrategy'] as String? ??
+        bpConfig['strategy'] as String?;
     if (strategyStr == null) return null;
 
     final BackpressureStrategy strategy;
@@ -485,23 +578,34 @@ class ChannelManager {
     Channel channel,
     StreamController<dynamic> controller,
   ) async {
+    if (!_admitted.remove(channelId)) {
+      final refused = await _refusalOf(channelId, null);
+      if (refused != null) {
+        _report(channelId, refused);
+        return;
+      }
+    }
+
     try {
       _channelStates[channelId] = ChannelState.connecting;
 
       await channel.start();
 
-      _channelStates[channelId] = ChannelState.connected;
-      _restartCounts[channelId] = 0;
-      _logger.debug('Channel started: $channelId');
-      onConnect?.call(channelId);
+      // A channel that is still dialling (a socket whose peer is not there
+      // yet) is not connected: it is announced when it is.
+      if (channel.isActive) {
+        _connected(channelId);
+      } else {
+        _channelStates[channelId] = ChannelState.reconnecting;
+      }
 
       final config = _channelConfigs[channelId];
-      final restartOnError = config?.params?['restartOnError'] as bool? ?? false;
+      final restartOnError =
+          config?.params?['restartOnError'] as bool? ?? false;
       final maxRestarts = config?.params?['maxRestarts'] as int? ?? 3;
 
       // Apply backpressure if configured
-      final bpController =
-          _buildBackpressureController(config?.backpressure);
+      final bpController = _buildBackpressureController(config?.backpressure);
       Stream<dynamic> dataStream = bpController != null
           ? bpController.apply(channel.stream)
           : channel.stream;
@@ -514,6 +618,10 @@ class ChannelManager {
 
       final subscription = dataStream.listen(
         (data) {
+          if (_channelStates[channelId] != ChannelState.connected &&
+              channel.isActive) {
+            _connected(channelId);
+          }
           // Wrap raw data in ChannelMessage protocol
           final seq = _sequenceCounters[channelId] ?? 0;
           _sequenceCounters[channelId] = seq + 1;
@@ -577,6 +685,19 @@ class ChannelManager {
       rethrow;
     }
   }
+}
+
+/// Why a channel was not started: its permission does not admit it.
+class ChannelRefused implements Exception {
+  const ChannelRefused(this.message);
+
+  /// The error code a document reads as `event.code`.
+  String get code => 'PERMISSION_DENIED';
+
+  final String message;
+
+  @override
+  String toString() => '$code: $message';
 }
 
 /// Base class for channels

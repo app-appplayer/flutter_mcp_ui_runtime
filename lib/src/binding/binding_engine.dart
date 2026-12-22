@@ -1,7 +1,9 @@
 import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart' as core;
 import 'dart:convert';
 
+import '../models/ui_definition.dart';
 import '../renderer/render_context.dart';
+import '../routing/page_state_scope.dart';
 import 'binding_expression.dart';
 import 'client_binding_resolver.dart';
 import 'permission_binding_resolver.dart';
@@ -297,7 +299,8 @@ class BindingEngine {
 
       // v1.1: Check for permissions binding
       if (_permissionBindingResolver.isPermissionBinding(value)) {
-        final permValue = _permissionBindingResolver.resolve(value);
+        final permValue = _permissionBindingResolver.resolve(value,
+            page: _declarationOn(context));
         _logger.debug('Permission binding resolved: $value -> $permValue');
         return _convertToType<T>(permValue);
       }
@@ -789,12 +792,28 @@ class BindingEngine {
   }
 
   /// Evaluate a simple path expression
+  /// The permission declaration of the page [context] renders on.
+  static PermissionsConfig? _declarationOn(RenderContext context) {
+    final surface = context.buildContext;
+    return surface != null && surface.mounted
+        ? MCPPageWidget.declarationOf(surface)
+        : null;
+  }
+
   dynamic _evaluateSimple(String path, RenderContext context) {
     // Check for theme path
     if (path.startsWith('theme.')) {
       final themeValue = context.themeManager.getThemeValue(path.substring(6));
       _logger.debug('Theme path resolved: $path -> $themeValue');
       return themeValue;
+    }
+
+    // `permissions.*` reads what the host holds, wherever the path stands:
+    // alone, inside a sentence, or inside a comparison (spec 03 §3.5.3).
+    if (path.startsWith('permissions.') &&
+        _permissionBindingResolver.handles(path.substring(12))) {
+      return _permissionBindingResolver.resolvePath(path.substring(12),
+          page: _declarationOn(context));
     }
 
     // Check for i18n.* prefix - resolves i18n translation keys

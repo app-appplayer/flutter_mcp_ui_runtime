@@ -77,7 +77,8 @@ void main() {
   }) =>
       stream.firstWhere(test).timeout(timeout);
 
-  test('start connects, and the `connected` event cannot be observed', () async {
+  test('start connects, and the `connected` event cannot be observed',
+      () async {
     final channel = WebSocketChannel(url: server.url, autoReconnect: false);
     addTearDown(channel.stop);
 
@@ -97,8 +98,7 @@ void main() {
     expect(events.where((e) => e is Map && e['type'] == 'connected'), isEmpty);
   });
 
-  test('a JSON message arrives decoded, a plain one arrives as text',
-      () async {
+  test('a JSON message arrives decoded, a plain one arrives as text', () async {
     final channel = WebSocketChannel(url: server.url, autoReconnect: false);
     addTearDown(channel.stop);
     await channel.start();
@@ -121,8 +121,7 @@ void main() {
         .toList();
 
     expect(
-      payloads.any((p) =>
-          p is Map && p['temperature'] == 21 && p.length == 1),
+      payloads.any((p) => p is Map && p['temperature'] == 21 && p.length == 1),
       isTrue,
       reason: 'a document binds to fields, so JSON has to arrive decoded',
     );
@@ -202,18 +201,43 @@ void main() {
     expect(channel.isActive, isTrue);
   });
 
-  test('a connection that cannot be made is reported, not thrown', () async {
-    // Port 1 on loopback: nothing listens there, and the failure has to reach
-    // the document rather than the zone.
+  test('a connection that cannot be made fails the start when nothing retries',
+      () async {
+    // Port 1 on loopback: nothing listens there. With autoReconnect off there
+    // is nothing more to wait for, and a start that returned normally would
+    // be announced as a connection.
     final channel = WebSocketChannel(
       url: 'ws://127.0.0.1:1',
       autoReconnect: false,
     );
     addTearDown(channel.stop);
 
+    await expectLater(channel.start(), throwsA(anything));
+    expect(channel.isActive, isFalse);
+  });
+
+  test('with autoReconnect a failed first connection is reported and retried',
+      () async {
+    final channel = WebSocketChannel(
+      url: 'ws://127.0.0.1:1',
+      reconnectDelay: 20,
+      maxReconnectAttempts: 1,
+    );
+    addTearDown(channel.stop);
+
     await channel.start();
-    // The error is emitted inside `start()` for the same reason `connected` is
-    // — what a caller can check afterwards is the state.
+    // Whoever started the channel listens only once `start()` has returned;
+    // the failure made inside it must still reach them.
+    expect(channel.isActive, isFalse, reason: 'it is dialling, not connected');
+    final events = <dynamic>[];
+    final errors = <Object>[];
+    final listening = channel.stream.listen(events.add, onError: errors.add);
+    addTearDown(listening.cancel);
+
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(errors, isNotEmpty);
+    expect(events.whereType<Map>().map((event) => event['type']),
+        contains('reconnecting'));
     expect(channel.isActive, isFalse);
   });
 
@@ -279,7 +303,8 @@ void main() {
   });
 
   test('sending before the socket is open is refused by name', () {
-    final channel = WebSocketChannel(url: 'ws://127.0.0.1:1', autoReconnect: false);
+    final channel =
+        WebSocketChannel(url: 'ws://127.0.0.1:1', autoReconnect: false);
 
     expect(() => channel.send('x'), throwsStateError,
         reason: 'a send that vanishes leaves the document believing the other '
@@ -360,8 +385,8 @@ void main() {
 
     await Future<void>.delayed(const Duration(milliseconds: 600));
 
-    expect(events.whereType<Map>().map((e) => e['type']),
-        contains('reconnecting'),
+    expect(
+        events.whereType<Map>().map((e) => e['type']), contains('reconnecting'),
         reason: 'the timeout has to stop the dead heartbeat and schedule a '
             'new connection, not just complain');
   });
@@ -431,8 +456,8 @@ void main() {
             'the socket failed and the document was told nothing — a screen '
             'bound to this channel waits forever'));
 
-    expect(events.whereType<Map>().map((e) => e['type']),
-        contains('disconnected'),
+    expect(
+        events.whereType<Map>().map((e) => e['type']), contains('disconnected'),
         reason: 'this is the only report a broken connection produces, so if '
             'it is missing the page has no way to know');
     expect(channel.isActive, isFalse);

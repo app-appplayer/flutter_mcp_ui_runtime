@@ -312,8 +312,8 @@ void main() {
       expect(group.count, 1);
       expect(group.watchers, [watcher]);
       expect(
-          () => group.watchers.add(
-              StateWatcher(path: 'b', onChange: (_, __) async {})),
+          () => group.watchers
+              .add(StateWatcher(path: 'b', onChange: (_, __) async {})),
           throwsUnsupportedError,
           reason: 'a caller that edits the returned list changes the group '
               'without the group knowing');
@@ -390,24 +390,28 @@ void main() {
       expect(resolver.resolve('{{permissions.system.info}}'), isFalse);
     });
 
-    test('a `.status` suffix reads the same permission', () {
+    test('a `.status` suffix reads the status of the permission', () {
       resolver.initialize(PermissionsConfig.fromJson(
           <String, dynamic>{'system.clipboard': true}));
+      resolver.statusSource = (permission, page) =>
+          permission == 'system.clipboard' ? 'granted' : 'unavailable';
 
-      expect(resolver.resolve('{{permissions.clipboard.status}}'), isTrue,
-          reason: '§7 documents both spellings; a document written the long '
-              'way would otherwise hide the button it is allowed to show');
+      expect(resolver.resolve('{{permissions.clipboard.status}}'), 'granted',
+          reason: 'spec 08 §8.4.5: the status is one of five words, and the '
+              'short name reads the same permission as the canonical one');
     });
 
-    test('an unknown path is refused rather than assumed', () {
+    test('a path that names no permission is not answered as one', () {
       resolver.initialize(PermissionsConfig.fromJson(<String, dynamic>{}));
 
-      expect(resolver.resolve('{{permissions.camera}}'), isFalse);
+      expect(resolver.handles('camera'), isFalse);
+      expect(resolver.isPermissionBinding('{{permissions.camera}}'), isFalse,
+          reason: 'it is the document\'s own state, read as state');
     });
 
     test('a checker may be supplied directly', () {
-      resolver.setChecker(PermissionChecker(PermissionsConfig.fromJson(
-          <String, dynamic>{'notification': true})));
+      resolver.setChecker(PermissionChecker(
+          PermissionsConfig.fromJson(<String, dynamic>{'notification': true})));
 
       expect(resolver.resolve('{{permissions.notification}}'), isTrue);
     });

@@ -84,6 +84,17 @@ class MCPPageWidget extends StatefulWidget {
   /// page. Running actions are owned by it and end when it is removed.
   static Object? pageOf(BuildContext context) =>
       context.findAncestorStateOfType<_MCPPageWidgetState>();
+
+  /// The permission declaration of the page that [context] sits in (§8.4.2);
+  /// null outside a page or when the page declares none. The page's own
+  /// context counts as inside it: the page renders its content with it.
+  static PermissionsConfig? declarationOf(BuildContext context) {
+    final own = context is StatefulElement ? context.state : null;
+    final page = own is _MCPPageWidgetState
+        ? own
+        : context.findAncestorStateOfType<_MCPPageWidgetState>();
+    return page?.widget.pageDefinition.permissions;
+  }
 }
 
 class _MCPPageWidgetState extends State<MCPPageWidget>
@@ -180,7 +191,9 @@ class _MCPPageWidgetState extends State<MCPPageWidget>
     // autoDispose channels are torn down in [dispose].
     final channels = widget.pageDefinition.channels;
     if (channels != null && channels.isNotEmpty) {
-      widget.runtimeEngine.channelManager.initializeChannels(channels);
+      widget.runtimeEngine.channelManager
+        ..declareOnPage(channels.keys, widget.pageDefinition.permissions)
+        ..initializeChannels(channels);
     }
 
     _runner = LifecycleRunner(

@@ -362,6 +362,10 @@ class PageDefinition extends core.PageConfig {
   /// `responsive.formFactor` (§14.1.3); null for `auto` or absent.
   final FormFactor? formFactorPin;
 
+  /// The page's own permission declaration (§8.4.2); null when it declares
+  /// none. It governs the client actions fired from this page.
+  final PermissionsConfig? permissions;
+
   PageDefinition({
     super.title,
     super.route,
@@ -371,6 +375,7 @@ class PageDefinition extends core.PageConfig {
     this.lifecycleDef,
     this.channels,
     this.formFactorPin,
+    this.permissions,
   }) : super(
           state: initialState != null ? {'initial': initialState} : null,
           lifecycle: lifecycleDef?.toJson(),
@@ -399,6 +404,7 @@ class PageDefinition extends core.PageConfig {
       lifecycleDef: definition.effectiveLifecycle,
       channels: definition.channels,
       formFactorPin: FormFactor.pinOf(props['responsive']),
+      permissions: definition.permissions,
     );
   }
 
@@ -777,6 +783,10 @@ class PermissionsConfig {
   /// HTTP permission settings
   final HttpPermissionConfig? http;
 
+  /// WebSocket permission settings: the hosts a `client.websocket` channel
+  /// may reach (`network.websocket`).
+  final HttpPermissionConfig? websocket;
+
   /// Shell execution permission settings
   final ShellPermissionConfig? shell;
 
@@ -789,40 +799,102 @@ class PermissionsConfig {
   /// System info permission settings
   final bool? systemInfo;
 
+  /// The items a `system.info` declaration lists (`["platform", "memory"]`):
+  /// only these are handed back. Null when the declaration names no items,
+  /// which covers every item.
+  final List<String>? systemInfoItems;
+
   PermissionsConfig({
     this.fileRead,
     this.fileWrite,
     this.http,
+    this.websocket,
     this.shell,
     this.clipboard,
     this.notification,
     this.systemInfo,
+    this.systemInfoItems,
   });
 
-  /// Accept both dotted spec naming (e.g., 'network.http', 'system.clipboard')
-  /// and short implementation naming (e.g., 'http', 'clipboard')
-  factory PermissionsConfig.fromJson(Map<String, dynamic> json) {
+  /// The declaration in effect on a page: each category the [page] declares
+  /// is the page's, and each one it leaves out is the [application]'s
+  /// (§8.4.2). Null when neither declares anything.
+  static PermissionsConfig? inEffect(
+    PermissionsConfig? application,
+    PermissionsConfig? page,
+  ) {
+    if (page == null || identical(page, application)) return application;
+    if (application == null) return page;
+    final pageInfo = page.systemInfo != null;
     return PermissionsConfig(
-      fileRead: (json['file.read'] ?? json['fileRead']) != null
-          ? FilePermissionConfig.fromJson(
-              (json['file.read'] ?? json['fileRead']) as Map<String, dynamic>)
-          : null,
-      fileWrite: (json['file.write'] ?? json['fileWrite']) != null
-          ? FilePermissionConfig.fromJson(
-              (json['file.write'] ?? json['fileWrite']) as Map<String, dynamic>)
-          : null,
-      http: (json['network.http'] ?? json['http']) != null
-          ? HttpPermissionConfig.fromJson(
-              (json['network.http'] ?? json['http']) as Map<String, dynamic>)
-          : null,
-      shell: (json['system.exec'] ?? json['shell']) != null
-          ? ShellPermissionConfig.fromJson(
-              (json['system.exec'] ?? json['shell']) as Map<String, dynamic>)
-          : null,
-      clipboard: (json['system.clipboard'] ?? json['clipboard']) as bool?,
-      notification: json['notification'] as bool?,
-      systemInfo: (json['system.info'] ?? json['systemInfo']) as bool?,
+      fileRead: page.fileRead ?? application.fileRead,
+      fileWrite: page.fileWrite ?? application.fileWrite,
+      http: page.http ?? application.http,
+      websocket: page.websocket ?? application.websocket,
+      shell: page.shell ?? application.shell,
+      clipboard: page.clipboard ?? application.clipboard,
+      notification: page.notification ?? application.notification,
+      systemInfo: pageInfo ? page.systemInfo : application.systemInfo,
+      systemInfoItems:
+          pageInfo ? page.systemInfoItems : application.systemInfoItems,
     );
+  }
+
+  /// Reads a declaration in any of its three spellings: the nested form of
+  /// the specification (`{"file": {"read": {...}}}`, §8.4.2), the dotted
+  /// category name (`"file.read"`, §8.4.1) and the short name (`fileRead`).
+  factory PermissionsConfig.fromJson(Map<String, dynamic> json) {
+    final fileRead = _category(json, 'file', 'read', 'fileRead');
+    final fileWrite = _category(json, 'file', 'write', 'fileWrite');
+    final http = _category(json, 'network', 'http', 'http');
+    final websocket = _category(json, 'network', 'websocket', 'websocket');
+    final shell = _category(json, 'system', 'exec', 'shell');
+    final info = _category(json, 'system', 'info', 'systemInfo');
+    return PermissionsConfig(
+      fileRead: fileRead is Map
+          ? FilePermissionConfig.fromJson(Map<String, dynamic>.from(fileRead))
+          : null,
+      fileWrite: fileWrite is Map
+          ? FilePermissionConfig.fromJson(Map<String, dynamic>.from(fileWrite))
+          : null,
+      http: http is Map
+          ? HttpPermissionConfig.fromJson(Map<String, dynamic>.from(http))
+          : null,
+      websocket: websocket is Map
+          ? HttpPermissionConfig.fromJson(Map<String, dynamic>.from(websocket))
+          : null,
+      shell: shell is Map
+          ? ShellPermissionConfig.fromJson(Map<String, dynamic>.from(shell))
+          : null,
+      clipboard: _declared(_category(json, 'system', 'clipboard', 'clipboard')),
+      notification:
+          _declared(_category(json, 'system', 'notification', 'notification')),
+      systemInfo: _declared(info),
+      systemInfoItems: info is List && info.isNotEmpty ? _strings(info) : null,
+    );
+  }
+
+  /// The declaration of `<group>.<name>`, whichever spelling carries it.
+  static dynamic _category(
+    Map<String, dynamic> json,
+    String group,
+    String name,
+    String shortName,
+  ) {
+    final dotted = json['$group.$name'];
+    if (dotted != null) return dotted;
+    final nested = json[group];
+    if (nested is Map && nested[name] != null) return nested[name];
+    return json[shortName];
+  }
+
+  /// Whether a category without settings of its own is declared: `true`, a
+  /// non-empty list of the items it covers, or an object.
+  static bool? _declared(dynamic value) {
+    if (value == null) return null;
+    if (value is bool) return value;
+    if (value is List) return value.isNotEmpty;
+    return value is Map;
   }
 
   Map<String, dynamic> toJson() {
@@ -830,10 +902,11 @@ class PermissionsConfig {
       if (fileRead != null) 'file.read': fileRead!.toJson(),
       if (fileWrite != null) 'file.write': fileWrite!.toJson(),
       if (http != null) 'http': http!.toJson(),
+      if (websocket != null) 'network.websocket': websocket!.toJson(),
       if (shell != null) 'shell': shell!.toJson(),
       if (clipboard != null) 'clipboard': clipboard,
       if (notification != null) 'notification': notification,
-      if (systemInfo != null) 'systemInfo': systemInfo,
+      if (systemInfo != null) 'systemInfo': systemInfoItems ?? systemInfo,
     };
   }
 }
@@ -861,12 +934,36 @@ class FilePermissionConfig {
 
   factory FilePermissionConfig.fromJson(Map<String, dynamic> json) {
     return FilePermissionConfig(
-      allowedPaths: (json['allowedPaths'] as List<dynamic>?)?.cast<String>(),
+      allowedPaths: _strings(json['allowedPaths'] ?? json['paths']),
       allowedExtensions:
-          (json['allowedExtensions'] as List<dynamic>?)?.cast<String>(),
-      maxSize: json['maxSize'] as int?,
+          _strings(json['allowedExtensions'] ?? json['extensions']),
+      maxSize: parseByteSize(json['maxSize']),
       requireConfirmation: json['requireConfirmation'] as bool?,
     );
+  }
+
+  /// A size in bytes from a number or from text with a unit — `"10MB"`,
+  /// `"512 KB"`, `"1.5GB"`. Units are powers of 1024; text without a unit is
+  /// bytes. Null when [value] is absent. A value that is not a size throws
+  /// a [FormatException]: a limit that cannot be read is not read as no limit.
+  static int? parseByteSize(dynamic value) {
+    if (value == null) return null;
+    if (value is num) return value.toInt();
+    if (value is! String) {
+      throw FormatException('maxSize is not a size', value);
+    }
+    final match = RegExp(r'^\s*(\d+(?:\.\d+)?)\s*([kmgt]?)(?:i?b)?\s*$',
+            caseSensitive: false)
+        .firstMatch(value);
+    if (match == null) {
+      throw FormatException('maxSize is not a size', value);
+    }
+    const powers = {'': 0, 'k': 1, 'm': 2, 'g': 3, 't': 4};
+    var bytes = double.parse(match.group(1)!);
+    for (var i = powers[match.group(2)!.toLowerCase()]!; i > 0; i--) {
+      bytes *= 1024;
+    }
+    return bytes.round();
   }
 
   Map<String, dynamic> toJson() {
@@ -903,12 +1000,9 @@ class HttpPermissionConfig {
 
   factory HttpPermissionConfig.fromJson(Map<String, dynamic> json) {
     return HttpPermissionConfig(
-      allowedDomains:
-          (json['allowedDomains'] as List<dynamic>?)?.cast<String>(),
-      blockedDomains:
-          (json['blockedDomains'] as List<dynamic>?)?.cast<String>(),
-      allowedMethods:
-          (json['allowedMethods'] as List<dynamic>?)?.cast<String>(),
+      allowedDomains: _strings(json['allowedDomains'] ?? json['domains']),
+      blockedDomains: _strings(json['blockedDomains']),
+      allowedMethods: _strings(json['allowedMethods'] ?? json['methods']),
       blockLocalhost: json['blockLocalhost'] as bool? ?? true,
     );
   }
@@ -957,8 +1051,7 @@ class ShellPermissionConfig {
     final argsConfig = json['args'] as Map<String, dynamic>?;
 
     return ShellPermissionConfig(
-      allowedCommands:
-          (json['allowedCommands'] as List<dynamic>?)?.cast<String>(),
+      allowedCommands: _strings(json['allowedCommands'] ?? json['commands']),
       allowedWorkingDirs:
           (json['allowedWorkingDirs'] as List<dynamic>?)?.cast<String>(),
       timeout: json['timeout'] as int?,
@@ -1090,3 +1183,7 @@ class ChannelConfig {
     };
   }
 }
+
+/// The strings of a declared list, or null when the list is absent.
+List<String>? _strings(dynamic value) =>
+    value is List ? value.map((item) => item.toString()).toList() : null;

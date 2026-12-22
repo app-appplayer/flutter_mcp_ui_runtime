@@ -17,6 +17,9 @@ class PermissionStorage {
   /// Current server identifier for per-server permission scoping (PM-08)
   String? _serverId;
 
+  /// The server identifier the decisions are scoped to, if one is set.
+  String? get serverId => _serverId;
+
   /// Set the server identifier for per-server permission scoping
   void setServerId(String? serverId) {
     _serverId = serverId;
@@ -81,6 +84,26 @@ class PermissionStorage {
   Future<void> clearAllDecisions() async {
     await init();
     await _prefs!.remove(_effectiveDecisionsKey);
+  }
+
+  /// How many times [clearEveryServer] has run; what holds decisions in
+  /// memory drops them when it changes.
+  static int get clearedCount => _cleared;
+  static int _cleared = 0;
+
+  /// Clears every decision stored on this device, whichever server it was
+  /// stored for. A host on a device several accounts share calls it when the
+  /// account changes: the decisions of one person do not answer for the next.
+  static Future<void> clearEveryServer() async {
+    _cleared++;
+    final prefs = await SharedPreferences.getInstance();
+    final keys = prefs
+        .getKeys()
+        .where((key) => key.startsWith(_keyPrefix) && key.endsWith('decisions'))
+        .toList();
+    for (final key in keys) {
+      await prefs.remove(key);
+    }
   }
 
   /// Get all stored decisions

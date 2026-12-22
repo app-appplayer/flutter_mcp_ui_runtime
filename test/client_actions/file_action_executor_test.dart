@@ -461,7 +461,6 @@ void main() {
         'latin1',
         'iso-8859-1',
         'ascii',
-        'nonsense'
       ]) {
         final path = '${tmp.path}/${name.replaceAll('-', '')}.txt';
         final result = await executor.writeFile(<String, dynamic>{
@@ -737,6 +736,102 @@ void main() {
       expect(data['content'], 'fé');
       expect(data['offset'], 2);
       expect(data['length'], 2);
+    });
+  });
+
+  // An encoding is named, never guessed: text read or written under the
+  // wrong encoding is silently different text.
+  group('encodings', () {
+    test('reading under an unknown encoding is refused', () async {
+      final path = '${tmp.path}/plain.txt';
+      File(path).writeAsStringSync('hello');
+
+      final result = await executor
+          .readFile({'path': path, 'encoding': 'utf-16'}, context);
+
+      expect(result.success, isFalse);
+      expect(result.errorCode, 'UNSUPPORTED');
+      expect(result.errorDetails, {'encoding': 'utf-16'});
+    });
+
+    test('writing under an unknown encoding is refused and writes nothing',
+        () async {
+      final path = '${tmp.path}/never.txt';
+
+      final result = await executor.writeFile(
+          {'path': path, 'content': 'hello', 'encoding': 'utf-16'}, context);
+
+      expect(result.success, isFalse);
+      expect(result.errorCode, 'UNSUPPORTED');
+      expect(File(path).existsSync(), isFalse);
+    });
+
+    test('base64 content is written as its bytes, and read back the same',
+        () async {
+      final path = '${tmp.path}/bytes.bin';
+      final bytes = [0, 255, 16, 128, 7];
+
+      final written = await executor.writeFile(
+          {'path': path, 'content': base64.encode(bytes), 'encoding': 'base64'},
+          context);
+      expect(written.success, isTrue, reason: written.error);
+      expect(File(path).readAsBytesSync(), bytes);
+
+      final read = await executor
+          .readFile({'path': path, 'encoding': 'base64'}, context);
+      expect((read.data as Map)['content'], base64.encode(bytes));
+    });
+
+    test('base64 content appends as bytes', () async {
+      final path = '${tmp.path}/parts.bin';
+      for (final part in [
+        [1, 2, 3],
+        [4, 5]
+      ]) {
+        final result = await executor.writeFile({
+          'path': path,
+          'content': base64.encode(part),
+          'encoding': 'base64',
+          'append': true,
+        }, context);
+        expect(result.success, isTrue, reason: result.error);
+      }
+      expect(File(path).readAsBytesSync(), [1, 2, 3, 4, 5]);
+    });
+
+    test('content that is not base64 is refused and writes nothing', () async {
+      final path = '${tmp.path}/bad.bin';
+
+      final result = await executor.writeFile(
+          {'path': path, 'content': 'not base64!', 'encoding': 'base64'},
+          context);
+
+      expect(result.success, isFalse);
+      expect(result.errorCode, 'INVALID_CONTENT');
+      expect(File(path).existsSync(), isFalse);
+    });
+
+    test('text its encoding cannot carry is refused', () async {
+      final path = '${tmp.path}/ascii.txt';
+
+      final result = await executor.writeFile(
+          {'path': path, 'content': '가', 'encoding': 'ascii'}, context);
+
+      expect(result.success, isFalse);
+      expect(result.errorCode, 'INVALID_CONTENT');
+    });
+
+    test('text writes and appends under its encoding', () async {
+      final path = '${tmp.path}/latin.txt';
+      await executor.writeFile(
+          {'path': path, 'content': 'caf', 'encoding': 'latin1'}, context);
+      await executor.writeFile({
+        'path': path,
+        'content': 'é',
+        'encoding': 'latin1',
+        'append': true,
+      }, context);
+      expect(File(path).readAsBytesSync(), [0x63, 0x61, 0x66, 0xE9]);
     });
   });
 
