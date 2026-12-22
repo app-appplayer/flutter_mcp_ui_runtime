@@ -24,6 +24,7 @@ class ShellActionExecutor {
     if (HostPlatform.isWeb) {
       return ActionResult.error(
         'Shell execution not supported on web platform',
+        errorCode: 'UNSUPPORTED',
       );
     }
 
@@ -34,8 +35,8 @@ class ShellActionExecutor {
       }
 
       // Accept both 'cwd' (spec) and 'workingDir' (impl) (CA-09)
-      final workingDir = action['cwd'] as String? ??
-          action['workingDir'] as String?;
+      final workingDir =
+          action['cwd'] as String? ?? action['workingDir'] as String?;
       final timeout = action['timeout'] as int? ?? 30000;
       final environment = _parseEnvironment(action['environment']);
 
@@ -83,12 +84,10 @@ class ShellActionExecutor {
       // not a rare race — a command whose entire output is one short line hits
       // it routinely, and the document is handed an empty `stdout` for a
       // command that printed.
-      final stdoutDone = process.stdout
-          .transform(const SystemEncoding().decoder)
-          .join();
-      final stderrDone = process.stderr
-          .transform(const SystemEncoding().decoder)
-          .join();
+      final stdoutDone =
+          process.stdout.transform(const SystemEncoding().decoder).join();
+      final stderrDone =
+          process.stderr.transform(const SystemEncoding().decoder).join();
 
       // Wait for completion with timeout
       final exitCode = await process.exitCode.timeout(

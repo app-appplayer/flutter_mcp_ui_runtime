@@ -1,3 +1,18 @@
+## [0.10.0] - 2026-12-22
+
+### Added
+- `client.readFile` reads bytes: `encoding: base64` returns `content` as base64, and `offset` / `length` select a byte range so a large file is read in parts (spec 04 §4.12.2). Text reads take the same range and keep whole characters: a UTF-8 range that would split a character is narrowed to the characters inside it, or widened to one when it holds none. The result carries `encoding`, `offset` and `length` (the bytes actually read, so the next part starts at `offset + length`) and `size`. An `offset` past the end fails with `INVALID_RANGE`; one read above `FileActionExecutor.maxReadBytes` (default 16 MiB) fails with `TOO_LARGE` and `details.limit`. A missing file fails with `NOT_FOUND`.
+- `PermissionStorage` and `PermissionDecision` are exported. A host capability that shares the person's consent with the screens — HTTP from an app's JS under one grant per app — reads and writes the same record the `PermissionManager` keeps: the app as the server id, the permission type (`network.http`), the scope (the host name).
+- `client.httpRequest` `responseType` (`json` · `text` · `base64`) sets the form of `event.data` (spec 04 §4.12.5); `base64` hands back the body bytes. Absent, the content type decides as before.
+- `client.readFile`, `client.writeFile`, `client.listFiles` and `client.exec` refused in a browser carry the error code `UNSUPPORTED` (spec 08 §8.2.5); they carried a message only.
+
+### Breaking (behaviour)
+- `client.readFile` `size` is the whole file in bytes. A text read reported the number of characters, which differs for any non-ASCII text.
+- A read above `maxReadBytes` — a whole file without a range, or a `length` above it — fails with `TOO_LARGE` instead of loading the whole file; the file is read in parts with `offset` and `length`, as text or as base64.
+
+### Changed
+- Depends on `flutter_mcp_ui_core` ^0.7.7 and `mcp_bundle` ^0.4.17.
+
 ## [0.9.8] - 2026-12-16
 
 ### Fixed

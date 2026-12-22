@@ -83,6 +83,8 @@ export 'src/channels/channel_types/mcp_stream_channel.dart'
     show McpStreamChannel, StreamSourceResolver;
 export 'src/channels/rate_limiter.dart';
 export 'src/permissions/permission_manager.dart';
+export 'src/permissions/permission_storage.dart'
+    show PermissionStorage, PermissionDecision;
 export 'src/permissions/trust_level.dart' show TrustLevel, TrustLevelManager;
 export 'src/client_actions/client_action_handler.dart';
 export 'src/client_resources/client_resource_resolver.dart';

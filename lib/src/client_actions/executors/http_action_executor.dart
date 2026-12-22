@@ -80,8 +80,9 @@ class HttpActionExecutor {
             return ActionResult.error('Unsupported HTTP method: $method');
         }
 
-        // Parse response
-        final responseData = _parseResponse(response);
+        // Parse response in the form the document asked for.
+        final responseData =
+            _parseResponse(response, action['responseType'] as String?);
 
         return ActionResult.success(data: {
           'status': response.statusCode,
@@ -131,8 +132,26 @@ class HttpActionExecutor {
     return body.toString();
   }
 
-  /// Parse response body
-  dynamic _parseResponse(http.Response response) {
+  /// Parse response body.
+  ///
+  /// `responseType` (spec 04 §4.12.5): `base64` hands back the body bytes as
+  /// base64, `text` the body as text, `json` the decoded body. Absent or
+  /// unrecognized, a JSON content type gives `json` and any other `text`.
+  /// A body that does not decode as JSON is handed over as text.
+  dynamic _parseResponse(http.Response response, String? responseType) {
+    switch (responseType?.toLowerCase()) {
+      case 'base64':
+        return base64Encode(response.bodyBytes);
+      case 'text':
+        return response.body;
+      case 'json':
+        try {
+          return jsonDecode(response.body);
+        } catch (_) {
+          return response.body;
+        }
+    }
+
     final contentType = response.headers['content-type'] ?? '';
 
     if (contentType.contains('application/json')) {

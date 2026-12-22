@@ -121,6 +121,22 @@ void main() {
       expect(engine.stateManager.get('rows'), <String, dynamic>{'total': 5});
     });
 
+    // Spec 04 §4.5: binary contents land as `{blob, mimeType}`, untouched.
+    test('binary content lands as {blob, mimeType}, not decoded or dropped',
+        () async {
+      engine.registerResourceSubscription('ui://photo', 'photo');
+      final blob = base64Encode(<int>[0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]);
+
+      await engine.handleMCPNotification(<String, dynamic>{
+        'uri': 'ui://photo',
+        'content': <String, dynamic>{'blob': blob, 'mimeType': 'image/png'},
+      });
+
+      expect(engine.stateManager.get('photo'),
+          <String, dynamic>{'blob': blob, 'mimeType': 'image/png'},
+          reason: 'a document hands the image on as the server sent it');
+    });
+
     test('the standard form reads the resource through the host', () async {
       engine.registerResourceSubscription('ui://rows', 'rows');
       engine.stateManager.set('notificationCount', 2);

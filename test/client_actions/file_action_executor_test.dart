@@ -98,7 +98,8 @@ void main() {
   });
 
   group('selectFile', () {
-    test('a cancelled picker is a success with no data, not an error', () async {
+    test('a cancelled picker is a success with no data, not an error',
+        () async {
       FilePicker.platform = _FakePicker(pick: null);
       final result = await executor.selectFile({}, context);
       expect(result.success, isTrue,
@@ -108,14 +109,18 @@ void main() {
 
     test('spec filter objects become extensions, dots stripped', () async {
       final picker = _FakePicker(
-        pick: _picked([PlatformFile(name: 'a.png', size: 3, path: '/tmp/a.png')]),
+        pick:
+            _picked([PlatformFile(name: 'a.png', size: 3, path: '/tmp/a.png')]),
       );
       FilePicker.platform = picker;
 
       await executor.selectFile({
         'title': 'Pick art',
         'filters': [
-          {'name': 'Images', 'extensions': ['.png', 'jpg']},
+          {
+            'name': 'Images',
+            'extensions': ['.png', 'jpg']
+          },
         ],
       }, context);
 
@@ -127,7 +132,9 @@ void main() {
     test('the flat allowedExtensions form is accepted too', () async {
       final picker = _FakePicker(pick: _picked(const []));
       FilePicker.platform = picker;
-      await executor.selectFile({'allowedExtensions': ['.pdf']}, context);
+      await executor.selectFile({
+        'allowedExtensions': ['.pdf']
+      }, context);
       expect(picker.allowedExtensions, ['pdf']);
     });
 
@@ -245,8 +252,10 @@ void main() {
 
     test('a byte list is written as bytes', () async {
       final path = '${tmp.path}/blob.bin';
-      final result = await executor
-          .writeFile({'path': path, 'content': [1, 2, 3]}, context);
+      final result = await executor.writeFile({
+        'path': path,
+        'content': [1, 2, 3]
+      }, context);
       expect(result.success, isTrue);
       expect(File(path).readAsBytesSync(), [1, 2, 3]);
     });
@@ -292,7 +301,9 @@ void main() {
     test('bytes are saved as bytes', () async {
       final target = '${tmp.path}/blob.bin';
       FilePicker.platform = _FakePicker(save: target);
-      await executor.saveFile({'content': [7, 8]}, context);
+      await executor.saveFile({
+        'content': [7, 8]
+      }, context);
       expect(File(target).readAsBytesSync(), [7, 8]);
     });
   });
@@ -328,8 +339,9 @@ void main() {
 
       final all = await executor
           .listFiles({'path': tmp.path, 'includeHidden': true}, context);
-      final allNames =
-          ((all.data as Map)['files'] as List).map((e) => (e as Map)['name'] as String).toList();
+      final allNames = ((all.data as Map)['files'] as List)
+          .map((e) => (e as Map)['name'] as String)
+          .toList();
       expect(allNames, contains('.hidden'));
     });
 
@@ -423,8 +435,7 @@ void main() {
       expect(File(path).readAsStringSync(), 'one two');
     });
 
-    test('binary content is written as bytes, and appended as bytes',
-        () async {
+    test('binary content is written as bytes, and appended as bytes', () async {
       final path = '${tmp.path}/a.bin';
 
       await executor.writeFile(<String, dynamic>{
@@ -444,8 +455,14 @@ void main() {
     });
 
     test('each named encoding is honoured', () async {
-      for (final name in const ['utf-8', 'utf8', 'latin1', 'iso-8859-1',
-        'ascii', 'nonsense']) {
+      for (final name in const [
+        'utf-8',
+        'utf8',
+        'latin1',
+        'iso-8859-1',
+        'ascii',
+        'nonsense'
+      ]) {
         final path = '${tmp.path}/${name.replaceAll('-', '')}.txt';
         final result = await executor.writeFile(<String, dynamic>{
           'path': path,
@@ -508,11 +525,218 @@ void main() {
       final path = '${tmp.path}/a.bin';
       File(path).writeAsBytesSync(<int>[1, 2, 3]);
 
-      final result = await executor.readFile(
-          <String, dynamic>{'path': path, 'binary': true}, context);
+      final result = await executor
+          .readFile(<String, dynamic>{'path': path, 'binary': true}, context);
 
       expect((result.data! as Map)['binary'], isTrue);
       expect((result.data! as Map)['size'], 3);
+    });
+  });
+
+  // Spec 04 §4.12.2: `encoding: base64` with `offset` and `length`, `size` in
+  // bytes, `INVALID_RANGE` and `TOO_LARGE`.
+  group('readFile — base64 and byte ranges', () {
+    late String path;
+    final bytes = List<int>.generate(10, (i) => i * 25); // 0..225
+
+    setUp(() {
+      path = '${tmp.path}/range.bin';
+      File(path).writeAsBytesSync(bytes);
+    });
+
+    Future<Map<String, dynamic>> read(Map<String, dynamic> params) async {
+      final result =
+          await executor.readFile({'path': path, ...params}, context);
+      expect(result.success, isTrue, reason: result.error);
+      return result.data as Map<String, dynamic>;
+    }
+
+    test('base64 without a range is the whole file', () async {
+      final data = await read({'encoding': 'base64'});
+      expect(base64Decode(data['content'] as String), bytes);
+      expect(data['encoding'], 'base64');
+      expect(data['offset'], 0);
+      expect(data['length'], 10);
+      expect(data['size'], 10);
+    });
+
+    test('offset and length read only that range', () async {
+      final data = await read({'encoding': 'base64', 'offset': 3, 'length': 4});
+      expect(base64Decode(data['content'] as String), bytes.sublist(3, 7));
+      expect(data['offset'], 3);
+      expect(data['length'], 4);
+      expect(data['size'], 10, reason: 'size is the whole file, not the part');
+    });
+
+    test('a length running past the end reads to the end', () async {
+      final data =
+          await read({'encoding': 'base64', 'offset': 8, 'length': 50});
+      expect(base64Decode(data['content'] as String), bytes.sublist(8));
+      expect(data['length'], 2);
+    });
+
+    test('an offset at the end reads nothing', () async {
+      final data = await read({'encoding': 'base64', 'offset': 10});
+      expect(data['content'], '');
+      expect(data['length'], 0);
+    });
+
+    test('numeric strings from bindings are accepted', () async {
+      final data =
+          await read({'encoding': 'base64', 'offset': '2', 'length': '2'});
+      expect(base64Decode(data['content'] as String), bytes.sublist(2, 4));
+    });
+
+    test('an offset past the end is INVALID_RANGE', () async {
+      final result = await executor.readFile(
+          {'path': path, 'encoding': 'base64', 'offset': 11}, context);
+      expect(result.success, isFalse);
+      expect(result.errorCode, 'INVALID_RANGE');
+    });
+
+    test('a negative offset or length is INVALID_RANGE', () async {
+      for (final params in [
+        {'offset': -1},
+        {'length': -1},
+      ]) {
+        final result = await executor
+            .readFile({'path': path, 'encoding': 'base64', ...params}, context);
+        expect(result.errorCode, 'INVALID_RANGE', reason: '$params');
+      }
+    });
+
+    test('a read above the limit is TOO_LARGE and carries the limit', () async {
+      final small = FileActionExecutor(maxReadBytes: 4);
+      final result =
+          await small.readFile({'path': path, 'encoding': 'base64'}, context);
+      expect(result.success, isFalse);
+      expect(result.errorCode, 'TOO_LARGE');
+      expect(result.errorDetails, {'limit': 4});
+
+      final part = await small.readFile(
+          {'path': path, 'encoding': 'base64', 'offset': 4, 'length': 4},
+          context);
+      expect(part.success, isTrue,
+          reason: 'the limit is per read, so the file is readable in parts');
+      expect(base64Decode((part.data as Map)['content'] as String),
+          bytes.sublist(4, 8));
+    });
+
+    test('a text file above the limit is TOO_LARGE', () async {
+      final textPath = '${tmp.path}/big.txt';
+      File(textPath).writeAsStringSync('abcdefgh');
+      final result = await FileActionExecutor(maxReadBytes: 4)
+          .readFile({'path': textPath}, context);
+      expect(result.errorCode, 'TOO_LARGE');
+    });
+
+    test('a text read reports size in bytes, not characters', () async {
+      final textPath = '${tmp.path}/ko.txt';
+      File(textPath).writeAsStringSync('가나'); // 6 bytes in UTF-8
+      final result = await executor.readFile({'path': textPath}, context);
+      final data = result.data as Map<String, dynamic>;
+      expect(data['content'], '가나');
+      expect(data['size'], 6);
+    });
+
+    test('a missing file is NOT_FOUND', () async {
+      final result = await executor.readFile(
+          {'path': '${tmp.path}/none.bin', 'encoding': 'base64'}, context);
+      expect(result.errorCode, 'NOT_FOUND');
+    });
+  });
+
+  // Text reads take the same byte range and keep whole characters
+  // (spec 04 §4.12.2).
+  group('readFile — text in parts', () {
+    late String path;
+    // 'a' (1 byte) · '가' (3) · 'b' (1) · '😀' (4) · 'c' (1) = 10 bytes.
+    const text = 'a가b😀c';
+
+    setUp(() {
+      path = '${tmp.path}/mixed.txt';
+      File(path).writeAsStringSync(text);
+    });
+
+    Future<Map<String, dynamic>> read(Map<String, dynamic> params,
+        {FileActionExecutor? using}) async {
+      final result = await (using ?? executor)
+          .readFile({'path': path, ...params}, context);
+      expect(result.success, isTrue, reason: result.error);
+      return result.data as Map<String, dynamic>;
+    }
+
+    test('a range on whole characters reads exactly that range', () async {
+      final data = await read({'offset': 1, 'length': 4});
+      expect(data['content'], '가b');
+      expect(data['offset'], 1);
+      expect(data['length'], 4);
+      expect(data['size'], 10);
+    });
+
+    test('an end inside a character moves back before it', () async {
+      final data = await read({'offset': 0, 'length': 3});
+      expect(data['content'], 'a');
+      expect(data['length'], 1);
+    });
+
+    test('a start inside a character moves past it', () async {
+      final data = await read({'offset': 2, 'length': 8});
+      expect(data['content'], 'b😀c');
+      expect(data['offset'], 4);
+      expect(data['length'], 6);
+    });
+
+    test('a range holding no whole character widens to one', () async {
+      final data = await read({'offset': 5, 'length': 1});
+      expect(data['content'], '😀');
+      expect(data['offset'], 5);
+      expect(data['length'], 4);
+    });
+
+    test('length 0 reads nothing', () async {
+      final data = await read({'offset': 1, 'length': 0});
+      expect(data['content'], '');
+      expect(data['length'], 0);
+    });
+
+    test('parts read at offset + length rebuild the text', () async {
+      final parts = StringBuffer();
+      var offset = 0;
+      while (offset < 10) {
+        final data = await read({'offset': offset, 'length': 2});
+        parts.write(data['content']);
+        offset = (data['offset'] as int) + (data['length'] as int);
+      }
+      expect(parts.toString(), text);
+    });
+
+    test('a file above the limit is read in text parts', () async {
+      final small = FileActionExecutor(maxReadBytes: 4);
+      final whole = await small.readFile({'path': path}, context);
+      expect(whole.errorCode, 'TOO_LARGE');
+      expect(whole.errorDetails, {'limit': 4});
+
+      final parts = StringBuffer();
+      var offset = 0;
+      while (offset < 10) {
+        final data = await read({'offset': offset, 'length': 4}, using: small);
+        parts.write(data['content']);
+        offset = (data['offset'] as int) + (data['length'] as int);
+      }
+      expect(parts.toString(), text);
+    });
+
+    test('latin1 reads the byte range as is', () async {
+      final latinPath = '${tmp.path}/latin.txt';
+      File(latinPath).writeAsBytesSync(latin1.encode('café!'));
+      final result = await executor.readFile(
+          {'path': latinPath, 'encoding': 'latin1', 'offset': 2, 'length': 2},
+          context);
+      final data = result.data as Map<String, dynamic>;
+      expect(data['content'], 'fé');
+      expect(data['offset'], 2);
+      expect(data['length'], 2);
     });
   });
 
@@ -525,8 +749,8 @@ void main() {
     });
 
     Future<List<dynamic>> list(Map<String, dynamic> action) async {
-      final result = await executor.listFiles(
-          <String, dynamic>{'path': tmp.path, ...action}, context);
+      final result = await executor
+          .listFiles(<String, dynamic>{'path': tmp.path, ...action}, context);
       expect(result.success, isTrue);
       return (result.data! as Map)['files'] as List<dynamic>;
     }
@@ -556,8 +780,8 @@ void main() {
     });
 
     test('a directory that is not there is reported, not thrown', () async {
-      final result = await executor.listFiles(
-          <String, dynamic>{'path': '${tmp.path}/nope'}, context);
+      final result = await executor
+          .listFiles(<String, dynamic>{'path': '${tmp.path}/nope'}, context);
 
       expect(result.success, isFalse);
     });

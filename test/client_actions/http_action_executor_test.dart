@@ -42,6 +42,7 @@ void main() {
   late int status;
   late String responseBody;
   late ContentType responseType;
+  List<int>? responseBytes;
   HttpOverrides? saved;
 
   setUp(() async {
@@ -69,6 +70,7 @@ void main() {
     status = 200;
     responseBody = jsonEncode({'ok': true, 'rows': 3});
     responseType = ContentType.json;
+    responseBytes = null;
 
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((request) async {
@@ -79,7 +81,11 @@ void main() {
 
       request.response.statusCode = status;
       request.response.headers.contentType = responseType;
-      request.response.write(responseBody);
+      if (responseBytes != null) {
+        request.response.add(responseBytes!);
+      } else {
+        request.response.write(responseBody);
+      }
       await request.response.close();
     });
   });
@@ -295,6 +301,53 @@ void main() {
       expect(data['status'], 503);
       expect(data['data'], {'message': 'maintenance'});
       expect(data['statusText'], isNotNull);
+    });
+  });
+
+  group('responseType', () {
+    test('base64 hands back the body bytes, including bytes that are not text',
+        () async {
+      responseType = ContentType.binary;
+      responseBytes = [0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe];
+
+      final result = await executor
+          .request({'url': url(), 'responseType': 'base64'}, context);
+
+      expect(result.success, isTrue);
+      final data = (result.data! as Map)['data'] as String;
+      expect(base64Decode(data), [0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe],
+          reason: 'a binary answer read as text loses bytes it cannot decode');
+    });
+
+    test('base64 applies under a JSON content type too', () async {
+      final result = await executor
+          .request({'url': url(), 'responseType': 'base64'}, context);
+
+      final data = (result.data! as Map)['data'] as String;
+      expect(jsonDecode(utf8.decode(base64Decode(data))), {'ok': true, 'rows': 3});
+    });
+
+    test('text keeps a JSON body as its text', () async {
+      final result = await executor
+          .request({'url': url(), 'responseType': 'text'}, context);
+
+      expect((result.data! as Map)['data'], jsonEncode({'ok': true, 'rows': 3}));
+    });
+
+    test('json decodes a body served under another content type', () async {
+      responseType = ContentType.text;
+
+      final result = await executor
+          .request({'url': url(), 'responseType': 'json'}, context);
+
+      expect((result.data! as Map)['data'], {'ok': true, 'rows': 3});
+    });
+
+    test('an unknown responseType falls back to the content type', () async {
+      final result = await executor
+          .request({'url': url(), 'responseType': 'stream'}, context);
+
+      expect((result.data! as Map)['data'], {'ok': true, 'rows': 3});
     });
   });
 

@@ -56,21 +56,23 @@ void main() {
     expect(result.error, contains('not supported on web'),
         reason: 'an empty success here reads as "the file was empty", which '
             'is a different fact from "this platform cannot read files"');
+    expect(result.errorCode, 'UNSUPPORTED');
   });
 
   test('writing a file is refused by name', () async {
-    final result = await executor.writeFile(
-        const {'path': '/tmp/a.txt', 'content': 'x'}, context);
+    final result = await executor
+        .writeFile(const {'path': '/tmp/a.txt', 'content': 'x'}, context);
 
     expect(result.success, isFalse);
     expect(result.error, contains('not supported on web'));
+    expect(result.errorCode, 'UNSUPPORTED');
   });
 
   test('listing a directory is refused by name', () async {
-    final result =
-        await executor.listFiles(const {'path': '/tmp'}, context);
+    final result = await executor.listFiles(const {'path': '/tmp'}, context);
 
     expect(result.success, isFalse);
     expect(result.error, contains('not supported on web'));
+    expect(result.errorCode, 'UNSUPPORTED');
   });
 }
