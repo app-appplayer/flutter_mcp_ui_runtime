@@ -129,7 +129,7 @@ class _MenuEntry extends StatelessWidget {
       dense: true,
       selected: selected,
       enabled: enabled,
-      contentPadding: EdgeInsets.only(left: 16.0 + depth * 16, right: 8),
+      contentPadding: EdgeInsetsDirectional.only(start: 16.0 + depth * 16, end: 8),
       leading: item['icon'] != null ? const Icon(Icons.circle, size: 8) : null,
       // Collapsed labels move into tooltips rather than disappearing, so the
       // rail stays usable without a legend.

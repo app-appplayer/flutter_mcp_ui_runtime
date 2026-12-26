@@ -145,6 +145,10 @@ class ChartWidgetFactory extends WidgetFactory {
             labelColor.withValues(alpha: 0.6));
 
     if (chartData.isEmpty && datasets.isEmpty) {
+      // A chart with no data keeps its frame and size. What it says is the
+      // host's word for `chart.empty` (spec 12 §12.11); with no word the
+      // frame is empty.
+      final emptyWord = context.word('chart.empty');
       return applyCommonWrappers(
         Container(
           width: width,
@@ -155,10 +159,12 @@ class ChartWidgetFactory extends WidgetFactory {
             borderRadius: BorderRadius.circular(8),
             color: effectiveBackground,
           ),
-          child: Text(
-            'No chart data',
-            style: TextStyle(color: labelColor.withValues(alpha: 0.6)),
-          ),
+          child: emptyWord.isEmpty
+              ? null
+              : Text(
+                  emptyWord,
+                  style: TextStyle(color: labelColor.withValues(alpha: 0.6)),
+                ),
         ),
         properties,
         context,
@@ -241,24 +247,28 @@ class ChartWidgetFactory extends WidgetFactory {
       ),
     );
 
-    // A text summary for assistive technology (§10.2.7).
+    // A text summary for assistive technology (§10.2.7). A series the
+    // document left unnamed is read by the host's word for it (spec 12
+    // §12.11), or by nothing.
+    final seriesWord = context.word('a11y.series');
     final summary = [
       if (datasets.isNotEmpty)
         for (final ds in datasets)
           plotSummaryEntry(
-            label: ds.label.isEmpty ? 'Series' : ds.label,
+            label: ds.label.isEmpty ? seriesWord : ds.label,
             stats: PlotStats.of(ds.data),
             unit: valueAxis.unit,
           )
       else
         plotSummaryEntry(
-          label: 'Series',
+          label: seriesWord,
           stats: PlotStats.of(chartData.map((p) => p.value)),
           unit: valueAxis.unit,
         ),
     ];
     chart = Semantics(
-      label: plotSemanticsText(title, summary, valueAxis.format),
+      label: plotSemanticsText(
+          title, summary, valueAxis.format, context.word),
       child: chart,
     );
 

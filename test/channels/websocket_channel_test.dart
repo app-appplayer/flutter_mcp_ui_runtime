@@ -14,8 +14,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
-import 'package:flutter_mcp_ui_runtime/src/channels/channel_types/websocket_channel.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../support/built_in_calls.dart';
 
 /// A one-connection echo server that the test drives.
 class _Server {
@@ -79,7 +80,7 @@ void main() {
 
   test('start connects, and the `connected` event cannot be observed',
       () async {
-    final channel = WebSocketChannel(url: server.url, autoReconnect: false);
+    final channel = webSocketChannel(url: server.url, autoReconnect: false);
     addTearDown(channel.stop);
 
     await channel.start();
@@ -99,7 +100,7 @@ void main() {
   });
 
   test('a JSON message arrives decoded, a plain one arrives as text', () async {
-    final channel = WebSocketChannel(url: server.url, autoReconnect: false);
+    final channel = webSocketChannel(url: server.url, autoReconnect: false);
     addTearDown(channel.stop);
     await channel.start();
 
@@ -138,7 +139,7 @@ void main() {
       },
     );
 
-    final channel = WebSocketChannel(url: server.url, autoReconnect: false);
+    final channel = webSocketChannel(url: server.url, autoReconnect: false);
     addTearDown(channel.stop);
     await channel.start();
 
@@ -153,12 +154,12 @@ void main() {
     // connection lands raises this, and the action handler is what turns it
     // into a reported failure — the widget must not have to guard it itself,
     // but it must also not silently swallow the message.
-    final channel = WebSocketChannel(url: server.url, autoReconnect: false);
+    final channel = webSocketChannel(url: server.url, autoReconnect: false);
     expect(() => channel.send('too early'), throwsStateError);
   });
 
   test('a dropped connection is announced', () async {
-    final channel = WebSocketChannel(url: server.url, autoReconnect: false);
+    final channel = webSocketChannel(url: server.url, autoReconnect: false);
     addTearDown(channel.stop);
     await channel.start();
 
@@ -175,7 +176,7 @@ void main() {
   });
 
   test('autoReconnect dials again after a drop', () async {
-    final channel = WebSocketChannel(
+    final channel = webSocketChannel(
       url: server.url,
       autoReconnect: true,
       reconnectDelay: 50,
@@ -206,7 +207,7 @@ void main() {
     // Port 1 on loopback: nothing listens there. With autoReconnect off there
     // is nothing more to wait for, and a start that returned normally would
     // be announced as a connection.
-    final channel = WebSocketChannel(
+    final channel = webSocketChannel(
       url: 'ws://127.0.0.1:1',
       autoReconnect: false,
     );
@@ -218,7 +219,7 @@ void main() {
 
   test('with autoReconnect a failed first connection is reported and retried',
       () async {
-    final channel = WebSocketChannel(
+    final channel = webSocketChannel(
       url: 'ws://127.0.0.1:1',
       reconnectDelay: 20,
       maxReconnectAttempts: 1,
@@ -242,7 +243,7 @@ void main() {
   });
 
   test('stop closes the socket and the stream stays quiet', () async {
-    final channel = WebSocketChannel(url: server.url, autoReconnect: false);
+    final channel = webSocketChannel(url: server.url, autoReconnect: false);
     await channel.start();
 
     await channel.stop();
@@ -263,7 +264,7 @@ void main() {
     await server.close();
     server = await _Server.start(onMessage: (_, message) => beats.add(message));
 
-    final channel = WebSocketChannel(
+    final channel = webSocketChannel(
       url: server.url,
       autoReconnect: false,
       heartbeatInterval: 60,
@@ -286,7 +287,7 @@ void main() {
     );
     addTearDown(server.close);
 
-    final channel = WebSocketChannel(url: server.url, autoReconnect: false);
+    final channel = webSocketChannel(url: server.url, autoReconnect: false);
     addTearDown(channel.stop);
     await channel.start();
 
@@ -304,7 +305,7 @@ void main() {
 
   test('sending before the socket is open is refused by name', () {
     final channel =
-        WebSocketChannel(url: 'ws://127.0.0.1:1', autoReconnect: false);
+        webSocketChannel(url: 'ws://127.0.0.1:1', autoReconnect: false);
 
     expect(() => channel.send('x'), throwsStateError,
         reason: 'a send that vanishes leaves the document believing the other '
@@ -315,7 +316,7 @@ void main() {
     final server = await _Server.start();
     addTearDown(server.close);
 
-    final channel = WebSocketChannel(url: server.url, autoReconnect: false);
+    final channel = webSocketChannel(url: server.url, autoReconnect: false);
     addTearDown(channel.stop);
     await channel.start();
 
@@ -339,7 +340,7 @@ void main() {
     final server = await _Server.start();
     addTearDown(server.close);
 
-    final channel = WebSocketChannel(
+    final channel = webSocketChannel(
       url: server.url,
       autoReconnect: false,
       // The timeout has to be well inside the interval: the next ping is
@@ -369,7 +370,7 @@ void main() {
     final server = await _Server.start();
     addTearDown(server.close);
 
-    final channel = WebSocketChannel(
+    final channel = webSocketChannel(
       url: server.url,
       autoReconnect: true,
       maxReconnectAttempts: 2,
@@ -393,14 +394,9 @@ void main() {
 
   test('a peer that breaks the protocol is announced as a disconnect',
       () async {
-    // Why this channel has no `onError` arm on its socket.
-    //
-    // A client `WebSocket` turns every failure it can have into a close: the
-    // SDK's reader catches the error, sends a close frame, and closes its
-    // controller. Nothing is ever added as an error, so a handler there would
-    // be a report that never fires — and a reader of this code would take it
-    // for the place failures are reported. `disconnected`, with the close
-    // code, is the report.
+    // A client `WebSocket` turns every failure it can have into a close, so
+    // the close code is where the failure is read: the channel reports it as
+    // an error and says the connection is over.
     //
     // A server that upgrades by hand, so the test keeps the raw socket and
     // can put bytes on it that no well-behaved peer would send.
@@ -424,7 +420,7 @@ void main() {
       await socket.flush();
     });
 
-    final channel = WebSocketChannel(
+    final channel = webSocketChannel(
       url: 'ws://127.0.0.1:${raw.port}',
       autoReconnect: false,
     );
@@ -441,10 +437,7 @@ void main() {
       if (e is Map && e['type'] == 'disconnected' && !done.isCompleted) {
         done.complete();
       }
-    }, onError: (Object e) {
-      events.add(e);
-      if (!done.isCompleted) done.complete();
-    });
+    }, onError: (Object e) => events.add(e));
 
     // FIN + all three reserved bits + a reserved opcode: rejected by any
     // conforming reader.
@@ -458,8 +451,10 @@ void main() {
 
     expect(
         events.whereType<Map>().map((e) => e['type']), contains('disconnected'),
-        reason: 'this is the only report a broken connection produces, so if '
-            'it is missing the page has no way to know');
+        reason: 'a page that is not told waits for data that cannot come');
+    expect(events.whereType<String>().single, contains('1002'),
+        reason: 'a connection broken by its peer is a failure of the channel, '
+            'told apart from one that was closed normally');
     expect(channel.isActive, isFalse);
   });
 }

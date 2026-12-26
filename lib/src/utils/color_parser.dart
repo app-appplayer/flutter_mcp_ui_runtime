@@ -81,6 +81,10 @@ abstract final class DslColor {
     caseSensitive: false,
   );
 
+  /// [color] as a document writes it, `#AARRGGBB`.
+  static String write(Color color) =>
+      '#${color.toARGB32().toRadixString(16).padLeft(8, '0').toUpperCase()}';
+
   /// Parses [value] as a DSL color.
   ///
   /// [slotResolver] resolves a scheme slot against the active theme. Pass it

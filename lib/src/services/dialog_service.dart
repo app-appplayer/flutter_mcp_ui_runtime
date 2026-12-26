@@ -31,13 +31,19 @@ class DialogService extends RuntimeService {
   NavigatorState? get _navigator =>
       navigatorResolver != null ? navigatorResolver!() : navigatorKey.currentState;
 
-  /// Shows a dialog with custom content
+  /// Shows a dialog with custom content.
+  ///
+  /// [defaultActionText] names the single dismissing control of an alert
+  /// that declares no [actions]. The caller supplies it — the host's word
+  /// for `action.ok` (spec 12 §12.11); this service carries no word of its
+  /// own, and with none the control is drawn unnamed and still dismisses.
   Future<T?> show<T>({
     required Widget content,
     String? title,
     List<DialogAction>? actions,
     bool barrierDismissible = true,
     DialogType type = DialogType.normal,
+    String defaultActionText = '',
   }) async {
     if (_isShowingDialog) {
       if (enableDebugMode) {
@@ -56,7 +62,8 @@ class DialogService extends RuntimeService {
       // Wrap content based on type
       switch (type) {
         case DialogType.alert:
-          dialogContent = _buildAlertDialog(content, title, actions);
+          dialogContent = _buildAlertDialog(
+              content, title, actions, defaultActionText);
           break;
         case DialogType.confirm:
           dialogContent = _buildConfirmDialog(content, title, actions);
@@ -103,11 +110,62 @@ class DialogService extends RuntimeService {
     }
   }
 
-  /// Shows a simple alert dialog
+  /// Shows the dialog [builder] draws, whole: the surface is the builder's.
+  /// Refuses a second dialog the way [show] does.
+  Future<T?> present<T>(
+    WidgetBuilder builder, {
+    bool barrierDismissible = true,
+  }) async {
+    if (_isShowingDialog) return null;
+    _isShowingDialog = true;
+    try {
+      return await showDialog<T>(
+        context: _getContext(),
+        useRootNavigator: false,
+        barrierDismissible: barrierDismissible,
+        builder: builder,
+      );
+    } finally {
+      _isShowingDialog = false;
+    }
+  }
+
+  /// Shows the bottom sheet [builder] draws.
+  Future<T?> presentSheet<T>(
+    WidgetBuilder builder, {
+    bool isDismissible = true,
+    bool enableDrag = true,
+    Color? backgroundColor,
+    double? elevation,
+    ShapeBorder? shape,
+    Clip? clipBehavior,
+    BoxConstraints? constraints,
+  }) =>
+      showModalBottomSheet<T>(
+        context: _getContext(),
+        useRootNavigator: false,
+        isDismissible: isDismissible,
+        enableDrag: enableDrag,
+        backgroundColor: backgroundColor,
+        elevation: elevation,
+        clipBehavior: clipBehavior,
+        constraints: constraints,
+        shape: shape ??
+            const RoundedRectangleBorder(
+              borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+            ),
+        builder: builder,
+      );
+
+  /// Shows a simple alert dialog.
+  ///
+  /// The words on the controls of [showAlert], [showConfirm] and
+  /// [showInput] are the caller's to supply (spec 12 §12.11: `action.ok`,
+  /// `action.confirm`, `action.cancel`); this service carries none.
   Future<void> showAlert({
     required String message,
+    required String confirmText,
     String? title,
-    String confirmText = 'OK',
   }) async {
     await show(
       content: Text(message),
@@ -125,9 +183,9 @@ class DialogService extends RuntimeService {
   /// Shows a confirmation dialog
   Future<bool> showConfirm({
     required String message,
+    required String confirmText,
+    required String cancelText,
     String? title,
-    String confirmText = 'Confirm',
-    String cancelText = 'Cancel',
   }) async {
     final result = await show<bool>(
       content: Text(message),
@@ -155,8 +213,8 @@ class DialogService extends RuntimeService {
     String? title,
     String? hint,
     String? initialValue,
-    String confirmText = 'OK',
-    String cancelText = 'Cancel',
+    required String confirmText,
+    required String cancelText,
     TextInputType keyboardType = TextInputType.text,
     int? maxLines = 1,
   }) async {
@@ -402,6 +460,7 @@ class DialogService extends RuntimeService {
     Widget content,
     String? title,
     List<DialogAction>? actions,
+    String defaultActionText,
   ) {
     return AlertDialog(
       title: title != null ? Text(title) : null,
@@ -410,7 +469,7 @@ class DialogService extends RuntimeService {
           [
             TextButton(
               onPressed: () => Navigator.of(_getContext()).pop(),
-              child: const Text('OK'),
+              child: Text(defaultActionText),
             ),
           ],
     );

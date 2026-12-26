@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import '../host/document_scope.dart';
 import '../actions/dispatch_origin.dart';
 import '../utils/mcp_logger.dart';
 
@@ -61,10 +62,13 @@ class LifecycleManager {
   }
 
   /// Executes lifecycle hooks defined in the runtime configuration
+  ///
+  /// [scope] is where the hooks were declared; the application where null.
   Future<void> executeLifecycleHooks(
     LifecycleEvent event,
-    List<dynamic> hooks,
-  ) async {
+    List<dynamic> hooks, {
+    DocumentScope? scope,
+  }) async {
     if (enableDebugMode) {
       _logger.debug(' Executing ${hooks.length} hooks for ${event.name}');
     }
@@ -90,7 +94,7 @@ class LifecycleManager {
     // Execute hooks from configuration
     for (final hook in hooks) {
       try {
-        await _executeHook(event, hook);
+        await _executeHook(event, hook, scope);
       } catch (error) {
         if (enableDebugMode) {
           _logger.debug(' Error executing hook for ${event.name}: $error');
@@ -134,7 +138,8 @@ class LifecycleManager {
   }
 
   /// Executes a single lifecycle hook
-  Future<void> _executeHook(LifecycleEvent event, dynamic hook) async {
+  Future<void> _executeHook(LifecycleEvent event, dynamic hook,
+      [DocumentScope? scope]) async {
     if (hook is! Map<String, dynamic>) {
       if (enableDebugMode) {
         _logger.debug(' Invalid hook format for ${event.name}');
@@ -157,24 +162,24 @@ class LifecycleManager {
     // For now, we'll create a placeholder implementation
     switch (actionType) {
       case 'state':
-        await _executeStateHook(hookMap);
+        await _executeStateHook(hookMap, scope);
         break;
       case 'tool':
-        await _executeToolHook(hookMap);
+        await _executeToolHook(hookMap, scope);
         break;
       case 'service':
-        await _executeServiceHook(hookMap);
+        await _executeServiceHook(hookMap, scope);
         break;
       case 'notification':
-        await _executeNotificationHook(hookMap);
+        await _executeNotificationHook(hookMap, scope);
         break;
       case 'resource':
-        await _executeResourceHook(hookMap);
+        await _executeResourceHook(hookMap, scope);
         break;
       default:
         // Delegate unknown hook types to ActionHandler so any action type
         // can be used as a lifecycle hook.
-        await _dispatchToActionHandler(hookMap, actionType);
+        await _dispatchToActionHandler(hookMap, actionType, scope);
         break;
     }
   }
@@ -189,7 +194,7 @@ class LifecycleManager {
   /// behavior) made the failure invisible. Surfacing it via the logger gives
   /// hosts a chance to spot the ordering bug.
   Future<void> _dispatchToActionHandler(
-      Map<String, dynamic> hook, String label) async {
+      Map<String, dynamic> hook, String label, DocumentScope? scope) async {
     if (_actionHandler == null || _renderContext == null) {
       _logger.error(
           'Lifecycle hook "$label" dropped: ActionHandler / RenderContext '
@@ -198,51 +203,59 @@ class LifecycleManager {
       return;
     }
     try {
+      final context = scope == null
+          ? _renderContext
+          : (_renderContext.createChildContext()..documentScope = scope);
       await DispatchOrigin.run(DispatchOrigin.lifecycle,
-          () => _actionHandler.execute(hook, _renderContext));
+          () => _actionHandler.execute(hook, context));
     } catch (e, stack) {
       _logger.error('Error executing lifecycle hook "$label"', e, stack);
     }
   }
 
   /// Executes a resource-related lifecycle hook via ActionHandler
-  Future<void> _executeResourceHook(Map<String, dynamic> hook) async {
+  Future<void> _executeResourceHook(
+      Map<String, dynamic> hook, DocumentScope? scope) async {
     if (enableDebugMode) {
       _logger.debug(' Executing resource hook: ${hook['resource']}');
     }
-    await _dispatchToActionHandler(hook, 'resource');
+    await _dispatchToActionHandler(hook, 'resource', scope);
   }
 
   /// Executes a state-related lifecycle hook via ActionHandler
-  Future<void> _executeStateHook(Map<String, dynamic> hook) async {
+  Future<void> _executeStateHook(
+      Map<String, dynamic> hook, DocumentScope? scope) async {
     if (enableDebugMode) {
       _logger.debug(' Executing state hook: ${hook['action']}');
     }
-    await _dispatchToActionHandler(hook, 'state');
+    await _dispatchToActionHandler(hook, 'state', scope);
   }
 
   /// Executes a tool-related lifecycle hook
-  Future<void> _executeToolHook(Map<String, dynamic> hook) async {
+  Future<void> _executeToolHook(
+      Map<String, dynamic> hook, DocumentScope? scope) async {
     if (enableDebugMode) {
       _logger.debug(' Executing tool hook: ${hook['tool']}');
     }
-    await _dispatchToActionHandler(hook, 'tool');
+    await _dispatchToActionHandler(hook, 'tool', scope);
   }
 
   /// Executes a service-related lifecycle hook via ActionHandler
-  Future<void> _executeServiceHook(Map<String, dynamic> hook) async {
+  Future<void> _executeServiceHook(
+      Map<String, dynamic> hook, DocumentScope? scope) async {
     if (enableDebugMode) {
       _logger.debug(' Executing service hook: ${hook['service']}');
     }
-    await _dispatchToActionHandler(hook, 'service');
+    await _dispatchToActionHandler(hook, 'service', scope);
   }
 
   /// Executes a notification-related lifecycle hook via ActionHandler
-  Future<void> _executeNotificationHook(Map<String, dynamic> hook) async {
+  Future<void> _executeNotificationHook(
+      Map<String, dynamic> hook, DocumentScope? scope) async {
     if (enableDebugMode) {
       _logger.debug(' Executing notification hook: ${hook['action']}');
     }
-    await _dispatchToActionHandler(hook, 'notification');
+    await _dispatchToActionHandler(hook, 'notification', scope);
   }
 
   /// Convenience method: execute onInitialize lifecycle hooks (app-level)

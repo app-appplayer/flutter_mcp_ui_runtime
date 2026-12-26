@@ -11,8 +11,8 @@ class MarginWidgetFactory extends WidgetFactory {
         as Map<String, dynamic>?;
     final children = definition['children'] as List<dynamic>? ?? [];
 
-    final margin = resolveEdgeInsets(properties['margin']) ??
-        resolveEdgeInsets(properties['value']) ??
+    final margin = parseInsets(properties['margin']) ??
+        parseInsets(properties['value']) ??
         const EdgeInsets.all(8.0);
 
     Widget child = childDef != null

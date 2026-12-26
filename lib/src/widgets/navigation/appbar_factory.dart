@@ -55,14 +55,16 @@ class AppBarWidgetFactory extends WidgetFactory {
     final exitButtonConfig = properties['exitButton'];
     final exitButtonSuppressed = exitButtonConfig == false;
     final isRoot = !Navigator.of(buildContext).canPop();
-    if (!exitButtonSuppressed &&
-        NavigationActionExecutor.hasOnExit &&
-        isRoot) {
+    final exit = NavigationActionExecutor.exitOf(context.actionHandler);
+    if (!exitButtonSuppressed && exit != null && isRoot) {
       final buttonCfg = exitButtonConfig is Map<String, dynamic>
           ? exitButtonConfig
           : const <String, dynamic>{};
       final iconName = buttonCfg['icon'] as String? ?? 'close';
-      final tooltip = context.resolve<String?>(buttonCfg['tooltip']) ?? 'Close';
+      // The document's tooltip, else the host's word for `action.close`
+      // (spec 12 §12.11); with neither the button carries no tooltip.
+      final tooltip =
+          context.wordOrNull('action.close', property: buttonCfg['tooltip']);
       final colorStr = buttonCfg['color'];
       actions = [
         ...(actions ?? const <Widget>[]),
@@ -70,7 +72,7 @@ class AppBarWidgetFactory extends WidgetFactory {
           icon: Icon(_parseExitIcon(iconName),
               color: colorStr != null ? parseColor(colorStr, context) : null),
           tooltip: tooltip,
-          onPressed: NavigationActionExecutor.invokeOnExit,
+          onPressed: exit,
         ),
       ];
     }

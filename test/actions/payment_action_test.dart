@@ -22,6 +22,7 @@ import 'package:flutter_mcp_ui_runtime/src/runtime/runtime_engine.dart';
 import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
 import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 void main() {
   late ActionHandler actions;
@@ -43,8 +44,11 @@ void main() {
     });
     final binding = BindingEngine();
     final theme = ThemeManager();
-    actions = ActionHandler();
     engine = RuntimeEngine(enableDebugMode: false);
+    // The stock parts under the built-in policy, as a host that changes
+    // nothing wires them.
+    engine.capabilities = BuiltInHostParts.all();
+    actions = ActionHandler()..capabilitiesSource = () => engine.capabilities;
     await engine.initialize(definition: {
       'type': 'page',
       'content': {'type': 'box'},
@@ -69,7 +73,8 @@ void main() {
   tearDown(() => engine.destroy());
 
   void wirePort(PaymentPort p) {
-    engine.capabilities = RuntimeCapabilities(payment: p);
+    engine.capabilities =
+        BuiltInHostParts.all(base: RuntimeCapabilities(payment: p));
   }
 
   void portReturning(PaymentOutcome outcome) {

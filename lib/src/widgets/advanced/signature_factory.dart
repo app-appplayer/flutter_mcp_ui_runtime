@@ -26,9 +26,11 @@ class SignatureWidgetFactory extends WidgetFactory {
     // Style properties — theme-adaptive defaults. Pen defaults to the
     // on-surface text color so a dark-mode signature reads against the
     // dark surface; background falls back to the `surface` slot.
-    final penColor = parseColor(properties['penColor'], context) ??
+    final penColor = parseColor(
+            properties['penColor'] ?? properties['color'], context) ??
         context.themeManager.colorOr('onSurface', Colors.black);
-    final penWidth = (dimensionOf(properties['penWidth'], context))?.toDouble() ?? 2.0;
+    final penWidth = (dimensionOf(
+            properties['penWidth'] ?? properties['strokeWidth'], context))?.toDouble() ?? 2.0;
     final backgroundColor =
         parseColor(properties['backgroundColor'], context) ??
             context.themeManager.colorOr('surface', Colors.white);
@@ -264,6 +266,8 @@ class _SignaturePadState extends State<_SignaturePad> {
     final clearFg = tm.colorOr('onSecondaryContainer', scheme.onSecondaryContainer);
     final guideColor =
         tm.colorOr('outlineVariant', scheme.outlineVariant);
+    final hint = widget.context.word('signature.hint');
+    final clearWord = widget.context.word('signature.clear');
     final placeholderColor =
         tm.colorOr('onSurfaceVariant', scheme.onSurfaceVariant);
 
@@ -309,9 +313,9 @@ class _SignaturePadState extends State<_SignaturePad> {
 
           // Clear button
           if (widget.showClearButton && _hasSignature)
-            Positioned(
+            PositionedDirectional(
               top: 8,
-              right: 8,
+              end: 8,
               child: Material(
                 color: Colors.transparent,
                 child: InkWell(
@@ -328,11 +332,16 @@ class _SignaturePadState extends State<_SignaturePad> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(Icons.clear, size: 14, color: clearFg),
-                        const SizedBox(width: 4),
-                        Text(
-                          'Clear',
-                          style: TextStyle(fontSize: 12, color: clearFg),
-                        ),
+                        // The caption is the host's word for
+                        // `signature.clear` (spec 12 §12.11); with no word
+                        // the control is its icon alone.
+                        if (clearWord.isNotEmpty) ...[
+                          const SizedBox(width: 4),
+                          Text(
+                            clearWord,
+                            style: TextStyle(fontSize: 12, color: clearFg),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -340,11 +349,12 @@ class _SignaturePadState extends State<_SignaturePad> {
               ),
             ),
 
-          // Placeholder text when empty
-          if (!_hasSignature && _currentStroke.isEmpty)
+          // The hint of an empty pad is the host's word for `signature.hint`
+          // (spec 12 §12.11); with no word nothing is drawn.
+          if (!_hasSignature && _currentStroke.isEmpty && hint.isNotEmpty)
             Center(
               child: Text(
-                'Sign here',
+                hint,
                 style: TextStyle(
                   color: placeholderColor,
                   fontSize: 16,

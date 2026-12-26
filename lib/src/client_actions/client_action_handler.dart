@@ -1,57 +1,188 @@
-/// Client action handler for MCP UI DSL v1.1
+/// Client actions: from a document's action to a call on the host.
 ///
-/// Routes and executes client-side actions with permission checking.
+/// The handler resolves the action's parameters, describes the call in a
+/// [HostRequest] and hands it to the host part that performs it. It weighs
+/// nothing and asks nothing: limiting, asking the person and refusing are
+/// the host's, inside its part (MCP UI DSL 06 §6.6).
 library client_action_handler;
 
+import '../resources/resource_set.dart';
 import 'dart:async';
+import 'dart:convert';
 
-import 'package:flutter/material.dart';
+import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart'
+    show DslRule, PermissionChecker;
 
 import '../actions/action_result.dart';
-import '../renderer/render_context.dart';
+import '../capabilities/runtime_capabilities.dart';
 import '../core/constants/client_action_types.dart';
+import '../channels/channel_manager.dart' show ChannelManager;
+import '../host/document_scope.dart';
+import '../host/host_gate.dart';
+import '../host/host_parts.dart';
+import '../host/live_runs.dart';
 import '../permissions/permission_manager.dart';
 import '../models/ui_definition.dart';
-import '../routing/page_state_scope.dart';
+import '../renderer/render_context.dart';
+import '../models/state_protection.dart';
 import 'executors/file_action_executor.dart';
 import 'executors/http_action_executor.dart';
+import 'executors/shell_action_executor.dart';
 import 'executors/storage_action_executor.dart';
 import 'executors/system_action_executor.dart';
-import 'executors/shell_action_executor.dart';
+import 'host_action.dart';
+import 'param_reader.dart';
 
 /// Handles client-side action execution
 class ClientActionHandler {
-  final PermissionManager _permissionManager;
+  final PermissionsConfig? _application;
   final FileActionExecutor _fileExecutor;
   final HttpActionExecutor _httpExecutor;
   final StorageActionExecutor _storageExecutor;
   final SystemActionExecutor _systemExecutor;
   final ShellActionExecutor _shellExecutor;
 
-  /// Create a client action handler with the given permission config
+  /// Create a client action handler for an application that declares
+  /// [permissionsConfig].
   ClientActionHandler(PermissionsConfig? permissionsConfig)
-      : _permissionManager = PermissionManager(permissionsConfig),
+      : _application = permissionsConfig,
         _fileExecutor = FileActionExecutor(),
         _httpExecutor = HttpActionExecutor(),
         _storageExecutor = StorageActionExecutor(),
         _systemExecutor = SystemActionExecutor(),
         _shellExecutor = ShellActionExecutor();
 
-  /// Initialize the handler
-  Future<void> init() async {
-    await _permissionManager.init();
-  }
+  /// The application's `permissions` declaration.
+  PermissionsConfig? get applicationDeclaration => _application;
+
+  /// Server identity the host gave this runtime; carried in every request.
+  String? serverId;
+
+  /// The DSL version the application declares, resolved; carried in every
+  /// request, a page's own declared version in its place.
+  String? dslVersion;
+
+  /// The state paths the application protects (07 §7.4.1).
+  StateProtection stateProtection = StateProtection.none;
+
+  /// Nothing to prepare; kept for callers that await it.
+  Future<void> init() async {}
 
   /// Check if an action type is a client action
   bool isClientAction(String? actionType) {
     return ClientActionTypes.isClientAction(actionType);
   }
 
-  /// Execute a client action
+  /// The clipboard sub-operation of a `client.clipboard` action:
+  /// `params.action`, `read` when absent.
+  static String clipboardOperation(Map<String, dynamic> action) =>
+      PermissionManager.clipboardOperation(action);
+
+  /// The application's own scope, its channels in [channels].
+  DocumentScope documentScope(ChannelManager? channels,
+          [ResourceSet? resources]) =>
+      DocumentScope.application(
+        serverId: serverId,
+        dslVersion: dslVersion,
+        declaration: _application,
+        stateProtection: stateProtection,
+        channels: channels,
+        resources: resources,
+      );
+
+  /// [action] of [type], resolved and flattened, on its way to the host.
+  /// What the document asks to have confirmed is asked of the person first
+  /// (04 §4.12), whoever performs the action.
+  HostAction hostAction(
+    String type,
+    Map<String, dynamic> action,
+    RenderContext context, {
+    LiveRun? wait,
+  }) {
+    final message = action['confirmMessage'];
+    return HostAction(
+      context.hostGate,
+      HostOperation(
+        type,
+        scope: context.documentScope,
+        category: ClientPermissions.getRequiredPermission(type),
+        target: _targetOf(type, action, context),
+        params: action,
+        surface: context.liveBuildContext,
+        wait: wait ?? context.actionGroup,
+        confirm: message != null || action['requireConfirmation'] == true
+            ? ConfirmRequest(message?.toString())
+            : null,
+      ),
+    );
+  }
+
+  static HostTarget _targetOf(
+      String type, Map<String, dynamic> action, RenderContext context) {
+    switch (type) {
+      case ClientActionTypes.readFile:
+      case ClientActionTypes.listFiles:
+      case ClientActionTypes.selectFile:
+      case ClientActionTypes.saveFile:
+        return HostTarget(path: action['path'] as String?);
+      case ClientActionTypes.writeFile:
+        return HostTarget(
+          path: action['path'] as String?,
+          contentBytes: _contentBytes(action),
+        );
+      case ClientActionTypes.httpRequest:
+        final url = action['url'];
+        return HostTarget(uri: url is String ? Uri.tryParse(url) : null);
+      case ClientActionTypes.exec:
+        final command = ShellActionExecutor.commandOf(action);
+        return HostTarget(
+          command: command?.executable,
+          arguments: command?.arguments ?? const [],
+        );
+      case ClientActionTypes.storageGet:
+      case ClientActionTypes.storageSet:
+      case ClientActionTypes.storageRemove:
+        final key = StorageActionExecutor.keyOf(action);
+        return HostTarget(
+          key: key == null
+              ? null
+              : StorageActionExecutor.scopedKey(context, key),
+        );
+      default:
+        return HostTarget.none;
+    }
+  }
+
+  /// Bytes the content of a write comes to once its encoding is applied;
+  /// null where that cannot be told.
+  static int? _contentBytes(Map<String, dynamic> action) {
+    final content = action['content'];
+    if (content == null) return null;
+    if (content is List<int>) return content.length;
+    final text = PermissionChecker.textOfContent(content);
+    if (text == null) return null;
+    final encoding = (action['encoding'] as String? ?? 'utf-8').toLowerCase();
+    try {
+      switch (encoding) {
+        case 'base64':
+          return base64.decode(base64.normalize(text)).length;
+        case 'utf-8':
+        case 'utf8':
+          return utf8.encode(text).length;
+        default:
+          return text.length;
+      }
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// Execute a client action. [wait] is the run a `cancel` ends it by.
   Future<ActionResult> execute(
     Map<String, dynamic> action,
-    RenderContext context,
-  ) async {
+    RenderContext context, {
+    LiveRun? wait,
+  }) async {
     final type = action['type'] as String?;
     if (type == null) {
       return ActionResult.error('Action type is required');
@@ -62,246 +193,104 @@ class ClientActionHandler {
     }
 
     // The arguments are resolved here, once, in the context the action was
-    // dispatched from — before the permission check, so the gate weighs the
-    // path, URL or key that will actually be used. A button hands its action
-    // over unresolved because its callbacks bind `{{event.*}}` only after the
-    // result exists, so nothing upstream did this for `client.*`.
+    // dispatched from, so the host is handed the path, URL or key that will
+    // actually be used. A button hands its action over unresolved because
+    // its callbacks bind `{{event.*}}` only after the result exists.
     action = _resolveArguments(action, context);
 
-    // CA-14: Handle confirmMessage - show confirmation before sensitive actions
-    // `as Map<String, dynamic>?` throws on the map a document actually
-    // carries: JSON decoding and Dart literals both produce `Map<dynamic,
-    // dynamic>` in places, and the cast turned "no params" into an internal
-    // cast error instead of "the path is missing".
-    final rawParams = action['params'];
-    final paramsMap =
-        rawParams is Map ? Map<String, dynamic>.from(rawParams) : null;
-    final confirmMessage = action['confirmMessage'] as String? ??
-        paramsMap?['confirmMessage'] as String?;
-    final requireConfirmation = action['requireConfirmation'] as bool? ?? false;
+    // The DSL wraps parameters under `params`; executors read flat keys.
+    action = ParamReader.named(type, _flattenParams(action));
 
-    if ((confirmMessage != null || requireConfirmation) &&
-        context.buildContext != null &&
-        context.buildContext!.mounted) {
-      final confirmed = await _showConfirmation(
-        context.buildContext!,
-        confirmMessage ?? 'Are you sure you want to proceed?',
-      );
-      if (!confirmed) {
-        return ActionResult.error('Action cancelled by user',
-            errorCode: 'USER_CANCELLED');
-      }
-    }
-
-    // Normalize the action shape before permission checks and
-    // executor dispatch. The DSL wraps parameters under a `params`
-    // map (`{type: 'client.httpRequest', params: {url, method, ...}}`)
-    // but most executors historically read keys from the top-level
-    // action map. Flatten `params` onto the action so both shapes
-    // resolve identically — keeps the spec honest without rewriting
-    // every executor.
-    action = _flattenParams(action);
-
-    // What this host cannot do answers `UNSUPPORTED` from its executor,
-    // before a permission is weighed or asked for.
-    if (PermissionManager.hostCannotDo(type)) {
-      return _dispatch(type, action, context, null);
-    }
-
-    // Check permissions. `_flattenParams` above is synchronous, but the render
-    // context this BuildContext came from can be torn down between the action
-    // being dispatched and reaching here (a page popped mid-action), so the
-    // surface is re-checked before a prompt can be raised on it.
-    // An embedded subtree cannot out-permission its embedder:
-    // the effective set is the INTERSECTION, never the union. A device's own
-    // document is authored by whoever made the device, so a `view` that could
-    // prompt for — and receive — a permission the embedding app never held
-    // would let any embedded server escalate through the screen it was given.
-    //
-    // Enforced before the prompt, not after: a user who is asked already had
-    // the request put in front of them, and a denial afterwards is a worse
-    // experience than never asking.
-    if (context.origin != null) {
-      final required = ClientPermissions.getRequiredPermission(type);
-      if (required != null && !_permissionManager.isGranted(required)) {
+    // Settled before the call is described, so a parameter of the wrong
+    // type is the action's failure and reaches its `onError`.
+    final scope = context.documentScope;
+    if (DslRule.failureCodes.holds(scope.dslVersion)) {
+      final wrong = ParamReader.wrongType(type, action);
+      if (wrong != null) {
         return ActionResult.error(
-          'Permission "$required" is not held by the embedding app — an '
-          'embedded view cannot request more than its embedder holds',
-          errorCode: 'PERMISSION_DENIED',
+          '"${wrong.name}" of $type must be ${wrong.typeWords}',
+          errorCode: HostErrorCodes.invalidParams,
+          errorDetails: {'param': wrong.name},
         );
       }
     }
 
-    final buildContext = context.buildContext;
-    // The declaration of the page the action was fired from (§8.4.2). With
-    // no surface the page is unknown and the application's alone applies.
-    final page = buildContext != null && buildContext.mounted
-        ? MCPPageWidget.declarationOf(buildContext)
-        : null;
-    if (buildContext != null && buildContext.mounted) {
-      final permissionResult = await _permissionManager.checkAndPrompt(
-        context: buildContext,
-        actionType: type,
-        params: action,
-        page: page,
-      );
-
-      if (!permissionResult.allowed) {
-        return ActionResult.error(
-          permissionResult.reason ?? 'Permission denied',
-          errorCode: 'PERMISSION_DENIED',
-        );
-      }
-    } else if (_permissionManager.enabled) {
-      // No BuildContext means no PROMPT — it does not mean no CHECK. This
-      // whole block used to sit inside the `buildContext != null` branch, so
-      // every headless path (a dashboard tile, an action fired after the page
-      // that raised it was popped, any render with no mounted context) ran
-      // `client.exec`, `client.readFile` and `client.httpRequest` with the
-      // gate skipped entirely. The tests over this path asserted only that an
-      // `ActionResult` came back.
-      //
-      // Fail closed: what can be decided without asking is decided here, and
-      // anything that would need a prompt is refused rather than allowed.
-      // The trust level applies here exactly as it does with a prompt, and a
-      // clipboard read always needs a prompt, so it is always refused.
-      if (!_permissionManager.trustAllows(type, action)) {
-        return ActionResult.error(
-          'Trust level "${_permissionManager.trustLevel.name}" does not admit '
-          '"$type"',
-          errorCode: 'PERMISSION_DENIED',
-        );
-      }
-      // Read from what is already held: this path waits on nothing, and a
-      // store that does not answer must not hold the action.
-      if (_permissionManager.revokes(type, action)) {
-        return ActionResult.error(
-          'The permission for "$type" was revoked, and there is no surface '
-          'to ask for it again on',
-          errorCode: 'PERMISSION_DENIED',
-        );
-      }
-      if (PermissionManager.isClipboardRead(type, action)) {
-        return ActionResult.error(
-          'A clipboard read is confirmed by the user every time, and there is '
-          'no surface to ask on',
-          errorCode: 'PERMISSION_DENIED',
-        );
-      }
-      final required = ClientPermissions.getRequiredPermission(type);
-      if (required != null && !_permissionManager.isGranted(required)) {
-        final allowedWithoutPrompt = switch (required) {
-          ClientPermissions.fileRead ||
-          ClientPermissions.fileWrite =>
-            _permissionManager.isPathAllowed(
-                (action['path'] ?? action['directory'] ?? '') as String? ?? ''),
-          ClientPermissions.http => _permissionManager.isDomainAllowed(
-              Uri.tryParse(action['url'] as String? ?? '')?.host ?? ''),
-          ClientPermissions.shell => _permissionManager.isCommandAllowed(
-              (action['command'] as String? ?? '').split(' ').first),
-          _ => false,
-        };
-        if (!allowedWithoutPrompt) {
-          return ActionResult.error(
-            'Permission "$required" is not granted, and there is no surface to '
-            'ask on: a client action cannot be performed unprompted',
-            errorCode: 'PERMISSION_DENIED',
-          );
-        }
-      }
-    }
-
-    // A permission revoked while the action runs ends the action there: it
-    // answers `PERMISSION_DENIED` at once and what it started is not handed
-    // back (§8.7). What the host already did — bytes written, a request
-    // sent — is not undone.
-    final required = ClientPermissions.getRequiredPermission(type);
-    if (required == null) return _dispatch(type, action, context, page);
-
-    final ended = Completer<ActionResult>();
-    final revoked = _permissionManager.revocations
-        .where((permission) => permission == required)
-        .listen((_) {
-      if (ended.isCompleted) return;
-      ended.complete(ActionResult.error(
-        'Permission "$required" was revoked while the action ran',
-        errorCode: 'PERMISSION_DENIED',
-      ));
-    });
-    unawaited(_dispatch(type, action, context, page).then((result) {
-      if (!ended.isCompleted) ended.complete(result);
-    }, onError: (Object error, StackTrace stack) {
-      if (!ended.isCompleted) ended.completeError(error, stack);
-    }));
-    try {
-      return await ended.future;
-    } finally {
-      await revoked.cancel();
-    }
+    final result = await _dispatch(type, action, context, context.capabilities,
+        hostAction(type, action, context, wait: wait));
+    return _remember(type, result, context, scope.permission);
   }
 
-  /// Routes a permitted action to its executor.
+  /// Keeps what `client.file.*` and `client.system.*` answer with (08 §8.5):
+  /// the metadata of the last file selected, read and written, and the
+  /// system information returned. Of several files chosen together it is the
+  /// last.
+  static ActionResult _remember(String type, ActionResult result,
+      RenderContext context, PermissionScope scope) {
+    if (!result.success) return result;
+    final slot = switch (type) {
+      ClientActionTypes.selectFile => 'lastSelected',
+      ClientActionTypes.readFile => 'lastRead',
+      ClientActionTypes.writeFile ||
+      ClientActionTypes.saveFile =>
+        'lastWritten',
+      _ => null,
+    };
+    if (slot == null && type != ClientActionTypes.getSystemInfo) return result;
+    final data = result.data;
+    final value = data is List && data.isNotEmpty ? data.last : data;
+    if (value is! Map) return result;
+    final resolver = context.bindingEngine.clientBindingResolver;
+    final kept = Map<String, dynamic>.from(value);
+    if (slot == null) {
+      resolver.recordSystemInfo(kept, scope);
+    } else {
+      resolver.recordFile(slot, kept, scope);
+    }
+    return result;
+  }
+
   Future<ActionResult> _dispatch(
     String type,
     Map<String, dynamic> action,
     RenderContext context,
-    PermissionsConfig? page,
-  ) async {
+    RuntimeCapabilities capabilities,
+    HostAction host,
+  ) {
     switch (type) {
       case ClientActionTypes.selectFile:
-        return _fileExecutor.selectFile(action, context);
+        return _fileExecutor.selectFile(action, capabilities.files, host);
       case ClientActionTypes.readFile:
-        return _fileExecutor.readFile(action, context);
+        return _fileExecutor.readFile(action, capabilities.files, host);
       case ClientActionTypes.writeFile:
-        return _fileExecutor.writeFile(action, context);
+        return _fileExecutor.writeFile(action, capabilities.files, host);
       case ClientActionTypes.saveFile:
-        return _fileExecutor.saveFile(action, context);
+        return _fileExecutor.saveFile(action, capabilities.files, host);
       case ClientActionTypes.listFiles:
-        return _fileExecutor.listFiles(
-          action,
-          context,
-          extensions: _permissionManager.enabled
-              ? _permissionManager
-                  .declarationInEffect(page)
-                  ?.fileRead
-                  ?.allowedExtensions
-              : null,
-        );
+        return _fileExecutor.listFiles(action, capabilities.files, host);
       case ClientActionTypes.httpRequest:
-        return _httpExecutor.request(action, context);
+        return _httpExecutor.request(action, capabilities.http, host);
       case ClientActionTypes.getSystemInfo:
-        return _onlyDeclaredInfo(
-          await _systemExecutor.getSystemInfo(action, context),
-          _permissionManager.declarationInEffect(page)?.systemInfoItems,
-        );
+        return _systemExecutor.getSystemInfo(
+            action, capabilities.deviceFacts, host);
       case ClientActionTypes.exec:
-        return _shellExecutor.exec(action, context);
+        return _shellExecutor.exec(action, capabilities.processes, host);
       case ClientActionTypes.clipboard:
-        if (PermissionManager.clipboardOperation(action) == 'write') {
-          return _systemExecutor.clipboardWrite(action, context);
+        if (clipboardOperation(action) == 'write') {
+          return _systemExecutor.clipboardWrite(
+              action, capabilities.clipboard, host);
         }
-        return _systemExecutor.clipboardRead(action, context);
+        return _systemExecutor.clipboardRead(
+            action, capabilities.clipboard, host);
       case ClientActionTypes.notification:
-        return _systemExecutor.showNotification(action, context);
+        return _systemExecutor.showNotification(action, context, host);
       case ClientActionTypes.storageGet:
       case ClientActionTypes.storageSet:
       case ClientActionTypes.storageRemove:
-        return _storageExecutor.execute(type, action, context);
+        return _storageExecutor.execute(
+            type, action, capabilities.storage, host);
       default:
         return Future.value(ActionResult.error('Unknown client action: $type'));
     }
-  }
-
-  /// Keeps the items a `system.info` declaration lists; a declaration that
-  /// lists none covers every item.
-  static ActionResult _onlyDeclaredInfo(
-      ActionResult result, List<String>? items) {
-    final data = result.data;
-    if (items == null || !result.success || data is! Map) return result;
-    return ActionResult.success(data: <String, dynamic>{
-      for (final entry in data.entries)
-        if (items.contains(entry.key)) entry.key.toString(): entry.value,
-    });
   }
 
   /// Resolves the bindings in an action's arguments: every entry of `params`
@@ -350,36 +339,9 @@ class ClientActionHandler {
   Map<String, dynamic> _flattenParams(Map<String, dynamic> action) {
     final raw = action['params'];
     if (raw is! Map) return action;
-    // Same reason as above: accept any map shape, then normalise. A document
-    // whose params arrived through JSON is not a different document.
     final params = Map<String, dynamic>.from(raw);
     final merged = <String, dynamic>{...params, ...action};
     merged['params'] = params;
     return merged;
-  }
-
-  /// Get the permission manager for external configuration
-  PermissionManager get permissionManager => _permissionManager;
-
-  /// Show a confirmation dialog before executing a sensitive action
-  Future<bool> _showConfirmation(BuildContext context, String message) async {
-    final result = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Confirmation Required'),
-        content: Text(message),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Confirm'),
-          ),
-        ],
-      ),
-    );
-    return result ?? false;
   }
 }

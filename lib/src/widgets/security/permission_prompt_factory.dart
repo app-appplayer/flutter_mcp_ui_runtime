@@ -1,4 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart'
+    show PermissionStatus;
+
+import '../../actions/dispatch_origin.dart';
+import '../../host/host_gate.dart';
+import '../../host/host_parts.dart';
 import '../../renderer/render_context.dart';
 import '../../utils/icon_resolver.dart';
 import '../widget_factory.dart';
@@ -10,12 +16,19 @@ class PermissionPromptWidgetFactory extends WidgetFactory {
   Widget build(Map<String, dynamic> definition, RenderContext context) {
     final properties = extractProperties(definition);
 
-    final permissions = listOf(
-            properties['permissions'] ?? [], context) ??
-        [];
+    // `permissionType` is the shorthand for a single permission.
+    final permissions = listOf(properties['permissions'], context) ??
+        [
+          if (stringOf(properties['permissionType'], context)
+              case final String single)
+            single,
+        ];
     final style =
         context.resolve<String>(properties['style'] ?? 'inline');
-    final title = context.resolve<String?>(properties['title']);
+    // The document's `title`, else the host's word for it (spec 12 §12.11);
+    // empty where there is neither, and the title is then not drawn.
+    final title =
+        context.word('permission.title', property: properties['title']);
     final description =
         context.resolve<String?>(properties['description']);
     final icon = properties['icon'] == null
@@ -48,9 +61,79 @@ class PermissionPromptWidgetFactory extends WidgetFactory {
     return applyCommonWrappers(prompt, properties, context);
   }
 
+  /// The allow control asks; it does not grant (spec 02 §2.13.15). The
+  /// request goes to the host's permission part, which decides as it decides
+  /// any request, and the status it then reports picks the callback:
+  /// `onAllow` when every permission is granted (any of them under
+  /// `allowPartial`), `onDeny` otherwise. With no part nothing can be
+  /// granted, so `onDeny` fires with `UNSUPPORTED`.
+  Future<void> _ask(
+    RenderContext context,
+    List<dynamic> permissions,
+    Map<String, dynamic>? onAllow,
+    Map<String, dynamic>? onDeny,
+    bool allowPartial,
+  ) async {
+    final names = [for (final p in permissions) p.toString()];
+    final port = context.capabilities.permissions;
+    final scope = context.documentScope.permission;
+
+    Future<void> fire(Map<String, dynamic>? action, Map<String, dynamic> event) {
+      if (action == null) return Future<void>.value();
+      return DispatchOrigin.run(
+        DispatchOrigin.act,
+        () => context.actionHandler
+            .execute(action, context.createChildContext(variables: {
+          'event': event,
+        })),
+      );
+    }
+
+    try {
+      await context.hostGate.call(
+        HostOperation(
+          'permissionPrompt',
+          params: {'permissions': names},
+          scope: context.documentScope,
+          userInitiated: true,
+          surface: context.liveBuildContext,
+          reports: true,
+          handledByDocument: onDeny != null,
+        ),
+        port,
+        (port, request) => port.request(request, names),
+      );
+    } on Exception catch (error) {
+      // The control is gone: there is nobody to tell.
+      if (error is HostError && error.isWithdrawn) return;
+      await fire(onDeny, {
+        'granted': const <String>[],
+        'denied': names,
+        if (error is HostError) 'code': error.code,
+        'message': error is HostError ? error.message : '$error',
+      });
+      return;
+    }
+
+    final granted = [
+      for (final name in names)
+        if (port!.statusOf(name, scope) == PermissionStatus.granted) name,
+    ];
+    final denied = [
+      for (final name in names)
+        if (!granted.contains(name)) name,
+    ];
+    final allowed = names.isNotEmpty &&
+        (allowPartial ? granted.isNotEmpty : denied.isEmpty);
+    await fire(allowed ? onAllow : onDeny, {
+      'granted': granted,
+      'denied': denied,
+    });
+  }
+
   Widget _buildInlinePrompt(
     RenderContext renderContext,
-    String? title,
+    String title,
     String? description,
     List<dynamic> permissions,
     IconData? icon,
@@ -73,15 +156,16 @@ class PermissionPromptWidgetFactory extends WidgetFactory {
                   size: 24,
                 ),
                 const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    title ?? 'Permission Required',
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
+                if (title.isNotEmpty)
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
-                ),
               ],
             ),
             if (description != null) ...[
@@ -121,15 +205,14 @@ class PermissionPromptWidgetFactory extends WidgetFactory {
                     onPressed: () {
                       renderContext.actionHandler.execute(onDeny, renderContext);
                     },
-                    child: const Text('Deny'),
+                    child: Text(renderContext.word('permission.deny')),
                   ),
                 const SizedBox(width: 8),
-                if (onAllow != null)
+                if (onAllow != null || permissions.isNotEmpty)
                   ElevatedButton(
-                    onPressed: () {
-                      renderContext.actionHandler.execute(onAllow, renderContext);
-                    },
-                    child: const Text('Allow'),
+                    onPressed: () => _ask(renderContext, permissions, onAllow,
+                        onDeny, allowPartial),
+                    child: Text(renderContext.word('permission.allow')),
                   ),
               ],
             ),
@@ -141,7 +224,7 @@ class PermissionPromptWidgetFactory extends WidgetFactory {
 
   Widget _buildBannerPrompt(
     RenderContext renderContext,
-    String? title,
+    String title,
     String? description,
     List<dynamic> permissions,
     IconData? icon,
@@ -157,10 +240,11 @@ class PermissionPromptWidgetFactory extends WidgetFactory {
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            title ?? 'Permission Required',
-            style: const TextStyle(fontWeight: FontWeight.bold),
-          ),
+          if (title.isNotEmpty)
+            Text(
+              title,
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
           if (description != null)
             Text(description, style: const TextStyle(fontSize: 13)),
         ],
@@ -171,14 +255,13 @@ class PermissionPromptWidgetFactory extends WidgetFactory {
             onPressed: () {
               renderContext.actionHandler.execute(onDeny, renderContext);
             },
-            child: const Text('Deny'),
+            child: Text(renderContext.word('permission.deny')),
           ),
-        if (onAllow != null)
+        if (onAllow != null || permissions.isNotEmpty)
           TextButton(
-            onPressed: () {
-              renderContext.actionHandler.execute(onAllow, renderContext);
-            },
-            child: const Text('Allow'),
+            onPressed: () =>
+                _ask(renderContext, permissions, onAllow, onDeny, allowPartial),
+            child: Text(renderContext.word('permission.allow')),
           ),
       ],
     );

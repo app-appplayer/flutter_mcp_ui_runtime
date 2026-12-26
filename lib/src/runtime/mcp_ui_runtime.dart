@@ -26,6 +26,7 @@ import '../services/navigation_service.dart';
 import '../permissions/permission_manager.dart';
 import '../channels/channel_manager.dart';
 import '../binding/binding_engine.dart';
+import '../widgets/host_back.dart';
 
 /// Main MCP UI Runtime class that provides the entry point for using the runtime.
 ///
@@ -278,10 +279,16 @@ class MCPUIRuntime {
 
   /// The permission manager the client actions are weighed by: what a host
   /// revokes, grants or answers prompts on here is what the actions meet.
-  PermissionManager? _permissionManager;
+  ///
+  /// Present only where the host's permission part is the standard policy
+  /// ([BuiltInPolicy]); a host with a permission part of its own keeps its
+  /// decisions there, and asking for the manager is an error.
   PermissionManager get permissionManager =>
       _engine.permissionManager ??
-      (_permissionManager ??= PermissionManager(null));
+      (throw StateError(
+          'This runtime has no permission manager: the host supplies its own '
+          'permission part. Use BuiltInPolicy as the permission part to have '
+          'one, or keep decisions in the host part.'));
 
   /// Gets the UI definition from the engine
   Map<String, dynamic>? getUIDefinition() => _engine.uiDefinition;
@@ -315,6 +322,14 @@ class MCPUIRuntime {
   void registerResourceSubscription(String uri, String binding) {
     _engine.registerResourceSubscription(uri, binding);
   }
+
+  /// Writes what the host read of the resource [uri] at [binding]: the two
+  /// values a resource callback was called with. The value goes where the
+  /// action that asked for it ran — the state of its page, where the page
+  /// has its own — which [stateManager], the application's state, does not
+  /// reach.
+  void writeResource(String uri, String binding, Object? value) =>
+      _engine.writeResource(uri, binding, value);
 
   /// Unregisters a resource subscription
   void unregisterResourceSubscription(String uri) {
@@ -363,9 +378,6 @@ class MCPUIRuntime {
 
     await _engine.destroy();
     _isInitialized = false;
-
-    // Clean up permission manager if created
-    _permissionManager = null;
 
     // Clear navigation handler reference
     _navigationHandler = null;
@@ -428,6 +440,8 @@ class _MCPRuntimeWidgetState extends State<MCPRuntimeWidget>
     // Don't listen to state changes directly - AnimatedBuilder already listens to engine
     // which forwards state changes from StateManager
 
+    widget.engine.definitionShown();
+
     // Mark runtime as ready if not already marked
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!widget.engine.isReady) {
@@ -440,7 +454,16 @@ class _MCPRuntimeWidgetState extends State<MCPRuntimeWidget>
   void dispose() {
     // No need to remove state listener since we're not adding one
     WidgetsBinding.instance.removeObserver(this);
+    widget.engine.definitionLeft();
     super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant MCPRuntimeWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (identical(oldWidget.engine, widget.engine)) return;
+    widget.engine.definitionShown();
+    oldWidget.engine.definitionLeft();
   }
 
   @override
@@ -458,6 +481,18 @@ class _MCPRuntimeWidgetState extends State<MCPRuntimeWidget>
       default:
         break;
     }
+  }
+
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    widget.engine.bindingEngine.clientBindingResolver.metricsChanged();
+  }
+
+  @override
+  void didChangeLocales(List<Locale>? locales) {
+    super.didChangeLocales(locales);
+    widget.engine.bindingEngine.clientBindingResolver.localeChanged();
   }
 
   @override
@@ -502,15 +537,16 @@ class _MCPRuntimeWidgetState extends State<MCPRuntimeWidget>
               widget.runtime._logger
                   .debug('NavigatorKey hashCode: ${navKey.hashCode}');
 
-              return MaterialApp(
+              return HostBack(
                 navigatorKey: navKey,
-                title: appDefinition.title,
-                theme: widget.engine.themeManager.currentTheme,
-                initialRoute: widget.engine.routeManager!.initialRoute,
-                routes: widget.engine.routeManager!.generateRoutes(context),
-                // Parameterised routes (`/users/:id`) are pushed with the
-                // parameter filled in, which matches no key in `routes`.
-                onGenerateRoute: widget.engine.routeManager!.onGenerateRoute,
+                child: MaterialApp(
+                  onNavigationNotification: HostBack.notifierIn(context),
+                  navigatorKey: navKey,
+                  title: appDefinition.title,
+                  theme: widget.engine.themeManager.currentTheme,
+                  initialRoute: widget.engine.routeManager!.initialRoute,
+                  onGenerateRoute: widget.engine.routeManager!.onGenerateRoute,
+                ),
               );
             } else {
               // Build simple routing without navigation wrapper
@@ -520,15 +556,16 @@ class _MCPRuntimeWidgetState extends State<MCPRuntimeWidget>
               widget.runtime._logger
                   .debug('NavigatorKey hashCode: ${navKey.hashCode}');
 
-              return MaterialApp(
+              return HostBack(
                 navigatorKey: navKey,
-                title: appDefinition.title,
-                theme: widget.engine.themeManager.currentTheme,
-                initialRoute: widget.engine.routeManager!.initialRoute,
-                routes: widget.engine.routeManager!.generateRoutes(context),
-                // Parameterised routes (`/users/:id`) are pushed with the
-                // parameter filled in, which matches no key in `routes`.
-                onGenerateRoute: widget.engine.routeManager!.onGenerateRoute,
+                child: MaterialApp(
+                  onNavigationNotification: HostBack.notifierIn(context),
+                  navigatorKey: navKey,
+                  title: appDefinition.title,
+                  theme: widget.engine.themeManager.currentTheme,
+                  initialRoute: widget.engine.routeManager!.initialRoute,
+                  onGenerateRoute: widget.engine.routeManager!.onGenerateRoute,
+                ),
               );
             }
           } else {
@@ -609,24 +646,11 @@ class _MCPRuntimeWidgetState extends State<MCPRuntimeWidget>
     }
   }
 
+  /// A definition that cannot be rendered draws nothing; the reason goes to
+  /// the log, and the runtime puts no words of its own on screen.
   Widget _errorWidget(String message) {
-    return Center(
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.error, color: Colors.red, size: 48),
-            const SizedBox(height: 16),
-            Text(
-              message,
-              style: const TextStyle(color: Colors.red, fontSize: 16),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      ),
-    );
+    widget.runtime._logger.error(message);
+    return const SizedBox.shrink();
   }
 }
 

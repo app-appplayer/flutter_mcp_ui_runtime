@@ -94,7 +94,7 @@ void main() {
   setUpAll(() {
     repoRoot = _findRepoRoot();
     final dir = Directory(
-      p.join(repoRoot, 'specs', 'mcp_ui_dsl', 'spec', '1.4', 'widgets'),
+      p.join(repoRoot, 'specs', 'mcp_ui_dsl', 'spec', '1.5', 'widgets'),
     );
     expect(dir.existsSync(), isTrue,
         reason: 'widget registry not found at ${dir.path}');
@@ -212,6 +212,43 @@ void main() {
               '${failures.join("\n  - ")}');
     });
   }
+
+  // Every widget carries the common properties of 02 §2.2 and 13 §13.1,
+  // whatever its own table lists.
+  group('common properties', () {
+    for (final spec in _registryForGeneration()) {
+      if (_dialogSurfaces.contains(spec.type) || spec.type == 'view') continue;
+      testWidgets('${spec.type} takes testId and semanticLabel',
+          (tester) async {
+        final index =
+            spec.examples.indexWhere((doc) => doc['type'] == spec.type);
+        final base = index >= 0 ? spec.examples[index] : spec.minimal;
+        if (base == null || base['type'] != spec.type) {
+          markTestSkipped('no document rooted at ${spec.type}');
+          return;
+        }
+        var keyed = 0;
+        var spoken = false;
+        await _render(
+          tester,
+          spec.type,
+          {...base, 'testId': 'the-one', 'semanticLabel': 'said aloud'},
+          state: index >= 0 ? spec.states[index] : null,
+          onFrame: () {
+            keyed = tester.widgetList(find.byKey(const ValueKey('the-one'))).length;
+            spoken = tester.any(find.byWidgetPredicate((widget) =>
+                widget is Semantics &&
+                    widget.properties.label == 'said aloud' ||
+                widget is Text && widget.semanticsLabel == 'said aloud' ||
+                widget is Icon && widget.semanticLabel == 'said aloud' ||
+                widget is Drawer && widget.semanticLabel == 'said aloud'));
+          },
+        );
+        expect(keyed, 1, reason: 'testId');
+        expect(spoken, isTrue, reason: 'semanticLabel');
+      });
+    }
+  });
 
   group('accepted spellings', () {
     // The live registry, read from a booted runtime rather than parsed out of
@@ -382,7 +419,7 @@ List<_Spelling> _spellingsForGeneration() => _generationSpellings;
 /// mismatch is measured rather than re-derived from the same file twice.
 List<_Spelling> _loadSpellings() {
   final root = _findRepoRoot();
-  final specDir = p.join(root, 'specs', 'mcp_ui_dsl', 'spec', '1.4');
+  final specDir = p.join(root, 'specs', 'mcp_ui_dsl', 'spec', '1.5');
   final byName = <String, _Spelling>{};
 
   void add(String name, String canonical, String layer) {
@@ -455,6 +492,7 @@ Future<String?> _render(
   Map<String, dynamic> fragment, {
   Map<String, dynamic>? state,
   List<String> shows = const [],
+  void Function()? onFrame,
 }) async {
   final errors = <FlutterErrorDetails>[];
   final previous = FlutterError.onError;
@@ -545,6 +583,7 @@ Future<String?> _render(
   }
   FlutterError.onError = previous;
 
+  onFrame?.call();
   final rendered = _errorWidgetText(tester);
   final leaked = _leakedValueText(tester);
   final visible = _visibleText(tester);
@@ -698,6 +737,7 @@ RuntimeCapabilities _capabilities() {
     pdfBuilder: surface,
     mapBuilder: surface,
     lottieBuilder: surface,
+    riveBuilder: surface,
   );
 }
 
@@ -955,7 +995,7 @@ class _WidgetSpec {
 // `setUpAll` runs, so it is read once at load time.
 final List<_WidgetSpec> _generationSpecs = _loadRegistry(
   Directory(
-    p.join(_findRepoRoot(), 'specs', 'mcp_ui_dsl', 'spec', '1.4', 'widgets'),
+    p.join(_findRepoRoot(), 'specs', 'mcp_ui_dsl', 'spec', '1.5', 'widgets'),
   ),
 );
 

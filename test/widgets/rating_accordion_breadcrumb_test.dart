@@ -258,6 +258,16 @@ void main() {
       expect(find.text('Job 42'), findsOneWidget);
     });
 
+    testWidgets('with no words part the trail has no invented name',
+        (tester) async {
+      final handle = tester.ensureSemantics();
+      await pump(tester, crumbs());
+
+      expect(find.bySemanticsLabel(RegExp('Breadcrumb')), findsNothing);
+      expect(find.text('Jobs'), findsOneWidget);
+      handle.dispose();
+    });
+
     testWidgets('following a crumb navigates and reports it', (tester) async {
       await pump(tester, crumbs(extra: <String, dynamic>{
         'onClick': <String, dynamic>{

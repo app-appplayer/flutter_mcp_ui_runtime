@@ -165,12 +165,13 @@ class GraphWidgetFactory extends WidgetFactory {
           null,
           [
             plotSummaryEntry(
-              label: 'Graph',
+              label: context.word('a11y.graph'),
               stats: PlotStats.of(values),
               unit: axis.unit,
             ),
           ],
           axis.format,
+          context.word,
         ),
         child: graph,
       ),

@@ -11,12 +11,24 @@ import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
 import 'package:flutter_mcp_ui_runtime/src/client_actions/client_action_handler.dart';
 
+import 'package:flutter_mcp_ui_runtime/src/capabilities/runtime_capabilities.dart';
 import 'package:flutter_mcp_ui_runtime/src/models/ui_definition.dart'
     show PermissionsConfig;
 import 'package:flutter_mcp_ui_runtime/src/permissions/permission_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/permissions/trust_level.dart';
 import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart'
     show StateActionDefinition;
+import '../support/host_parts/built_in_host_parts.dart';
+
+class _RecordingNotificationPort implements NotificationPort {
+  final List<NotificationRequest> posted = [];
+
+  @override
+  Future<NotificationFailure?> post(NotificationRequest request) async {
+    posted.add(request);
+    return null;
+  }
+}
 
 void main() {
   clientActionBindResultTests();
@@ -27,7 +39,10 @@ void main() {
   late BindingEngine bindingEngine;
 
   setUp(() {
-    actionHandler = ActionHandler();
+    // The stock parts under the built-in policy, as a host that changes
+    // nothing wires them.
+    final parts = BuiltInHostParts.all();
+    actionHandler = ActionHandler()..capabilitiesSource = () => parts;
     stateManager = StateManager();
     bindingEngine = BindingEngine();
     final themeManager = ThemeManager.instance;
@@ -151,27 +166,27 @@ void main() {
     test('TC-063 Normal: a null config grants nothing', () {
       // Was: `expect(handler, isNotNull)`. That passes for a handler that
       // grants everything, which is what this class must never do.
-      final handler = ClientActionHandler(null);
+      final manager = BuiltInPolicy().manager;
 
-      expect(handler.permissionManager.enabled, isTrue,
+      expect(manager.enabled, isTrue,
           reason: 'a null config is "nothing declared", not "checks off"');
-      expect(handler.permissionManager.isPathAllowed('/etc/passwd'), isFalse);
-      expect(handler.permissionManager.isCommandAllowed('rm'), isFalse);
-      expect(handler.permissionManager.isDomainAllowed('evil.test'), isFalse);
+      expect(manager.isPathAllowed('/etc/passwd'), isFalse);
+      expect(manager.isCommandAllowed('rm'), isFalse);
+      expect(manager.isDomainAllowed('evil.test'), isFalse);
     });
 
     test('TC-063 Normal: a declared config grants exactly what it declares',
         () {
-      final handler = ClientActionHandler(PermissionsConfig.fromJson({
+      final declared = PermissionsConfig.fromJson({
         'file.read': {
           'allowedPaths': ['/workspace'],
         },
-      }));
+      });
+      final manager = BuiltInPolicy().manager;
 
-      expect(
-          handler.permissionManager.isPathAllowed('/workspace/a.txt'), isTrue);
-      expect(handler.permissionManager.isPathAllowed('/etc/passwd'), isFalse);
-      expect(handler.permissionManager.isCommandAllowed('git'), isFalse,
+      expect(manager.isPathAllowed('/workspace/a.txt', page: declared), isTrue);
+      expect(manager.isPathAllowed('/etc/passwd', page: declared), isFalse);
+      expect(manager.isCommandAllowed('git', page: declared), isFalse,
           reason: 'declaring file access must not open the shell');
     });
 
@@ -405,12 +420,11 @@ void main() {
         {'type': 'client.readFile', 'params': {}},
         context,
       );
-      // A client action with no permission behind it and no surface to ask on
-      // must be REFUSED. `isA<ActionResult>()` — what this asserted before —
-      // is true of the answer either way, which is how `client.exec` came to
-      // run unchecked on every headless path.
+      // A parameter the action cannot run without is the document's error:
+      // there is nothing to hand to the host, so the host is not asked.
       expect(result.success, isFalse);
-      expect(result.errorCode, 'PERMISSION_DENIED');
+      expect(result.errorCode, isNot('PERMISSION_DENIED'));
+      expect(result.error, isNotEmpty);
       // Should indicate missing path
     });
   });
@@ -437,12 +451,11 @@ void main() {
         {'type': 'client.writeFile'},
         context,
       );
-      // A client action with no permission behind it and no surface to ask on
-      // must be REFUSED. `isA<ActionResult>()` — what this asserted before —
-      // is true of the answer either way, which is how `client.exec` came to
-      // run unchecked on every headless path.
+      // A parameter the action cannot run without is the document's error:
+      // there is nothing to hand to the host, so the host is not asked.
       expect(result.success, isFalse);
-      expect(result.errorCode, 'PERMISSION_DENIED');
+      expect(result.errorCode, isNot('PERMISSION_DENIED'));
+      expect(result.error, isNotEmpty);
     });
   });
 
@@ -468,12 +481,11 @@ void main() {
         {'type': 'client.listFiles', 'params': {}},
         context,
       );
-      // A client action with no permission behind it and no surface to ask on
-      // must be REFUSED. `isA<ActionResult>()` — what this asserted before —
-      // is true of the answer either way, which is how `client.exec` came to
-      // run unchecked on every headless path.
+      // A parameter the action cannot run without is the document's error:
+      // there is nothing to hand to the host, so the host is not asked.
       expect(result.success, isFalse);
-      expect(result.errorCode, 'PERMISSION_DENIED');
+      expect(result.errorCode, isNot('PERMISSION_DENIED'));
+      expect(result.error, isNotEmpty);
     });
   });
 
@@ -499,12 +511,11 @@ void main() {
         {'type': 'client.httpRequest', 'params': {}},
         context,
       );
-      // A client action with no permission behind it and no surface to ask on
-      // must be REFUSED. `isA<ActionResult>()` — what this asserted before —
-      // is true of the answer either way, which is how `client.exec` came to
-      // run unchecked on every headless path.
+      // A parameter the action cannot run without is the document's error:
+      // there is nothing to hand to the host, so the host is not asked.
       expect(result.success, isFalse);
-      expect(result.errorCode, 'PERMISSION_DENIED');
+      expect(result.errorCode, isNot('PERMISSION_DENIED'));
+      expect(result.error, isNotEmpty);
     });
   });
 
@@ -561,12 +572,11 @@ void main() {
         {'type': 'client.exec', 'params': {}},
         context,
       );
-      // A client action with no permission behind it and no surface to ask on
-      // must be REFUSED. `isA<ActionResult>()` — what this asserted before —
-      // is true of the answer either way, which is how `client.exec` came to
-      // run unchecked on every headless path.
+      // A parameter the action cannot run without is the document's error:
+      // there is nothing to hand to the host, so the host is not asked.
       expect(result.success, isFalse);
-      expect(result.errorCode, 'PERMISSION_DENIED');
+      expect(result.errorCode, isNot('PERMISSION_DENIED'));
+      expect(result.error, isNotEmpty);
     });
   });
 
@@ -627,17 +637,20 @@ void main() {
         },
         context,
       );
-      // A client action with no permission behind it and no surface to ask on
-      // must be REFUSED. `isA<ActionResult>()` — what this asserted before —
-      // is true of the answer either way, which is how `client.exec` came to
-      // run unchecked on every headless path.
+      // A parameter the action cannot run without is the document's error:
+      // there is nothing to hand to the host, so the host is not asked.
       expect(result.success, isFalse);
-      expect(result.errorCode, 'PERMISSION_DENIED');
+      expect(result.errorCode, isNot('PERMISSION_DENIED'));
+      expect(result.error, isNotEmpty);
     });
   });
 
   group('TC-081: client.notification', () {
     test('TC-081 Normal: client notification action', () async {
+      final port = _RecordingNotificationPort();
+      final parts =
+          BuiltInHostParts.all(base: RuntimeCapabilities(notification: port));
+      actionHandler.capabilitiesSource = () => parts;
       final result = await actionHandler.execute(
         {
           'type': 'client.notification',
@@ -645,25 +658,27 @@ void main() {
         },
         context,
       );
-      // A client action with no permission behind it and no surface to ask on
-      // must be REFUSED. `isA<ActionResult>()` — what this asserted before —
-      // is true of the answer either way, which is how `client.exec` came to
-      // run unchecked on every headless path.
+      // A notification the document did not declare is refused by the
+      // built-in policy before the host's port is reached.
       expect(result.success, isFalse);
       expect(result.errorCode, 'PERMISSION_DENIED');
+      expect(port.posted, isEmpty);
     });
 
     test('TC-081 Boundary: notification without params', () async {
+      final port = _RecordingNotificationPort();
+      final parts =
+          BuiltInHostParts.all(base: RuntimeCapabilities(notification: port));
+      actionHandler.capabilitiesSource = () => parts;
       final result = await actionHandler.execute(
         {'type': 'client.notification'},
         context,
       );
-      // A client action with no permission behind it and no surface to ask on
-      // must be REFUSED. `isA<ActionResult>()` — what this asserted before —
-      // is true of the answer either way, which is how `client.exec` came to
-      // run unchecked on every headless path.
+      // A notification the document did not declare is refused by the
+      // built-in policy before the host's port is reached.
       expect(result.success, isFalse);
       expect(result.errorCode, 'PERMISSION_DENIED');
+      expect(port.posted, isEmpty);
     });
   });
 
@@ -1163,17 +1178,27 @@ class _TestExecutor extends ActionExecutor {
 /// screen it was given.
 void embeddedPermissionCeilingTests() {
   group('embedded permission ceiling (v1.4)', () {
+    // The ceiling is the built-in policy's: the stock parts under it.
+    late BuiltInPolicy policy;
+    late RuntimeCapabilities parts;
+
+    setUp(() {
+      policy = BuiltInPolicy();
+      parts = BuiltInHostParts.all(policy: policy);
+    });
+
     RenderContext scoped(ClientActionHandler h, String? connection) {
+      final actions = ActionHandler()..capabilitiesSource = () => parts;
       final ctx = RenderContext(
         renderer: Renderer(
           widgetRegistry: WidgetRegistry(),
           bindingEngine: BindingEngine(),
-          actionHandler: ActionHandler(),
+          actionHandler: actions,
           stateManager: StateManager(),
         ),
         stateManager: StateManager(),
         bindingEngine: BindingEngine(),
-        actionHandler: ActionHandler(),
+        actionHandler: actions,
         themeManager: ThemeManager(),
       );
       if (connection != null) {
@@ -1230,7 +1255,9 @@ void embeddedPermissionCeilingTests() {
     test('a permission the embedder holds is not blocked by the ceiling',
         () async {
       final handler = ClientActionHandler(null);
-      handler.permissionManager.grant('network');
+      policy.manager
+        ..trustLevel = TrustLevel.full
+        ..grant('network');
       final result = await handler.execute(
         <String, dynamic>{
           'type': 'client.httpRequest',
@@ -1251,18 +1278,22 @@ void embeddedPermissionCeilingTests() {
 /// binding rather than a missing feature, which is why it survived.
 void clientActionBindResultTests() {
   group('client action bindResult', () {
-    RenderContext ctx() => RenderContext(
-          renderer: Renderer(
-            widgetRegistry: WidgetRegistry(),
-            bindingEngine: BindingEngine(),
-            actionHandler: ActionHandler(),
-            stateManager: StateManager(),
-          ),
-          stateManager: StateManager(),
+    final parts = BuiltInHostParts.all();
+    RenderContext ctx() {
+      final actions = ActionHandler()..capabilitiesSource = () => parts;
+      return RenderContext(
+        renderer: Renderer(
+          widgetRegistry: WidgetRegistry(),
           bindingEngine: BindingEngine(),
-          actionHandler: ActionHandler(),
-          themeManager: ThemeManager(),
-        );
+          actionHandler: actions,
+          stateManager: StateManager(),
+        ),
+        stateManager: StateManager(),
+        bindingEngine: BindingEngine(),
+        actionHandler: actions,
+        themeManager: ThemeManager(),
+      );
+    }
 
     test('a storage round trip lands where the document asked', () async {
       final handler = ActionHandler();

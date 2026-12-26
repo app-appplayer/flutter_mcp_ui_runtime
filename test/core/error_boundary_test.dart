@@ -40,9 +40,9 @@ void main() {
 
       expect(seen, isA<StateError>());
       expect(find.text('content'), findsNothing);
-      expect(find.byIcon(Icons.error_outline), findsOneWidget,
-          reason: 'the default surface names the failure instead of leaving a '
-              'blank screen');
+      expect(find.byIcon(Icons.error_outline), findsNothing,
+          reason: 'with no errorBuilder nothing is drawn: the host heard the '
+              'failure and the runtime assembles no screen of its own');
     });
 
     testWidgets('errorBuilder replaces the default surface', (tester) async {

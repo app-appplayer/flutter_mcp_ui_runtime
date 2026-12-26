@@ -4,6 +4,7 @@
 library file_explorer_factory;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 
 import '../../renderer/render_context.dart';
 import '../widget_factory.dart';
@@ -15,7 +16,13 @@ class FileExplorerWidgetFactory extends WidgetFactory {
     final properties = extractProperties(definition);
 
     // Extract properties
-    final items = listOf(properties['items'], context) ?? [];
+    final items = listOf(properties['items'], context);
+    final flat = [
+      for (final path in listOf(properties['directories'], context) ?? const [])
+        (path: '$path', type: FileItemType.folder),
+      for (final path in listOf(properties['files'], context) ?? const [])
+        (path: '$path', type: FileItemType.file),
+    ];
     final showIcons = boolOf(properties['showIcons'], context) ?? true;
     final showHidden = boolOf(properties['showHidden'], context) ?? false;
     final expandAll = boolOf(properties['expandAll'], context) ?? false;
@@ -36,7 +43,9 @@ class FileExplorerWidgetFactory extends WidgetFactory {
     final onOpen = actionOf(properties['onOpen'] ?? properties['open'], context);
 
     Widget explorer = _FileExplorer(
-      items: _parseItems(items),
+      items: items != null
+          ? _parseItems(items)
+          : _treeOf(flat, stringOf(properties['rootPath'], context) ?? ''),
       showIcons: showIcons,
       showHidden: showHidden,
       expandAll: expandAll,
@@ -57,6 +66,43 @@ class FileExplorerWidgetFactory extends WidgetFactory {
     }
 
     return applyCommonWrappers(explorer, properties, context);
+  }
+
+  /// The tree a flat list of paths makes. A path may be written from [root]
+  /// or whole, and an entry keeps it as written.
+  static List<FileItem> _treeOf(
+    List<({String path, FileItemType type})> entries,
+    String root,
+  ) {
+    final top = <FileItem>[];
+    final base = root.replaceFirst(RegExp(r'/+$'), '');
+    for (final entry in entries) {
+      final inside = base.isNotEmpty && entry.path.startsWith('$base/')
+          ? entry.path.substring(base.length + 1)
+          : entry.path;
+      final names = inside.split('/').where((name) => name.isNotEmpty).toList();
+      var level = top;
+      for (final (depth, name) in names.indexed) {
+        final last = depth == names.length - 1;
+        final type = last ? entry.type : FileItemType.folder;
+        var at = level.indexWhere((e) => e.name == name && e.type == type);
+        if (at < 0) {
+          final above = entry.path
+              .substring(0, entry.path.length - inside.length);
+          level.add(FileItem(
+            name: name,
+            type: type,
+            path: last
+                ? entry.path
+                : '$above${names.take(depth + 1).join('/')}',
+            children: type == FileItemType.folder ? [] : null,
+          ));
+          at = level.length - 1;
+        }
+        level = level[at].children ?? const [];
+      }
+    }
+    return top;
   }
 
   List<FileItem> _parseItems(List<dynamic> items) {
@@ -102,6 +148,10 @@ class _FileExplorerState extends State<_FileExplorer> {
   String? _selectedPath;
   final Set<String> _expandedPaths = {};
 
+  /// Folders `expandAll` has opened once. One a person closed stays closed,
+  /// and one that arrives later opens.
+  final Set<String> _seenFolders = {};
+
   @override
   void initState() {
     super.initState();
@@ -110,11 +160,17 @@ class _FileExplorerState extends State<_FileExplorer> {
     }
   }
 
+  @override
+  void didUpdateWidget(_FileExplorer old) {
+    super.didUpdateWidget(old);
+    if (widget.expandAll) _expandAllFolders(widget.items, '');
+  }
+
   void _expandAllFolders(List<FileItem> items, String basePath) {
     for (final item in items) {
       if (item.type == FileItemType.folder) {
         final path = basePath.isEmpty ? item.name : '$basePath/${item.name}';
-        _expandedPaths.add(path);
+        if (_seenFolders.add(path)) _expandedPaths.add(path);
         if (item.children != null) {
           _expandAllFolders(item.children!, path);
         }
@@ -143,6 +199,7 @@ class _FileExplorerState extends State<_FileExplorer> {
           'event': {
             'name': item.name,
             'path': path,
+            'value': item.path ?? path,
             'type': item.type.name,
           }
         },
@@ -158,6 +215,7 @@ class _FileExplorerState extends State<_FileExplorer> {
           'event': {
             'name': item.name,
             'path': path,
+            'value': item.path ?? path,
             'type': item.type.name,
           }
         },
@@ -229,7 +287,14 @@ class _FileExplorerState extends State<_FileExplorer> {
   ) {
     final isFolder = item.type == FileItemType.folder;
 
-    return InkWell(
+    // Enter opens the entry the focus is on, as a double tap does.
+    return CallbackShortcuts(
+      bindings: {
+        if (widget.onOpen != null)
+          const SingleActivator(LogicalKeyboardKey.enter): () =>
+              _openItem(item, path),
+      },
+      child: WidgetFactory.tapTarget(InkWell(
       onTap: () {
         if (isFolder) {
           _toggleExpand(path);
@@ -238,9 +303,9 @@ class _FileExplorerState extends State<_FileExplorer> {
       },
       onDoubleTap: () => _openItem(item, path),
       child: Container(
-        padding: EdgeInsets.only(
-          left: 8.0 + (depth * 16.0),
-          right: 8.0,
+        padding: EdgeInsetsDirectional.only(
+          start: 8.0 + (depth * 16.0),
+          end: 8.0,
           top: 6.0,
           bottom: 6.0,
         ),
@@ -254,7 +319,9 @@ class _FileExplorerState extends State<_FileExplorer> {
               Icon(
                 isExpanded
                     ? Icons.keyboard_arrow_down
-                    : Icons.keyboard_arrow_right,
+                    // The chevron mirrors with the text direction; the
+                    // keyboard arrow of the same shape does not.
+                    : Icons.chevron_right,
                 size: 16,
                 color: widget.iconColor,
               )
@@ -286,6 +353,7 @@ class _FileExplorerState extends State<_FileExplorer> {
           ],
         ),
       ),
+      ), widget.context),
     );
   }
 

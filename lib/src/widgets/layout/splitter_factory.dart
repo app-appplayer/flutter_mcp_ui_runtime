@@ -1,4 +1,6 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show OverflowBoxFit;
 
 import '../../renderer/render_context.dart';
 import '../widget_factory.dart';
@@ -31,7 +33,12 @@ class SplitterFactory extends WidgetFactory {
     // from state; anything else (a literal array, a `{{...}}` expression)
     // goes through the normal resolver.
     final rawSizesProperty = properties['sizes'];
-    final sizesBinding = rawSizesProperty is String ? rawSizesProperty : null;
+    final sizesBinding = rawSizesProperty is String
+        ? RegExp(r'^\{\{\s*([\w.]+)\s*\}\}$')
+                .firstMatch(rawSizesProperty)
+                ?.group(1) ??
+            (rawSizesProperty.contains('{{') ? null : rawSizesProperty)
+        : null;
     final onDragEnd = actionOf(properties['onDragEnd'], context);
 
     final rawSizes = sizesBinding != null
@@ -45,12 +52,20 @@ class SplitterFactory extends WidgetFactory {
             ?.map((e) => (e as num).toDouble())
             .toList() ??
         List<double>.filled(childDefs.length, 0.05);
+    final declared = listOf(properties['collapsible'], context) ?? const [];
 
     return _Splitter(
       horizontal: horizontal,
       gutterSize: gutterSize,
       sizes: sizes,
-      minSizes: minSizes,
+      minSizes: [
+        for (var i = 0; i < childDefs.length; i++)
+          i < minSizes.length ? minSizes[i] : 0.05,
+      ],
+      collapsible: [
+        for (var i = 0; i < childDefs.length; i++)
+          i < declared.length && (boolOf(declared[i], context) ?? false),
+      ],
       children: [
         for (final def in childDefs)
           context.renderer
@@ -79,6 +94,7 @@ class _Splitter extends StatefulWidget {
     required this.children,
     required this.sizes,
     required this.minSizes,
+    required this.collapsible,
     required this.horizontal,
     required this.gutterSize,
     required this.onChanged,
@@ -88,6 +104,9 @@ class _Splitter extends StatefulWidget {
   final List<Widget> children;
   final List<double> sizes;
   final List<double> minSizes;
+
+  /// Whether a pane dragged below its minimum closes.
+  final List<bool> collapsible;
   final bool horizontal;
   final double gutterSize;
   final ValueChanged<List<double>> onChanged;
@@ -103,24 +122,70 @@ class _SplitterState extends State<_Splitter> {
   @override
   void didUpdateWidget(_Splitter old) {
     super.didUpdateWidget(old);
-    if (old.sizes != widget.sizes) _sizes = List<double>.from(widget.sizes);
+    if (!listEquals(old.sizes, widget.sizes)) _sizes = List<double>.from(widget.sizes);
   }
 
+  /// The sizes a drag began from, and how far the pointer has gone since.
+  /// A pane follows the pointer, so it opens again where it closed.
+  List<double> _from = const [];
+  double _travel = 0;
+
+  void _start() {
+    _from = List<double>.from(_sizes);
+    _travel = 0;
+  }
+
+  /// What pane [index] is when it is asked to be [size].
+  double _allowed(int index, double size) => size >= widget.minSizes[index]
+      ? size
+      : widget.collapsible[index]
+          ? 0
+          : widget.minSizes[index];
+
   void _drag(int gutter, double deltaFraction) {
-    final next = List<double>.from(_sizes);
+    _travel += deltaFraction;
+    final next = List<double>.from(_from);
     final a = gutter, b = gutter + 1;
-    // Space moves between the two adjacent panes only, so the total stays 1.
-    var moved = deltaFraction;
-    if (next[a] + moved < widget.minSizes[a]) {
-      moved = widget.minSizes[a] - next[a];
+    // Space moves between the two adjacent panes only, so the total stays.
+    final both = _from[a] + _from[b];
+    next[a] = _allowed(a, _from[a] + _travel);
+    next[b] = both - next[a];
+    final allowed = _allowed(b, next[b]);
+    if (allowed != next[b]) {
+      next[b] = allowed;
+      next[a] = both - allowed;
     }
-    if (next[b] - moved < widget.minSizes[b]) {
-      moved = next[b] - widget.minSizes[b];
-    }
-    next[a] += moved;
-    next[b] -= moved;
+    if (listEquals(next, _sizes)) return;
     setState(() => _sizes = next);
     widget.onChanged(next);
+  }
+
+  /// A pane that can close keeps its child: at nothing the child is laid out
+  /// at the pane's minimum, out of sight and out of reach.
+  Widget _pane(int index, double available) {
+    final child = widget.children[index];
+    if (!widget.collapsible[index]) return child;
+    final closed = _sizes[index] == 0;
+    final extent =
+        available * (closed ? widget.minSizes[index] : _sizes[index]);
+    final horizontal = widget.horizontal;
+    return ExcludeFocus(
+      excluding: closed,
+      child: ExcludeSemantics(
+        excluding: closed,
+        child: ClipRect(
+          child: OverflowBox(
+            fit: OverflowBoxFit.deferToChild,
+            alignment: AlignmentDirectional.topStart,
+            minWidth: horizontal ? extent : null,
+            maxWidth: horizontal ? extent : null,
+            minHeight: horizontal ? null : extent,
+            maxHeight: horizontal ? null : extent,
+            child: child,
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -138,7 +203,7 @@ class _SplitterState extends State<_Splitter> {
             SizedBox(
               width: widget.horizontal ? available * _sizes[i] : null,
               height: widget.horizontal ? null : available * _sizes[i],
-              child: widget.children[i],
+              child: _pane(i, available),
             ),
           );
           if (i < gutters) {
@@ -149,6 +214,10 @@ class _SplitterState extends State<_Splitter> {
                     : SystemMouseCursors.resizeRow,
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
+                  onHorizontalDragStart:
+                      widget.horizontal ? (_) => _start() : null,
+                  onVerticalDragStart:
+                      widget.horizontal ? null : (_) => _start(),
                   onHorizontalDragUpdate: widget.horizontal
                       ? (d) => _drag(i, d.delta.dx / available)
                       : null,

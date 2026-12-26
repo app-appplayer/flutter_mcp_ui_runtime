@@ -3,16 +3,19 @@
 /// Resolves client:// URIs to local resources.
 library client_resource_resolver;
 
+import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show BuildContext;
+import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart' show DslRule;
 import 'package:path/path.dart' as p;
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/constants/client_action_types.dart';
 import '../core/client_resource_manager.dart' show ResourceLifecycleState;
-import '../platform/host_platform.dart';
+import '../host/document_scope.dart';
+import '../host/host_gate.dart';
+import '../host/host_parts.dart';
 import '../utils/path_validator.dart';
 
 // ---------------------------------------------------------------------------
@@ -210,28 +213,57 @@ class ResourceSizeLimits {
 
 /// Resolves client:// resource URIs
 class ClientResourceResolver {
+  /// [files] and [storage] are the host's parts: every file is read and
+  /// written through [files], every cache entry through [storage]. Without
+  /// the part a scheme needs, resolving it fails with `UNSUPPORTED`. [scope]
+  /// is whose document asks, handed to the host with each call.
+  ClientResourceResolver({
+    this.files,
+    this.storage,
+    DocumentScope? scope,
+    this.userInitiated = false,
+    this.context,
+    this.awaited,
+  }) : scope = scope ?? DocumentScope.none;
+
+  /// The host's files part; null where the host supplies none.
+  FilePort? files;
+
+  /// The host's storage part; null where the host supplies none.
+  StoragePort? storage;
+
+  /// Whose document asks.
+  DocumentScope scope;
+
+  /// Whether a person's act began the chain this resolver reads for, and
+  /// where on screen it came from; handed to the host with each call.
+  final bool userInitiated;
+  final BuildContext? context;
+
+  /// Whether the read is still waited for ([HostRequest.isAwaited]).
+  final bool Function()? awaited;
+
   /// Current working directory for workspace resources
   String? workingDirectory;
 
-  /// Temporary directory for temp resources
-  String? _tempDirectory;
+  /// Directory for temp resources; set by the host.
+  String? tempDirectory;
+
+  static const String _invalidPath = 'INVALID_PATH';
+  static const String _tooLarge = 'TOO_LARGE';
 
   /// Cache prefix for cache resources
   static const String _cachePrefix = 'mcp_client_cache_';
 
-  SharedPreferences? _prefs;
+  /// The storage key holding the list of cache keys written so far.
+  static const String _cacheIndexKey = '${_cachePrefix}_index';
 
   /// Registry for custom resource providers
   final CustomResourceProviderRegistry customProviders =
       CustomResourceProviderRegistry();
 
   /// Initialize the resolver
-  Future<void> init() async {
-    if (!HostPlatform.isWeb) {
-      _tempDirectory = Directory.systemTemp.path;
-    }
-    _prefs = await SharedPreferences.getInstance();
-  }
+  Future<void> init() async {}
 
   /// Set the working directory for workspace resources
   void setWorkingDirectory(String path) {
@@ -282,16 +314,17 @@ class ClientResourceResolver {
         PathValidator.hasTraversalAttempt(uri)
             ? 'Path traversal not allowed: $uri'
             : 'Failed to parse URI: $uri',
+        errorCode: _invalidPath,
       );
     }
 
     switch (parsed.scheme) {
       case 'file':
-        return _resolveFile(parsed.path);
+        return _reference(() => _resolveFile(parsed.path));
       case 'workspace':
-        return _resolveWorkspace(parsed.path);
+        return _reference(() => _resolveWorkspace(parsed.path));
       case 'temp':
-        return _resolveTemp(parsed.path);
+        return _reference(() => _resolveTemp(parsed.path), scratch: true);
       case 'cache':
         return _resolveCache(parsed.path);
       case 'asset':
@@ -310,33 +343,140 @@ class ClientResourceResolver {
     return uri.startsWith('client://');
   }
 
-  /// Resolve file:// resource with binary detection, size limits, and
-  /// chunked reading for large binary files.
+  // -------------------------------------------------------------------------
+  // The host's parts
+  // -------------------------------------------------------------------------
+
+  static final Object _callZone = Object();
+  static final Object _scratchZone = Object();
+
+  /// Runs the resolving of one reference. Every request it puts to the
+  /// host belongs to one call, so the host weighs the reference once and
+  /// asks the person once, however many times the file is looked at on the
+  /// way. A reference into the temp directory is [scratch].
+  Future<ResourceResult> _reference(Future<ResourceResult> Function() body,
+          {bool scratch = false}) =>
+      runZoned(body, zoneValues: {
+        _callZone: Object(),
+        _scratchZone: scratch,
+      });
+
+  /// The request for a file of the reference being resolved. The temp
+  /// directory is the host's scratch area (08 §8.3): what a document keeps
+  /// there is under no file category, and the request says so by its
+  /// action (`resource.temp.read`, `resource.temp.write`) and by naming no
+  /// permission.
+  HostRequest _fileRequest(String path, {required bool write, int? bytes}) {
+    final scratch = Zone.current[_scratchZone] == true;
+    return HostGate.requestOf(HostOperation(
+      scratch
+          ? (write ? 'resource.temp.write' : 'resource.temp.read')
+          : (write ? 'resource.write' : 'resource.read'),
+      category: scratch
+          ? null
+          : (write ? ClientPermissions.fileWrite : ClientPermissions.fileRead),
+      target: HostTarget(path: path, contentBytes: bytes),
+      params: {'path': path},
+      scope: scope,
+      userInitiated: userInitiated,
+      surface: context,
+      call: Zone.current[_callZone],
+      awaited: awaited,
+    ));
+  }
+
+  HostRequest _storageRequest(String key, {required bool write}) =>
+      HostGate.requestOf(HostOperation(
+        write ? 'resource.write' : 'resource.read',
+        target: HostTarget(key: key),
+        params: {'key': key},
+        scope: scope,
+        userInitiated: userInitiated,
+        surface: context,
+        awaited: awaited,
+      ));
+
+  /// What a scheme answers where the host supplies no part for it.
+  ResourceResult _noPart(String what) => ResourceResult.error(
+      '$what is not available: the host supplies no part for it',
+      errorCode: HostErrorCodes.unsupported);
+
+  /// Runs [body] against the host. What the host threw is the result, named
+  /// for the scheme it was asked for ([what]).
+  Future<ResourceResult> _withHost(String what, String failed,
+      Future<ResourceResult> Function() body) async {
+    try {
+      return await body();
+    } on HostError catch (error) {
+      return ResourceResult.error('$what: ${error.message}',
+          errorCode: error.code);
+    } catch (e) {
+      return ResourceResult.error('$failed: $e',
+          errorCode: DslRule.failureCodes.holds(scope.dslVersion)
+              ? HostErrorCodes.failed
+              : null);
+    }
+  }
+
+  /// Whether [resolved] — a path with its links followed — lies under
+  /// [root]. The root is followed too where the host can say where it leads:
+  /// a root reached through a link would otherwise reject every file in it.
+  ///
+  /// A look on the way to a write ([bytes] long) is part of the write.
+  Future<bool> _contains(FilePort files, String root, String resolved,
+      {int? bytes}) async {
+    final normalizedRoot = p.normalize(root);
+    if (p.equals(normalizedRoot, resolved) ||
+        p.isWithin(normalizedRoot, resolved)) {
+      return true;
+    }
+    final rootStat = await files
+        .stat(_fileRequest(root, write: bytes != null, bytes: bytes));
+    final resolvedRoot = rootStat.resolvedPath;
+    if (resolvedRoot == null) return false;
+    final followed = p.normalize(resolvedRoot);
+    return p.equals(followed, resolved) || p.isWithin(followed, resolved);
+  }
+
+  /// Whether writing [path] would land outside [root]: through a link that
+  /// stands at the path, or, where nothing is there yet, through one that
+  /// leads its directory away.
+  Future<bool> _leadsOut(
+      FilePort files, String root, String path, int bytes) async {
+    final normalizedRoot = p.normalize(root);
+    var at = p.normalize(path);
+    while (true) {
+      final stat =
+          await files.stat(_fileRequest(at, write: true, bytes: bytes));
+      final resolved = stat.resolvedPath;
+      if (resolved != null) {
+        return !await _contains(files, root, p.normalize(resolved),
+            bytes: bytes);
+      }
+      if (stat.exists || !p.isWithin(normalizedRoot, at)) return false;
+      at = p.dirname(at);
+    }
+  }
+
+  /// Resolve file:// resource
   Future<ResourceResult> _resolveFile(String path,
       {String? encodingHint}) async {
-    if (HostPlatform.isWeb) {
-      return ResourceResult.error('File access not supported on web',
-          errorCode: 'UNSUPPORTED');
-    }
+    final files = this.files;
+    if (files == null) return _noPart('File access');
 
-    try {
+    return _withHost('File access', 'Failed to read file', () async {
       // No traversal check here: `ClientResourceSchemes.parse` applied the
       // same check to the same string before this was called, and refuses the
-      // whole URI when it matches. The check that DOES work here is the
-      // resolved-path containment below, which catches what `..` never
-      // covered — an absolute path, which leaves the workspace with no
-      // traversal segment in it at all.
-
+      // whole URI when it matches.
       final normalizedPath = PathValidator.normalize(path);
-      final file = File(normalizedPath);
-
-      if (!await file.exists()) {
-        return ResourceResult.error('File not found: $normalizedPath');
+      final stat = await files.stat(_fileRequest(normalizedPath, write: false));
+      if (!stat.exists) {
+        return ResourceResult.error('File not found: $normalizedPath',
+            errorCode: HostErrorCodes.notFound);
       }
 
-      // Security: resolve symlinks to the real path for all file operations
-      final resolvedPath = file.resolveSymbolicLinksSync();
-      final resolvedFile = File(resolvedPath);
+      // Links are followed to the real path for the read.
+      final resolvedPath = stat.resolvedPath ?? normalizedPath;
 
       final ext = p.extension(resolvedPath).replaceFirst('.', '');
       final contentType = ResourceContentType.fromExtension(ext);
@@ -346,19 +486,18 @@ class ClientResourceResolver {
           ? ResourceSizeLimits.binaryMaxBytes
           : ResourceSizeLimits.textMaxBytes;
 
-      final stat = await resolvedFile.stat();
-      if (stat.size > maxBytes) {
+      final size = stat.size ?? 0;
+      if (size > maxBytes) {
         return ResourceResult.error(
-          'File exceeds size limit (${stat.size} bytes > $maxBytes bytes): $normalizedPath',
+          'File exceeds size limit ($size bytes > $maxBytes bytes): $normalizedPath',
+          errorCode: _tooLarge,
         );
       }
 
+      final bytes = await files.read(_fileRequest(resolvedPath, write: false));
       if (isBinary) {
-        // Read as bytes and encode to base64 for transport
-        final bytes = await _readFileInChunks(resolvedFile);
-        final encoded = base64Encode(bytes);
         return ResourceResult.success(
-          content: encoded,
+          content: base64Encode(bytes),
           path: normalizedPath,
           type: 'file',
           mimeType: contentType.mimeType,
@@ -366,47 +505,27 @@ class ClientResourceResolver {
         );
       }
 
-      final content = await resolvedFile.readAsString();
       return ResourceResult.success(
-        content: content,
+        content: utf8.decode(bytes),
         path: normalizedPath,
         type: 'file',
         mimeType: contentType.mimeType,
       );
-    } catch (e) {
-      return ResourceResult.error('Failed to read file: $e');
-    }
-  }
-
-  /// Read a file in 1 MB chunks to avoid memory spikes for large binary files.
-  Future<Uint8List> _readFileInChunks(File file) async {
-    const chunkSize = 1024 * 1024; // 1 MB
-    final sink = BytesBuilder();
-    final raf = await file.open();
-    try {
-      while (true) {
-        final chunk = await raf.read(chunkSize);
-        if (chunk.isEmpty) break;
-        sink.add(chunk);
-      }
-    } finally {
-      await raf.close();
-    }
-    return sink.toBytes();
+    });
   }
 
   /// Resolve workspace:// resource
   Future<ResourceResult> _resolveWorkspace(String relativePath) async {
-    if (HostPlatform.isWeb) {
-      return ResourceResult.error('Workspace access not supported on web',
-          errorCode: 'UNSUPPORTED');
-    }
+    final files = this.files;
+    if (files == null) return _noPart('Workspace access');
 
     if (workingDirectory == null) {
-      return ResourceResult.error('Working directory not set');
+      return ResourceResult.error('Working directory not set',
+          errorCode: HostErrorCodes.unsupported);
     }
 
-    try {
+    return _withHost('Workspace access', 'Failed to read workspace file',
+        () async {
       // See `_resolveFile`: `parse` already refused any `..` in this string.
       final sanitizedRelative = PathValidator.normalize(relativePath);
       final fullPath = p.join(workingDirectory!, sanitizedRelative);
@@ -415,51 +534,46 @@ class ClientResourceResolver {
       final normalizedPath = p.normalize(fullPath);
       final normalizedWorkspace = p.normalize(workingDirectory!);
 
-      if (!normalizedPath.startsWith(normalizedWorkspace)) {
-        return ResourceResult.error('Path traversal not allowed');
+      if (!p.equals(normalizedWorkspace, normalizedPath) &&
+          !p.isWithin(normalizedWorkspace, normalizedPath)) {
+        return ResourceResult.error('Path traversal not allowed',
+            errorCode: _invalidPath);
       }
 
-      final file = File(fullPath);
-
-      if (!await file.exists()) {
-        return ResourceResult.error('File not found: $relativePath');
+      final stat = await files.stat(_fileRequest(fullPath, write: false));
+      if (!stat.exists) {
+        return ResourceResult.error('File not found: $relativePath',
+            errorCode: HostErrorCodes.notFound);
       }
 
       // Size limit check: workspace resources capped at 10MB
-      final stat = await file.stat();
-      if (stat.size > ResourceSizeLimits.textMaxBytes) {
+      final size = stat.size ?? 0;
+      if (size > ResourceSizeLimits.textMaxBytes) {
         return ResourceResult.error(
           'Workspace file exceeds size limit '
-          '(${stat.size} bytes > ${ResourceSizeLimits.textMaxBytes} bytes): '
+          '($size bytes > ${ResourceSizeLimits.textMaxBytes} bytes): '
           '$relativePath',
+          errorCode: _tooLarge,
         );
       }
 
-      // Symlink resolution: ensure resolved path stays within workspace.
-      //
-      // Both sides have to be resolved. Comparing a symlink-resolved target
-      // against an unresolved root rejects every file in a workspace that is
-      // itself reached through a link — `/var/folders/...` on macOS resolves
-      // to `/private/var/folders/...`, so a workspace under the system temp
-      // directory could be written to and never read back.
-      final resolvedPath = p.normalize(file.resolveSymbolicLinksSync());
-      final resolvedWorkspace =
-          p.normalize(Directory(workingDirectory!).resolveSymbolicLinksSync());
-      if (!resolvedPath.startsWith(resolvedWorkspace) &&
-          !resolvedPath.startsWith(normalizedWorkspace)) {
+      // A link inside the workspace must not lead out of it.
+      final resolvedPath = p.normalize(stat.resolvedPath ?? normalizedPath);
+      if (!await _contains(files, workingDirectory!, resolvedPath)) {
         return ResourceResult.error(
           'Symlink target escapes workspace directory',
+          errorCode: _invalidPath,
         );
       }
+
+      final bytes = await files.read(_fileRequest(resolvedPath, write: false));
 
       // Binary detection: base64-encode binary files
       final ext = p.extension(fullPath).replaceFirst('.', '');
       final contentType = ResourceContentType.fromExtension(ext);
       if (contentType.isBinary) {
-        final bytes = await _readFileInChunks(File(resolvedPath));
-        final encoded = base64Encode(bytes);
         return ResourceResult.success(
-          content: encoded,
+          content: base64Encode(bytes),
           path: fullPath,
           type: 'workspace',
           mimeType: contentType.mimeType,
@@ -467,89 +581,78 @@ class ClientResourceResolver {
         );
       }
 
-      final content = await File(resolvedPath).readAsString();
       return ResourceResult.success(
-        content: content,
+        content: utf8.decode(bytes),
         path: fullPath,
         type: 'workspace',
         mimeType: contentType.mimeType,
       );
-    } catch (e) {
-      return ResourceResult.error('Failed to read workspace file: $e');
-    }
+    });
   }
+
+  /// Where `client://temp/[name]` lives: under the scratch root, with the
+  /// directories the name writes, so two names are two files. The first
+  /// segment is marked as the runtime's own among what else is there.
+  String _tempPath(String name) =>
+      p.join(tempDirectory!, 'mcp_${PathValidator.normalize(name)}');
 
   /// Resolve temp:// resource
   Future<ResourceResult> _resolveTemp(String name) async {
-    if (HostPlatform.isWeb) {
-      return ResourceResult.error('Temp access not supported on web',
-          errorCode: 'UNSUPPORTED');
+    final files = this.files;
+    if (files == null) return _noPart('Temp access');
+
+    if (tempDirectory == null) {
+      return ResourceResult.error('Temp directory not available',
+          errorCode: HostErrorCodes.unsupported);
     }
 
-    if (_tempDirectory == null) {
-      return ResourceResult.error('Temp directory not available');
-    }
+    return _withHost('Temp access', 'Failed to read temp file', () async {
+      final fullPath = _tempPath(name);
 
-    try {
-      // Sanitize name to prevent directory traversal
-      final sanitizedName = p.basename(name);
-      final fullPath = p.join(_tempDirectory!, 'mcp_$sanitizedName');
-      final normalizedTemp = p.normalize(_tempDirectory!);
-
-      final file = File(fullPath);
-
-      if (!await file.exists()) {
-        return ResourceResult.error('Temp file not found: $name');
+      final stat = await files.stat(_fileRequest(fullPath, write: false));
+      if (!stat.exists) {
+        return ResourceResult.error('Temp file not found: $name',
+            errorCode: HostErrorCodes.notFound);
       }
 
       // Size limit check: temp resources capped at 100MB
-      final stat = await file.stat();
-      if (stat.size > ResourceSizeLimits.tempMaxBytes) {
+      final size = stat.size ?? 0;
+      if (size > ResourceSizeLimits.tempMaxBytes) {
         return ResourceResult.error(
           'Temp file exceeds size limit '
-          '(${stat.size} bytes > ${ResourceSizeLimits.tempMaxBytes} bytes): '
+          '($size bytes > ${ResourceSizeLimits.tempMaxBytes} bytes): '
           '$name',
+          errorCode: _tooLarge,
         );
       }
 
-      // Symlink resolution: ensure resolved path stays within temp directory.
-      // Both sides resolved — see the workspace check above; the system temp
-      // directory is itself a link on macOS, so comparing a resolved target
-      // against an unresolved root rejected every temp file that was written
-      // through this same resolver.
-      final resolvedPath = p.normalize(file.resolveSymbolicLinksSync());
-      final resolvedTemp =
-          p.normalize(Directory(normalizedTemp).resolveSymbolicLinksSync());
-      if (!resolvedPath.startsWith(resolvedTemp) &&
-          !resolvedPath.startsWith(normalizedTemp)) {
+      // A link inside the temp directory must not lead out of it.
+      final resolvedPath = p.normalize(stat.resolvedPath ?? fullPath);
+      if (!await _contains(files, tempDirectory!, resolvedPath)) {
         return ResourceResult.error(
           'Symlink target escapes temp directory',
+          errorCode: _invalidPath,
         );
       }
 
-      final content = await File(resolvedPath).readAsString();
-      return ResourceResult.success(
-        content: content,
-        path: fullPath,
-        type: 'temp',
-      );
-    } catch (e) {
-      return ResourceResult.error('Failed to read temp file: $e');
-    }
+      final bytes = await files.read(_fileRequest(resolvedPath, write: false));
+      return _decoded(bytes, name, path: fullPath, type: 'temp');
+    });
   }
 
   /// Resolve cache:// resource
   Future<ResourceResult> _resolveCache(String key) async {
-    try {
-      if (_prefs == null) {
-        await init();
-      }
+    final storage = this.storage;
+    if (storage == null) return _noPart('Cache access');
 
-      final cacheKey = '$_cachePrefix$key';
-      final cached = _prefs!.getString(cacheKey);
+    return _withHost('Cache access', 'Failed to read cache', () async {
+      final request = _storageRequest('$_cachePrefix$key', write: false);
+      final cached =
+          await storage.contains(request) ? await storage.get(request) : null;
 
-      if (cached == null) {
-        return ResourceResult.error('Cache key not found: $key');
+      if (cached is! String) {
+        return ResourceResult.error('Cache key not found: $key',
+            errorCode: HostErrorCodes.notFound);
       }
 
       // Size limit check: cache entries capped at 5MB
@@ -558,6 +661,7 @@ class ClientResourceResolver {
           'Cache entry exceeds size limit '
           '(${cached.length} bytes > ${ResourceSizeLimits.cacheMaxBytes} bytes): '
           '$key',
+          errorCode: _tooLarge,
         );
       }
 
@@ -566,23 +670,54 @@ class ClientResourceResolver {
         path: key,
         type: 'cache',
       );
-    } catch (e) {
-      return ResourceResult.error('Failed to read cache: $e');
-    }
+    });
   }
 
   /// Resolve asset:// resource
   Future<ResourceResult> _resolveAsset(String assetPath) async {
     try {
       // Assets are bundled with the app and loaded via rootBundle
-      final content = await rootBundle.loadString('assets/$assetPath');
-      return ResourceResult.success(
-        content: content,
-        path: assetPath,
-        type: 'asset',
-      );
+      final data = await rootBundle.load('assets/$assetPath');
+      return _decoded(
+          data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+          assetPath,
+          path: assetPath,
+          type: 'asset');
     } catch (e) {
-      return ResourceResult.error('Failed to load asset: $e');
+      return ResourceResult.error('Failed to load asset: $e',
+          errorCode: HostErrorCodes.notFound);
+    }
+  }
+
+  /// [bytes] as the content of a resource named [name]: base64 for a type
+  /// known to be binary, text for a type known to be text. A name whose
+  /// extension says neither is text where its bytes are, and base64 where
+  /// they are not. One with no extension is text.
+  static ResourceResult _decoded(List<int> bytes, String name,
+      {required String path, required String type}) {
+    final extension = p.extension(name).replaceFirst('.', '');
+    final known = ResourceContentType.fromExtension(extension);
+    final unnamed = known.mimeType == 'application/octet-stream';
+
+    ResourceResult asBase64() => ResourceResult.success(
+          content: base64Encode(bytes),
+          path: path,
+          type: type,
+          mimeType: known.mimeType,
+          encoding: 'base64',
+        );
+
+    if (known.isBinary && !unnamed) return asBase64();
+    try {
+      return ResourceResult.success(
+        content: utf8.decode(bytes),
+        path: path,
+        type: type,
+        mimeType: unnamed ? null : known.mimeType,
+      );
+    } on FormatException {
+      if (extension.isEmpty || !unnamed) rethrow;
+      return asBase64();
     }
   }
 
@@ -602,16 +737,18 @@ class ClientResourceResolver {
         PathValidator.hasTraversalAttempt(uri)
             ? 'Path traversal not allowed: $uri'
             : 'Failed to parse URI: $uri',
+        errorCode: _invalidPath,
       );
     }
 
     switch (parsed.scheme) {
       case 'file':
-        return _writeFile(parsed.path, content);
+        return _reference(() => _writeFile(parsed.path, content));
       case 'workspace':
-        return _writeWorkspace(parsed.path, content);
+        return _reference(() => _writeWorkspace(parsed.path, content));
       case 'temp':
-        return _writeTemp(parsed.path, content);
+        return _reference(() => _writeTemp(parsed.path, content),
+            scratch: true);
       case 'cache':
         return _writeCache(parsed.path, content);
       default:
@@ -619,43 +756,41 @@ class ClientResourceResolver {
     }
   }
 
+  Future<void> _writeText(FilePort files, String path, String content) {
+    final bytes = Uint8List.fromList(utf8.encode(content));
+    return files.write(
+        _fileRequest(path, write: true, bytes: bytes.length), bytes);
+  }
+
   /// Write to file:// resource
   Future<ResourceResult> _writeFile(String path, String content) async {
-    if (HostPlatform.isWeb) {
-      return ResourceResult.error('File write not supported on web',
-          errorCode: 'UNSUPPORTED');
-    }
+    final files = this.files;
+    if (files == null) return _noPart('File write');
 
-    try {
+    return _withHost('File write', 'Failed to write file', () async {
       // See `_resolveFile`: `parse` already refused any `..` in this string.
-      final normalizedPath = PathValidator.normalize(path);
-      final file = File(normalizedPath);
-      await file.parent.create(recursive: true);
-      await file.writeAsString(content);
-
+      await _writeText(files, PathValidator.normalize(path), content);
       return ResourceResult.success(
         content: content,
         path: path,
         type: 'file',
       );
-    } catch (e) {
-      return ResourceResult.error('Failed to write file: $e');
-    }
+    });
   }
 
   /// Write to workspace:// resource
   Future<ResourceResult> _writeWorkspace(
       String relativePath, String content) async {
-    if (HostPlatform.isWeb) {
-      return ResourceResult.error('Workspace write not supported on web',
-          errorCode: 'UNSUPPORTED');
-    }
+    final files = this.files;
+    if (files == null) return _noPart('Workspace write');
 
     if (workingDirectory == null) {
-      return ResourceResult.error('Working directory not set');
+      return ResourceResult.error('Working directory not set',
+          errorCode: HostErrorCodes.unsupported);
     }
 
-    try {
+    return _withHost('Workspace write', 'Failed to write workspace file',
+        () async {
       // See `_resolveFile`: `parse` already refused any `..` in this string.
       final sanitizedRelative = PathValidator.normalize(relativePath);
       final fullPath = p.join(workingDirectory!, sanitizedRelative);
@@ -664,82 +799,97 @@ class ClientResourceResolver {
       final normalizedPath = p.normalize(fullPath);
       final normalizedWorkspace = p.normalize(workingDirectory!);
 
-      if (!normalizedPath.startsWith(normalizedWorkspace)) {
-        return ResourceResult.error('Path traversal not allowed');
+      if (!p.equals(normalizedWorkspace, normalizedPath) &&
+          !p.isWithin(normalizedWorkspace, normalizedPath)) {
+        return ResourceResult.error('Path traversal not allowed',
+            errorCode: _invalidPath);
       }
 
-      final file = File(fullPath);
-      await file.parent.create(recursive: true);
-      await file.writeAsString(content);
-
+      if (await _leadsOut(files, workingDirectory!, fullPath,
+          utf8.encode(content).length)) {
+        return ResourceResult.error(
+          'Symlink target escapes workspace directory',
+          errorCode: _invalidPath,
+        );
+      }
+      await _writeText(files, fullPath, content);
       return ResourceResult.success(
         content: content,
         path: fullPath,
         type: 'workspace',
       );
-    } catch (e) {
-      return ResourceResult.error('Failed to write workspace file: $e');
-    }
+    });
   }
 
   /// Write to temp:// resource
   Future<ResourceResult> _writeTemp(String name, String content) async {
-    if (HostPlatform.isWeb) {
-      return ResourceResult.error('Temp write not supported on web',
-          errorCode: 'UNSUPPORTED');
+    final files = this.files;
+    if (files == null) return _noPart('Temp write');
+
+    if (tempDirectory == null) {
+      return ResourceResult.error('Temp directory not available',
+          errorCode: HostErrorCodes.unsupported);
     }
 
-    if (_tempDirectory == null) {
-      return ResourceResult.error('Temp directory not available');
-    }
+    return _withHost('Temp write', 'Failed to write temp file', () async {
+      final fullPath = _tempPath(name);
 
-    try {
-      // Sanitize name to prevent directory traversal
-      final sanitizedName = p.basename(name);
-      final fullPath = p.join(_tempDirectory!, 'mcp_$sanitizedName');
-
-      final file = File(fullPath);
-      await file.writeAsString(content);
-
+      if (await _leadsOut(
+          files, tempDirectory!, fullPath, utf8.encode(content).length)) {
+        return ResourceResult.error(
+          'Symlink target escapes temp directory',
+          errorCode: _invalidPath,
+        );
+      }
+      await _writeText(files, fullPath, content);
       return ResourceResult.success(
         content: content,
         path: fullPath,
         type: 'temp',
       );
-    } catch (e) {
-      return ResourceResult.error('Failed to write temp file: $e');
-    }
+    });
   }
+
+  Future<List<String>> _cacheKeys(StoragePort storage) async {
+    final request = _storageRequest(_cacheIndexKey, write: false);
+    if (!await storage.contains(request)) return <String>[];
+    final held = await storage.get(request);
+    return held is List ? held.whereType<String>().toList() : <String>[];
+  }
+
+  Future<void> _setCacheKeys(StoragePort storage, List<String> keys) =>
+      storage.set(_storageRequest(_cacheIndexKey, write: true), keys);
 
   /// Write to cache:// resource
   Future<ResourceResult> _writeCache(String key, String content) async {
-    try {
-      if (_prefs == null) {
-        await init();
-      }
+    final storage = this.storage;
+    if (storage == null) return _noPart('Cache write');
 
-      final cacheKey = '$_cachePrefix$key';
-      await _prefs!.setString(cacheKey, content);
+    return _withHost('Cache write', 'Failed to write cache', () async {
+      await storage.set(
+          _storageRequest('$_cachePrefix$key', write: true), content);
+      final keys = await _cacheKeys(storage);
+      if (!keys.contains(key)) await _setCacheKeys(storage, [...keys, key]);
 
       return ResourceResult.success(
         content: content,
         path: key,
         type: 'cache',
       );
-    } catch (e) {
-      return ResourceResult.error('Failed to write cache: $e');
-    }
+    });
   }
 
   /// Delete a cache entry
   Future<bool> deleteCache(String key) async {
+    final storage = this.storage;
+    if (storage == null) return false;
     try {
-      if (_prefs == null) {
-        await init();
-      }
-
-      final cacheKey = '$_cachePrefix$key';
-      return await _prefs!.remove(cacheKey);
+      final request = _storageRequest('$_cachePrefix$key', write: true);
+      final existed = await storage.contains(request);
+      await storage.remove(request);
+      final keys = await _cacheKeys(storage);
+      if (keys.remove(key)) await _setCacheKeys(storage, keys);
+      return existed;
     } catch (_) {
       return false;
     }
@@ -747,17 +897,15 @@ class ClientResourceResolver {
 
   /// Clear all cache entries
   Future<void> clearCache() async {
+    final storage = this.storage;
+    if (storage == null) return;
     try {
-      if (_prefs == null) {
-        await init();
+      for (final key in await _cacheKeys(storage)) {
+        await storage.remove(_storageRequest('$_cachePrefix$key', write: true));
       }
-
-      final keys = _prefs!.getKeys().where((k) => k.startsWith(_cachePrefix));
-      for (final key in keys) {
-        await _prefs!.remove(key);
-      }
+      await storage.remove(_storageRequest(_cacheIndexKey, write: true));
     } catch (_) {
-      // Ignore errors
+      // Nothing to report: clearing has no result to answer with.
     }
   }
 }

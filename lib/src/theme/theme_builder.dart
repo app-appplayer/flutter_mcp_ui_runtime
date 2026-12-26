@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart';
+import 'font_features.dart';
 
 /// Convert a [ThemeDefinition] into Flutter [ThemeData].
 ///
@@ -150,6 +151,7 @@ abstract final class McpUiThemeBuilder {
       fontWeight: _weight(s.fontWeight),
       letterSpacing: s.letterSpacing?.toDouble(),
       height: s.lineHeightMultiplierValue,
+      fontFeatures: fontFeaturesOf(s.fontFeatureSettings),
     );
   }
 

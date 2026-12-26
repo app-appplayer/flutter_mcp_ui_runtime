@@ -38,7 +38,7 @@ class IconButtonWidgetFactory extends WidgetFactory {
         24.0;
     final enabled = boolOf(properties['enabled'], context) ?? true;
 
-    return IconButton(
+    final button = IconButton(
       icon: Icon(iconData),
       onPressed: enabled ? onPressed : null,
       iconSize: size,
@@ -48,10 +48,19 @@ class IconButtonWidgetFactory extends WidgetFactory {
       highlightColor: resolveColor(properties['highlightColor'], context),
       tooltip: context.resolve(properties['tooltip']),
       padding:
-          resolveEdgeInsets(properties['padding']) ?? const EdgeInsets.all(8.0),
-      alignment: resolveAlignment(properties['alignment']) ?? Alignment.center,
+          parseInsets(properties['padding']) ?? const EdgeInsets.all(8.0),
+      alignment: alignmentOf(properties['alignment'], context) ?? Alignment.center,
       splashRadius: numberOf(properties['splashRadius'], context),
       enableFeedback: properties['enableFeedback'] ?? true,
+    );
+    // The button is its own tooltip, press and disabled look.
+    return applyCommonWrappers(
+      button,
+      {...properties}
+        ..remove('tooltip')
+        ..remove('click')
+        ..remove('enabled'),
+      context,
     );
   }
 }

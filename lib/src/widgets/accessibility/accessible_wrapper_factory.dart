@@ -18,34 +18,10 @@ class AccessibleWrapperFactory extends WidgetFactory {
 
     Widget child = context.renderer.renderWidget(childDef, context);
 
-    // Apply focus management if specified
-    final focusGroup = stringOf(properties['focusGroup'], context);
-    final focusOrder = intOf(properties['focusOrder'], context);
-    final autoFocus = boolOf(properties['autoFocus'], context) ?? false;
-
-    if (focusGroup != null || focusOrder != null) {
-      // Create a focus node for this widget
-      final focusNode = FocusNode();
-
-      // Register with MCPFocusManager if group is specified
-      if (focusGroup != null) {
-        // Focus groups are managed by FocusScope widgets
-        // The MCPFocusManager can be used to traverse groups
-      }
-
-      child = Focus(
-        focusNode: focusNode,
-        autofocus: autoFocus,
-        child: child,
-      );
-
-      // Add focus order if specified
-      if (focusOrder != null) {
-        child = FocusTraversalOrder(
-          order: NumericFocusOrder(focusOrder.toDouble()),
-          child: child,
-        );
-      }
+    // Traversal goes through one group before it leaves it.
+    if (stringOf(properties['focusGroup'], context) != null) {
+      child = FocusTraversalGroup(
+          policy: OrderedTraversalPolicy(), child: child);
     }
 
     // Apply live region if specified
@@ -76,28 +52,27 @@ class AccessibleWrapperFactory extends WidgetFactory {
       );
     }
 
-    // Apply navigation announcements if specified
-    final announceNavigation =
-        boolOf(properties['announceNavigation'], context) ?? false;
-    if (announceNavigation) {
-      final message = stringOf(properties['navigationMessage'], context);
-      if (message != null) {
-        // Announce when widget is built
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          // Create a temporary region for navigation announcements
-          const navRegionId = '_navigation_announce';
-          LiveRegionManager.instance
-              .createRegion(navRegionId, LiveRegionType.polite);
-          LiveRegionManager.instance.announce(navRegionId, message);
-          // Clean up after announcement
-          Future.delayed(const Duration(milliseconds: 100), () {
-            LiveRegionManager.instance.removeRegion(navRegionId);
-          });
-        });
-      }
+    final message = stringOf(properties['navigationMessage'], context);
+    if (message != null &&
+        (boolOf(properties['announceNavigation'], context) ?? false)) {
+      child = _ArrivalAnnouncer(message: message, child: child);
     }
 
-    return applyCommonWrappers(child, properties, context);
+    // The wrapper's own focus names are those of `accessibility` (13 §13.4),
+    // which wins where both are written.
+    final declared = context.resolve<Object?>(properties['accessibility']);
+    final focus = {
+      if (properties['focusOrder'] != null)
+        'focusOrder': properties['focusOrder'],
+      if (boolOf(properties['autoFocus'], context) ?? false)
+        'initialFocus': true,
+      if (declared is Map) ...declared,
+    };
+    return applyCommonWrappers(
+      child,
+      {...properties, if (focus.isNotEmpty) 'accessibility': focus},
+      context,
+    );
   }
 
   LiveRegionType _parseLiveRegionType(String type) {
@@ -112,6 +87,44 @@ class AccessibleWrapperFactory extends WidgetFactory {
         return LiveRegionType.polite;
     }
   }
+}
+
+/// Announces [message] when its subtree comes on screen, and again when the
+/// message changes while it is there.
+class _ArrivalAnnouncer extends StatefulWidget {
+  const _ArrivalAnnouncer({required this.message, required this.child});
+
+  final String message;
+  final Widget child;
+
+  @override
+  State<_ArrivalAnnouncer> createState() => _ArrivalAnnouncerState();
+}
+
+class _ArrivalAnnouncerState extends State<_ArrivalAnnouncer> {
+  @override
+  void initState() {
+    super.initState();
+    _announce();
+  }
+
+  @override
+  void didUpdateWidget(_ArrivalAnnouncer old) {
+    super.didUpdateWidget(old);
+    if (old.message != widget.message) _announce();
+  }
+
+  void _announce() => WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final region = 'arrival-${identityHashCode(this)}';
+        LiveRegionManager.instance
+          ..createRegion(region, LiveRegionType.polite)
+          ..announce(region, widget.message)
+          ..removeRegion(region);
+      });
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 /// Stateful widget that watches for changes and announces them

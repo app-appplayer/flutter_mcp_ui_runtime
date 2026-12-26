@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 import '../widget_factory.dart';
 import '../../renderer/render_context.dart';
+import '../display/text_style_reader.dart';
 
 /// Factory for creating segmented control widgets
-class SegmentedControlFactory extends WidgetFactory {
+class SegmentedControlFactory extends WidgetFactory with TextStyleReader {
   @override
   Widget build(Map<String, dynamic> definition, RenderContext context) {
     final properties = extractProperties(definition);
@@ -11,7 +12,8 @@ class SegmentedControlFactory extends WidgetFactory {
     // Extract properties
     final label = stringOf(properties['label'], context);
     final binding = stringOf(properties['binding'], context);
-    final options = properties['options'] as List<dynamic>? ?? [];
+    final options = entriesOf(
+            properties['options'] ?? properties['segments'], context) ?? [];
     final enabled = context.resolve(properties['enabled'] ?? true) as bool;
     // The three variants render differently. They used to all
     // resolve to SegmentedButton, so a document declaring `tabs` or `buttons`
@@ -21,6 +23,21 @@ class SegmentedControlFactory extends WidgetFactory {
     // Get current value
     final currentValue =
         binding != null ? context.resolve("{{$binding}}") : properties['value'];
+
+    // A label stays on one line: a segment narrower than its word must not
+    // break the word across lines, which also pushes it out of the control.
+    // `labelStyle` names what it changes; the rest (the colour of a selected
+    // option among it) stays the control's own.
+    final labelStyle = textStyleOf(properties['labelStyle'], context);
+    Widget line(String text) => Text(text,
+        style: labelStyle,
+        maxLines: 1,
+        softWrap: false,
+        overflow: TextOverflow.ellipsis);
+
+    // The joined control pads its segments itself; padding them again takes
+    // from the label the width a narrow screen has least of.
+    final ownPadding = variant == 'tabs' || variant == 'buttons';
 
     // Build segments
     final segments = <String, Widget>{};
@@ -41,18 +58,19 @@ class SegmentedControlFactory extends WidgetFactory {
           if (iconData != null) {
             child = Icon(iconData, size: 20);
           } else {
-            child = Text(label);
+            child = line(label);
           }
         } else {
-          child = Text(label);
+          child = line(label);
         }
       } else {
         value = option.toString();
-        child = Text(value);
+        child = line(value);
       }
 
       segments[value] = Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        padding: EdgeInsets.symmetric(
+            horizontal: ownPadding ? 16 : 0, vertical: 8),
         child: child,
       );
     }

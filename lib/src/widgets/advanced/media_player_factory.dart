@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'dart:async';
+import '../../host/host_parts.dart';
 import '../../assets/asset_ref.dart';
 import '../../capabilities/media_registry.dart';
 import '../../capabilities/runtime_capabilities.dart';
@@ -337,6 +338,17 @@ class _MediaPlayerWidgetState extends State<_MediaPlayerWidget> {
 
   void _reportError(Object error) {
     final onError = widget.onError;
+    widget.context.reportFailure(
+      error is HostError ? error.message : '$error',
+      code: error is HostError
+          ? error.code
+          : error is CapabilityUnavailable
+              ? HostErrorCodes.unsupported
+              : HostErrorCodes.failed,
+      action: 'mediaPlayer',
+      handledByDocument: onError != null,
+      error: error,
+    );
     if (onError == null) return;
     final eventContext = widget.context.createChildContext(
       variables: {
@@ -524,8 +536,9 @@ class _MediaPlayerWidgetState extends State<_MediaPlayerWidget> {
       children: [
         // Video placeholder or poster
         if (widget.poster != null)
-          Image.network(
-            widget.poster!,
+          Image(
+            image: widget.context.imageAt(widget.poster!) ??
+                NetworkImage(widget.poster!),
             fit: BoxFit.cover,
             errorBuilder: (context, error, stackTrace) =>
                 _buildVideoPlaceholder(),
@@ -549,6 +562,7 @@ class _MediaPlayerWidgetState extends State<_MediaPlayerWidget> {
                   size: 48,
                   color: widget.controlsColor,
                 ),
+                tooltip: widget.context.wordOrNull('mediaPlayer.play'),
                 onPressed: _play,
               ),
             ),
@@ -641,6 +655,7 @@ class _MediaPlayerWidgetState extends State<_MediaPlayerWidget> {
                 // Skip backward
                 IconButton(
                   icon: Icon(Icons.replay_10, color: widget.controlsColor),
+                  tooltip: widget.context.wordOrNull('mediaPlayer.back'),
                   onPressed: () => _seek(_currentPosition - 10),
                   iconSize: 28,
                 ),
@@ -655,6 +670,8 @@ class _MediaPlayerWidgetState extends State<_MediaPlayerWidget> {
                       _isPlaying ? Icons.pause : Icons.play_arrow,
                       color: widget.controlsColor,
                     ),
+                    tooltip: widget.context.wordOrNull(
+                        _isPlaying ? 'mediaPlayer.pause' : 'mediaPlayer.play'),
                     onPressed: _togglePlayPause,
                     iconSize: 32,
                   ),
@@ -662,6 +679,7 @@ class _MediaPlayerWidgetState extends State<_MediaPlayerWidget> {
                 // Skip forward
                 IconButton(
                   icon: Icon(Icons.forward_10, color: widget.controlsColor),
+                  tooltip: widget.context.wordOrNull('mediaPlayer.forward'),
                   onPressed: () => _seek(_currentPosition + 10),
                   iconSize: 28,
                 ),
@@ -674,6 +692,9 @@ class _MediaPlayerWidgetState extends State<_MediaPlayerWidget> {
                       _isFullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
                       color: widget.controlsColor,
                     ),
+                    tooltip: widget.context.wordOrNull(_isFullscreen
+                        ? 'mediaPlayer.exitFullscreen'
+                        : 'mediaPlayer.fullscreen'),
                     onPressed: _toggleFullscreen,
                     iconSize: 28,
                   ),
@@ -711,6 +732,7 @@ class _MediaPlayerWidgetState extends State<_MediaPlayerWidget> {
 
   Widget _buildVolumeControl() {
     return PopupMenuButton<double>(
+      tooltip: widget.context.wordOrNull('mediaPlayer.volume'),
       icon: Icon(
         _isMuted || _volume == 0
             ? Icons.volume_off
@@ -729,7 +751,7 @@ class _MediaPlayerWidgetState extends State<_MediaPlayerWidget> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text('Volume'),
+                    Text(widget.context.word('mediaPlayer.volume')),
                     Text('${(_volume * 100).toInt()}%'),
                   ],
                 ),
@@ -751,7 +773,8 @@ class _MediaPlayerWidgetState extends State<_MediaPlayerWidget> {
                     });
                     Navigator.pop(context);
                   },
-                  child: Text(_isMuted ? 'Unmute' : 'Mute'),
+                  child: Text(widget.context.word(
+                      _isMuted ? 'mediaPlayer.unmute' : 'mediaPlayer.mute')),
                 ),
               ],
             ),
@@ -762,19 +785,25 @@ class _MediaPlayerWidgetState extends State<_MediaPlayerWidget> {
   }
 
   Widget _buildStatusBadges() {
-    return Positioned(
+    // A status mark is a word of the host's (spec 12 §12.11); a mark with no
+    // word is not drawn.
+    final playing = widget.context.word('mediaPlayer.playing');
+    final loop = widget.context.word('mediaPlayer.loop');
+    final muted = widget.context.word('mediaPlayer.muted');
+    return PositionedDirectional(
       top: 8,
-      right: 8,
+      end: 8,
       child: Row(
         children: [
-          if (_isPlaying) _buildBadge('Playing', Colors.green),
-          if (widget.loop) ...[
+          if (_isPlaying && playing.isNotEmpty)
+            _buildBadge(playing, Colors.green),
+          if (widget.loop && loop.isNotEmpty) ...[
             const SizedBox(width: 4),
-            _buildBadge('Loop', Colors.blue),
+            _buildBadge(loop, Colors.blue),
           ],
-          if (_isMuted) ...[
+          if (_isMuted && muted.isNotEmpty) ...[
             const SizedBox(width: 4),
-            _buildBadge('Muted', Colors.orange),
+            _buildBadge(muted, Colors.orange),
           ],
         ],
       ),

@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_mcp_ui_runtime/src/permissions/permission_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/permissions/permission_storage.dart';
+import 'package:flutter_mcp_ui_runtime/src/permissions/trust_level.dart';
 import 'package:flutter_mcp_ui_runtime/src/models/ui_definition.dart';
 import 'package:flutter_mcp_ui_runtime/src/core/constants/client_action_types.dart';
 
@@ -15,6 +16,7 @@ void main() {
             allowedPaths: ['/tmp'],
           ),
         ));
+        manager.trustLevel = TrustLevel.full;
         await manager.init();
 
         // Store a granted decision for file.write
@@ -41,6 +43,7 @@ void main() {
             allowedPaths: ['/tmp'],
           ),
         ));
+        manager.trustLevel = TrustLevel.full;
         await manager.init();
 
         // Store a denied decision
@@ -67,6 +70,7 @@ void main() {
             allowedPaths: ['/tmp'],
           ),
         ));
+        manager.trustLevel = TrustLevel.full;
         await manager.init();
 
         final storage = PermissionStorage();
@@ -95,12 +99,11 @@ void main() {
         SharedPreferences.setMockInitialValues({});
         // No fileWrite configured
         final manager = PermissionManager(PermissionsConfig());
+        manager.trustLevel = TrustLevel.full;
         await manager.init();
 
         final status = await manager.getPermissionStatus('file.write');
-        // When permission is not configured at page level, status is unavailable
-        // checkAction returns 'not configured' for unconfigured permissions
-        expect(status, isIn(['unavailable', 'pending']));
+        expect(status, 'unavailable');
       });
     });
 
@@ -112,6 +115,7 @@ void main() {
             allowedPaths: ['/tmp'],
           ),
         ));
+        manager.trustLevel = TrustLevel.full;
         await manager.init();
 
         // Store a denied decision
@@ -144,6 +148,7 @@ void main() {
             allowedPaths: ['/tmp'],
           ),
         ));
+        manager.trustLevel = TrustLevel.full;
         await manager.init();
 
         final storage = PermissionStorage();
@@ -167,6 +172,7 @@ void main() {
             allowedPaths: ['/tmp'],
           ),
         ));
+        manager.trustLevel = TrustLevel.full;
         await manager.init();
 
         final storage = PermissionStorage();
@@ -202,6 +208,7 @@ void main() {
           ),
           clipboard: true,
         ));
+        manager.trustLevel = TrustLevel.full;
         await manager.init();
 
         final storage = PermissionStorage();
@@ -242,6 +249,7 @@ void main() {
           ),
           // clipboard is NOT configured
         ));
+        manager.trustLevel = TrustLevel.full;
         await manager.init();
 
         final storage = PermissionStorage();
@@ -267,6 +275,7 @@ void main() {
       test('TC-030 Error: no fallback configured and permission denied skips action', () async {
         SharedPreferences.setMockInitialValues({});
         final manager = PermissionManager(PermissionsConfig());
+        manager.trustLevel = TrustLevel.full;
         await manager.init();
 
         // No file write configured at all

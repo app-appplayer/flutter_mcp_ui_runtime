@@ -27,7 +27,7 @@ class ChipWidgetFactory extends WidgetFactory {
     final backgroundColor =
         parseColor(context.resolve(properties['backgroundColor']), context);
     final labelStyle = _parseTextStyle(properties['labelStyle'], context);
-    final padding = edgeInsetsOf(properties['padding'], context);
+    final padding = insetsOf(properties['padding'], context);
     final elevation = numberOf(properties['elevation'], context);
     final shadowColor = parseColor(context.resolve(properties['shadowColor']), context);
     final side = _parseBorderSide(properties['side'], context);
@@ -55,7 +55,8 @@ class ChipWidgetFactory extends WidgetFactory {
         );
       } else if (avatarImage != null) {
         avatarWidget = CircleAvatar(
-          backgroundImage: NetworkImage(avatarImage),
+          backgroundImage:
+              context.imageAt(avatarImage) ?? NetworkImage(avatarImage),
           radius: 14,
         );
       }

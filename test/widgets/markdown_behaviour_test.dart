@@ -167,7 +167,10 @@ void main() {
     testWidgets('a bulleted list gets bullets and its text', (tester) async {
       await md(tester, '- first\n- second\n* third\n+ fourth');
 
-      expect(find.text('•'), findsNWidgets(4));
+      // A bullet is drawn, not a glyph of the font.
+      expect(
+          find.byWidgetPredicate((w) => w is Container && w.decoration is BoxDecoration && (w.decoration! as BoxDecoration).shape == BoxShape.circle),
+          findsNWidgets(4));
       for (final t in ['first', 'second', 'third', 'fourth']) {
         expect(spanFor(tester, t).text, t);
       }

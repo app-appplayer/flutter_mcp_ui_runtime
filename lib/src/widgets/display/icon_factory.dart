@@ -5,6 +5,7 @@ import '../../assets/asset_ref.dart';
 import '../../assets/asset_resolver.dart';
 import '../../renderer/render_context.dart';
 import '../../utils/icon_resolver.dart';
+import '../decoration/box_decoration_resolver.dart';
 import '../widget_factory.dart';
 
 /// Factory for Icon widgets.
@@ -39,9 +40,17 @@ class IconWidgetFactory extends WidgetFactory {
         : (rawSize is String ? rawSize : null);
     final double size =
         _resolveIconSize(tokenName, context) ?? parseDimension(rawSize) ?? 24.0;
-    final color = parseColor(context.resolve(properties['color']), context);
+    // The gradient fills the icon's own shape, over whatever colour it has.
+    final gradient = BoxDecorationResolver.resolveGradient(
+        context.resolve<Object?>(properties['shader']), context, this);
+    final color = gradient != null
+        ? Colors.white
+        : parseColor(context.resolve(properties['color']), context);
 
-    final widget = _buildIconWidget(iconValue, size, color, context);
+    var widget = _buildIconWidget(iconValue, size, color, context);
+    if (gradient != null) {
+      widget = BoxDecorationResolver.filledWith(gradient, widget);
+    }
     return applyCommonWrappers(widget, properties, context);
   }
 

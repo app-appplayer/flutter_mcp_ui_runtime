@@ -53,7 +53,8 @@ void main() {
 
     test('ends the running action it targets', () async {
       final flight =
-          actionHandler.beginInFlight('longRunningTask', cancellable: true);
+          actionHandler.runs
+          .add(actionHandler.documentScope, id: 'longRunningTask', cancellable: true);
       final result = await actionHandler.execute({
         'type': 'cancel',
         'target': 'longRunningTask',

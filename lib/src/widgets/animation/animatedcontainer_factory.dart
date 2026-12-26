@@ -1,7 +1,97 @@
 import 'package:flutter/material.dart';
 
 import '../../renderer/render_context.dart';
+import '../../utils/dsl_curve.dart';
 import '../widget_factory.dart';
+
+/// An [AnimatedContainer] whose box may gain or lose a size.
+///
+/// A size is animated between two numbers. A box that had no height and gets
+/// one, or the reverse, has nothing to animate between, and Flutter refuses
+/// to interpolate a bounded box with an unbounded one. That one change is
+/// taken at once: the container starts over while its child stays mounted.
+class _SizedAnimatedContainer extends StatefulWidget {
+  const _SizedAnimatedContainer({
+    required this.duration,
+    required this.curve,
+    required this.clipBehavior,
+    this.width,
+    this.height,
+    this.padding,
+    this.margin,
+    this.alignment,
+    this.decoration,
+    this.foregroundDecoration,
+    this.constraints,
+    this.transform,
+    this.transformAlignment,
+    this.onEnd,
+    this.child,
+  });
+
+  final Duration duration;
+  final Curve curve;
+  final Clip clipBehavior;
+  final double? width;
+  final double? height;
+  final EdgeInsetsGeometry? padding;
+  final EdgeInsetsGeometry? margin;
+  final AlignmentGeometry? alignment;
+  final Decoration? decoration;
+  final Decoration? foregroundDecoration;
+  final BoxConstraints? constraints;
+  final Matrix4? transform;
+  final AlignmentGeometry? transformAlignment;
+  final VoidCallback? onEnd;
+  final Widget? child;
+
+  @override
+  State<_SizedAnimatedContainer> createState() =>
+      _SizedAnimatedContainerState();
+}
+
+class _SizedAnimatedContainerState extends State<_SizedAnimatedContainer> {
+  final _child = GlobalKey();
+
+  /// Which sides of the box are bounded, as the container lays it out.
+  Object get _bounds {
+    final sized = widget.width != null || widget.height != null;
+    final box = sized
+        ? widget.constraints?.tighten(
+                width: widget.width, height: widget.height) ??
+            BoxConstraints.tightFor(
+                width: widget.width, height: widget.height)
+        : widget.constraints;
+    return (
+      box == null,
+      box?.maxWidth.isFinite,
+      box?.maxHeight.isFinite,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final child = widget.child;
+    return AnimatedContainer(
+      key: ValueKey(_bounds),
+      duration: widget.duration,
+      curve: widget.curve,
+      width: widget.width,
+      height: widget.height,
+      padding: widget.padding,
+      margin: widget.margin,
+      alignment: widget.alignment,
+      decoration: widget.decoration,
+      foregroundDecoration: widget.foregroundDecoration,
+      constraints: widget.constraints,
+      transform: widget.transform,
+      transformAlignment: widget.transformAlignment,
+      clipBehavior: widget.clipBehavior,
+      onEnd: widget.onEnd,
+      child: child == null ? null : KeyedSubtree(key: _child, child: child),
+    );
+  }
+}
 
 /// Factory for AnimatedContainer widgets
 class AnimatedContainerWidgetFactory extends WidgetFactory {
@@ -12,7 +102,7 @@ class AnimatedContainerWidgetFactory extends WidgetFactory {
     // Extract properties
     final duration =
         Duration(milliseconds: dimensionOf(properties['duration'], context)?.toInt() ?? 300);
-    final curve = _parseCurve(stringOf(properties['curve'], context));
+    final curve = readCurve(context.resolve<Object?>(properties['curve']));
     // Resolved, not cast. `parseDimension` does not read a binding, so
     // `"width": "{{w}}"` came back null and the box had no size to animate
     // BETWEEN — which is the one thing this widget exists to do. A size that
@@ -20,15 +110,15 @@ class AnimatedContainerWidgetFactory extends WidgetFactory {
     // constant case work, and that case does not need an animated container.
     final width = dimensionOf(properties['width'], context);
     final height = dimensionOf(properties['height'], context);
-    final padding = edgeInsetsOf(properties['padding'], context);
-    final margin = edgeInsetsOf(properties['margin'], context);
-    final alignment = parseAlignment(properties['alignment']);
+    final padding = insetsOf(properties['padding'], context);
+    final margin = insetsOf(properties['margin'], context);
+    final alignment = alignmentOf(properties['alignment'], context);
     final decoration = _parseDecoration(properties['decoration'], context);
     final foregroundDecoration =
         _parseDecoration(properties['foregroundDecoration'], context);
-    final constraints = parseConstraints(properties['constraints']);
+    final constraints = constraintsOf(properties['constraints'], context);
     final transform = _parseMatrix4(properties['transform']);
-    final transformAlignment = parseAlignment(properties['transformAlignment']);
+    final transformAlignment = alignmentOf(properties['transformAlignment'], context);
     final clipBehavior = _parseClip(properties['clipBehavior']) ?? Clip.none;
 
     // Extract child widget (support both 'child' and 'children' per MCP UI DSL spec)
@@ -46,7 +136,7 @@ class AnimatedContainerWidgetFactory extends WidgetFactory {
     // Extract action handlers
     final onEnd = actionOf(properties['onEnd'], context);
 
-    Widget animatedContainer = AnimatedContainer(
+    Widget animatedContainer = _SizedAnimatedContainer(
       duration: duration,
       curve: curve,
       width: width,
@@ -69,33 +159,6 @@ class AnimatedContainerWidgetFactory extends WidgetFactory {
     );
 
     return applyCommonWrappers(animatedContainer, properties, context);
-  }
-
-  Curve _parseCurve(String? value) {
-    switch (value) {
-      case 'linear':
-        return Curves.linear;
-      case 'easeIn':
-        return Curves.easeIn;
-      case 'easeOut':
-        return Curves.easeOut;
-      case 'easeInOut':
-        return Curves.easeInOut;
-      case 'bounceIn':
-        return Curves.bounceIn;
-      case 'bounceOut':
-        return Curves.bounceOut;
-      case 'bounceInOut':
-        return Curves.bounceInOut;
-      case 'elasticIn':
-        return Curves.elasticIn;
-      case 'elasticOut':
-        return Curves.elasticOut;
-      case 'elasticInOut':
-        return Curves.elasticInOut;
-      default:
-        return Curves.linear;
-    }
   }
 
   Decoration? _parseDecoration(dynamic decoration, RenderContext context) {

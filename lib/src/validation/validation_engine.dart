@@ -77,9 +77,40 @@ class ValidationRule {
 class ValidationEngine {
   static final MCPLogger _logger = MCPLogger('ValidationEngine');
 
-  /// Parse validation definition from MCP UI DSL v1.0 format
-  static List<ValidationRule> parseValidation(dynamic validation) {
+  static final RegExp _control =
+      RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]');
+
+  /// [text] as a field with this `validation` hands it over: with `sanitize`,
+  /// without what its `kind` has no use for (spec 07 §7.2.1).
+  static String sanitized(String text, dynamic validation) {
+    if (validation is! Map || validation['sanitize'] != true) return text;
+    final clean = text.replaceAll(_control, '').trim();
+    return switch (validation['kind']) {
+      'email' || 'url' => clean.replaceAll(RegExp(r'\s'), ''),
+      'number' => clean.replaceAll(RegExp(r'[\s,]'), ''),
+      'phone' => (clean.startsWith('+') ? '+' : '') +
+          clean.replaceAll(RegExp('[^0-9]'), ''),
+      _ => clean,
+    };
+  }
+
+  /// Parses a `validation` definition into rules.
+  ///
+  /// A rule with no `message` takes the word [words] answers for
+  /// `validation.<rule>` (spec 12 §12.11), with `{value}` replaced by the
+  /// rule's limit. The runtime carries no message of its own: with no
+  /// [words], or no word for the key, the message is the empty string and
+  /// the rule still rejects.
+  static List<ValidationRule> parseValidation(
+    dynamic validation, {
+    String Function(String key)? words,
+  }) {
     if (validation == null) return [];
+
+    String word(String key, [Object? limit]) {
+      final found = words?.call(key) ?? '';
+      return limit == null ? found : found.replaceAll('{value}', '$limit');
+    }
 
     final rules = <ValidationRule>[];
 
@@ -99,13 +130,13 @@ class ValidationEngine {
             case 'required':
               rules.add(ValidationRule(
                 type: ValidationRuleType.required,
-                message: message ?? 'This field is required',
+                message: message ?? word('validation.required'),
               ));
               break;
             case 'email':
               rules.add(ValidationRule(
                 type: ValidationRuleType.email,
-                message: message ?? 'Invalid email address',
+                message: message ?? word('validation.email'),
               ));
               break;
             case 'minLength':
@@ -113,7 +144,7 @@ class ValidationEngine {
                 type: ValidationRuleType.minLength,
                 value: rule['value'] ?? rule['minLength'],
                 message: message ??
-                    'Minimum length is ${rule['value'] ?? rule['minLength']}',
+                    word('validation.minLength', rule['value'] ?? rule['minLength']),
               ));
               break;
             case 'maxLength':
@@ -121,14 +152,14 @@ class ValidationEngine {
                 type: ValidationRuleType.maxLength,
                 value: rule['value'] ?? rule['maxLength'],
                 message: message ??
-                    'Maximum length is ${rule['value'] ?? rule['maxLength']}',
+                    word('validation.maxLength', rule['value'] ?? rule['maxLength']),
               ));
               break;
             case 'pattern':
               rules.add(ValidationRule(
                 type: ValidationRuleType.pattern,
                 value: rule['value'] ?? rule['pattern'],
-                message: message ?? 'Invalid format',
+                message: message ?? word('validation.pattern'),
               ));
               break;
             case 'min':
@@ -136,7 +167,7 @@ class ValidationEngine {
                 type: ValidationRuleType.min,
                 value: rule['value'] ?? rule['min'],
                 message: message ??
-                    'Minimum value is ${rule['value'] ?? rule['min']}',
+                    word('validation.min', rule['value'] ?? rule['min']),
               ));
               break;
             case 'max':
@@ -144,65 +175,65 @@ class ValidationEngine {
                 type: ValidationRuleType.max,
                 value: rule['value'] ?? rule['max'],
                 message: message ??
-                    'Maximum value is ${rule['value'] ?? rule['max']}',
+                    word('validation.max', rule['value'] ?? rule['max']),
               ));
               break;
             case 'url':
               rules.add(ValidationRule(
                 type: ValidationRuleType.url,
-                message: message ?? 'Invalid URL',
+                message: message ?? word('validation.url'),
               ));
               break;
             case 'oneOf':
               rules.add(ValidationRule(
                 type: ValidationRuleType.oneOf,
                 value: rule['value'] ?? rule['oneOf'] ?? rule['values'],
-                message: message ?? 'Must be one of the allowed values',
+                message: message ?? word('validation.oneOf'),
               ));
               break;
             case 'match':
               rules.add(ValidationRule(
                 type: ValidationRuleType.match,
                 value: rule['field'],
-                message: message ?? 'Fields do not match',
+                message: message ?? word('validation.match'),
               ));
               break;
             case 'custom':
               rules.add(ValidationRule(
                 type: ValidationRuleType.custom,
                 value: rule['value'] ?? rule['validator'],
-                message: message ?? 'Custom validation failed',
+                message: message ?? word('validation.failed'),
               ));
               break;
             case 'async':
               rules.add(ValidationRule(
                 type: ValidationRuleType.async,
                 value: rule['value'] ?? rule['validator'] ?? rule['url'],
-                message: message ?? 'Async validation failed',
+                message: message ?? word('validation.failed'),
               ));
               break;
             case 'phone':
               rules.add(ValidationRule(
                 type: ValidationRuleType.phone,
-                message: message ?? 'Invalid phone number',
+                message: message ?? word('validation.phone'),
               ));
               break;
             case 'number':
               rules.add(ValidationRule(
                 type: ValidationRuleType.number,
-                message: message ?? 'Enter a number',
+                message: message ?? word('validation.number'),
               ));
               break;
             case 'integer':
               rules.add(ValidationRule(
                 type: ValidationRuleType.integer,
-                message: message ?? 'Enter a whole number',
+                message: message ?? word('validation.integer'),
               ));
               break;
             case 'date':
               rules.add(ValidationRule(
                 type: ValidationRuleType.date,
-                message: message ?? 'Enter a valid date',
+                message: message ?? word('validation.date'),
               ));
               break;
             default:
@@ -230,26 +261,26 @@ class ValidationEngine {
       case 'email':
         rules.add(ValidationRule(
             type: ValidationRuleType.email,
-            message: message ?? 'Invalid email address'));
+            message: message ?? word('validation.email')));
         break;
       case 'url':
         rules.add(ValidationRule(
-            type: ValidationRuleType.url, message: message ?? 'Invalid URL'));
+            type: ValidationRuleType.url, message: message ?? word('validation.url')));
         break;
       case 'phone':
         rules.add(ValidationRule(
             type: ValidationRuleType.phone,
-            message: message ?? 'Invalid phone number'));
+            message: message ?? word('validation.phone')));
         break;
       case 'number':
         rules.add(ValidationRule(
             type: ValidationRuleType.number,
-            message: message ?? 'Enter a number'));
+            message: message ?? word('validation.number')));
         break;
       case 'date':
         rules.add(ValidationRule(
             type: ValidationRuleType.date,
-            message: message ?? 'Enter a valid date'));
+            message: message ?? word('validation.date')));
         break;
       case 'text':
       case null:
@@ -265,7 +296,7 @@ class ValidationEngine {
       rules.add(ValidationRule(
         type: ValidationRuleType.maxLength,
         value: maxLength.toInt(),
-        message: message ?? 'Too long',
+        message: message ?? word('validation.maxLength', maxLength.toInt()),
       ));
     }
     final pattern = validation['pattern'];
@@ -273,7 +304,7 @@ class ValidationEngine {
       rules.add(ValidationRule(
         type: ValidationRuleType.pattern,
         value: pattern,
-        message: message ?? 'Invalid format',
+        message: message ?? word('validation.pattern'),
       ));
     }
     return rules;

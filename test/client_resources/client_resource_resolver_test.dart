@@ -5,12 +5,14 @@
 // something nobody agreed to hand it.
 
 import 'package:flutter_test/flutter_test.dart';
+
+import '../support/built_in_calls.dart';
 import 'package:flutter_mcp_ui_runtime/src/client_resources/client_resource_resolver.dart';
 
 void main() {
   late ClientResourceResolver resolver;
 
-  setUp(() => resolver = ClientResourceResolver());
+  setUp(() => resolver = builtInResolver());
 
   group('what counts as a client resource', () {
     test('only the client:// scheme does', () {

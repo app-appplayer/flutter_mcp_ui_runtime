@@ -25,6 +25,7 @@ import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
 import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 /// A session the test drives: nothing happens on its streams unless a test
 /// publishes it, the way a real player only reports what actually occurred.
@@ -630,6 +631,9 @@ void main() {
 
     testWidgets('the loop and muted badges say what is on', (tester) async {
       wire();
+      // The status marks are the host's words (spec 12 §12.11).
+      engine.capabilities =
+          engine.capabilities.copyWith(words: const HostWindows());
       await pump(tester, audio(extra: {'loop': true, 'muted': true}));
 
       expect(find.text('Loop'), findsOneWidget);
@@ -645,6 +649,9 @@ void main() {
       wire();
       await pump(tester, audio(extra: {'muted': true}));
 
+      expect(find.text('Muted'), findsNothing,
+          reason: 'with no words part a status mark is not drawn');
+
       expect(find.byIcon(Icons.volume_off), findsOneWidget);
     });
 
@@ -655,8 +662,22 @@ void main() {
       expect(find.byIcon(Icons.volume_down), findsOneWidget);
     });
 
+    testWidgets('with no words part the volume menu opens without a name',
+        (tester) async {
+      wire();
+      await pump(tester, audio());
+
+      await tester.tap(find.byIcon(Icons.volume_up));
+      await tester.pumpAndSettle();
+      expect(find.text('Volume'), findsNothing);
+      expect(find.text('100%'), findsOneWidget);
+    });
+
     testWidgets('the volume menu opens and its slider moves', (tester) async {
       wire();
+      // The menu's name is the host's word (spec 12 §12.11).
+      engine.capabilities =
+          engine.capabilities.copyWith(words: const HostWindows());
       await pump(tester, audio());
 
       await tester.tap(find.byIcon(Icons.volume_up));

@@ -6,6 +6,9 @@ import '../widget_factory.dart';
 /// Numeric increment/decrement control with +/- buttons
 class NumberStepperWidgetFactory extends WidgetFactory {
   @override
+  bool get appliesCommonInside => true;
+
+  @override
   Widget build(Map<String, dynamic> definition, RenderContext context) {
     final properties = extractProperties(definition);
 
@@ -20,7 +23,8 @@ class NumberStepperWidgetFactory extends WidgetFactory {
     final step = context.resolve<num?>(properties['step']) ?? 1;
     final label = context.resolve<String?>(properties['label']);
     final binding = stringOf(properties['binding'], context);
-    final onChange = properties['onChange'] ?? properties['change'];
+    final onChange =
+        actionOf(properties['onChange'] ?? properties['change'], context);
     final color = parseColor(context.resolve(properties['color']), context) ??
         context.themeManager.colorOr('primary', Colors.blue);
     final size = context.resolve<String>(properties['size'] ?? 'medium');
@@ -33,7 +37,7 @@ class NumberStepperWidgetFactory extends WidgetFactory {
       step: step.toDouble(),
       label: label,
       binding: binding,
-      onChange: onChange as Map<String, dynamic>?,
+      onChange: onChange,
       color: color,
       size: size,
       enabled: enabled,
@@ -168,6 +172,7 @@ class _NumberStepperWidgetState extends State<_NumberStepperWidget> {
           // Decrement button
           _buildStepButton(
             Icons.remove,
+            'number.decrease',
             canDecrement && widget.enabled ? _decrement : null,
             iconSize,
             padding,
@@ -188,6 +193,7 @@ class _NumberStepperWidgetState extends State<_NumberStepperWidget> {
           // Increment button
           _buildStepButton(
             Icons.add,
+            'number.increase',
             canIncrement && widget.enabled ? _increment : null,
             iconSize,
             padding,
@@ -220,21 +226,23 @@ class _NumberStepperWidgetState extends State<_NumberStepperWidget> {
 
   Widget _buildStepButton(
     IconData icon,
+    String word,
     VoidCallback? onPressed,
     double iconSize,
     double padding,
   ) {
-    return InkWell(
+    return WidgetFactory.tapTarget(InkWell(
       onTap: onPressed,
       borderRadius: BorderRadius.circular(6),
       child: Padding(
         padding: EdgeInsets.all(padding),
         child: Icon(
           icon,
+          semanticLabel: widget.context.wordOrNull(word),
           size: iconSize,
           color: onPressed != null ? widget.color : Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.38),
         ),
       ),
-    );
+    ), widget.context);
   }
 }

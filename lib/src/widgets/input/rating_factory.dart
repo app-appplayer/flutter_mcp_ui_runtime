@@ -44,6 +44,7 @@ class RatingFactory extends WidgetFactory {
     final allowHalf = boolOf(properties['allowHalf'], context) ?? false;
     final readOnly = boolOf(properties['readOnly'], context) ?? false;
     Widget widget = _RatingWidget(
+      target: (star) => WidgetFactory.tapTarget(star, context),
       value: value,
       maxRating: maxRating,
       icon: iconName,
@@ -58,9 +59,14 @@ class RatingFactory extends WidgetFactory {
               if (binding != null) {
                 context.stateManager.set(binding, newValue);
               }
-              final changeAction = properties['onChange'] ?? properties['change'];
-              if (changeAction is Map<String, dynamic>) {
-                context.actionHandler.execute(changeAction, context);
+              final onChange = actionOf(
+                  properties['onChange'] ?? properties['change'], context);
+              if (onChange != null) {
+                context.actionHandler.execute(
+                    onChange,
+                    context.createChildContext(variables: {
+                      'event': {'value': newValue, 'type': 'change'},
+                    }));
               }
             },
     );
@@ -70,6 +76,7 @@ class RatingFactory extends WidgetFactory {
 }
 
 class _RatingWidget extends StatelessWidget {
+  final Widget Function(Widget star) target;
   final double value;
   final int maxRating;
   final double iconSize;
@@ -84,6 +91,7 @@ class _RatingWidget extends StatelessWidget {
   final ValueChanged<double>? onChanged;
 
   const _RatingWidget({
+    required this.target,
     required this.value,
     required this.maxRating,
     required this.iconSize,
@@ -124,7 +132,7 @@ class _RatingWidget extends StatelessWidget {
           return starWidget;
         }
 
-        return GestureDetector(
+        return target(GestureDetector(
           onTapDown: (details) {
             if (allowHalf) {
               final halfWidth = iconSize / 2;
@@ -135,7 +143,7 @@ class _RatingWidget extends StatelessWidget {
             }
           },
           child: starWidget,
-        );
+        ));
       }),
     );
   }

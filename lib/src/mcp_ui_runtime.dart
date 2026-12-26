@@ -40,6 +40,9 @@ import 'package:flutter/foundation.dart';
 import 'optimization/widget_cache.dart';
 import 'entry/entry_context.dart';
 import 'entry/entry_session.dart';
+import 'host/failure_reporter.dart';
+import 'runtime/host_surfaces.dart';
+import 'i18n/host_localizations.dart';
 import 'runtime/runtime_engine.dart';
 import 'utils/icon_resolver.dart';
 import 'widgets/widget_factory.dart';
@@ -65,6 +68,7 @@ import 'channels/channel_manager.dart';
 import 'permissions/permission_manager.dart';
 import 'permissions/trust_level.dart';
 import 'form_factor/form_factor.dart';
+import 'widgets/host_back.dart';
 
 /// Wraps [child] with the [FormFactorScope] §14.1.3 picks below the page
 /// rung: the application's `responsive.formFactor`, else a scope the host
@@ -75,13 +79,20 @@ Widget _withFormFactor(BuildContext context, Widget child,
         [FormFactor? appPin, Map<String, dynamic>? boundaries]) =>
     FormFactor.scope(context, child, pin: appPin, boundaries: boundaries);
 
-/// The document's layout direction for its active locale (§12.8): right to
+/// The language of the toolkit's own controls (§12.11), and the document's
+/// layout direction for its active locale (§12.8): right to
 /// left for an RTL locale, or as the document's `textDirection` says. A
 /// document without an `i18n` block leaves direction to its host.
-Widget _withDocumentDirection(RuntimeEngine engine, Widget child) {
+Widget _withDocumentLanguage(
+    BuildContext host, RuntimeEngine engine, Widget child) {
   final i18n = engine.i18nManager;
-  if (!i18n.hasDefinition) return child;
-  return Directionality(textDirection: i18n.textDirection, child: child);
+  return HostLocalizations(
+    host: host,
+    locale: i18n.hasDefinition ? i18n.wordsLocale : null,
+    child: i18n.hasDefinition
+        ? Directionality(textDirection: i18n.textDirection, child: child)
+        : child,
+  );
 }
 
 /// Main MCP UI Runtime class that provides the entry point for using the runtime
@@ -120,6 +131,12 @@ class MCPUIRuntime {
 
   /// Gets the runtime engine instance (always non-null, initialized in constructor)
   RuntimeEngine get engine => _engine;
+
+  /// The identity of the server this runtime shows, carried to every host
+  /// part as the scope's `serverId` (`HostRequest.serverId`). The host sets it
+  /// here; decisions the host keeps are kept under it.
+  String? get serverId => _engine.actionHandler.serverId;
+  set serverId(String? value) => _engine.actionHandler.serverId = value;
 
   /// Sets the document's active locale (§12.6) — a tag such as `ko-KR`, or
   /// a language the document carries a locale for (`ko`). The page redraws
@@ -245,11 +262,20 @@ class MCPUIRuntime {
       final issues = _collectSchemaIssues(definition);
       if (issues.isNotEmpty) {
         final summary = issues.take(5).join('\n  ');
-        throw StateError(
+        final rejected = StateError(
           'MCP UI DSL schema validation failed '
           '(${issues.length} error(s)):\n  $summary',
         );
+        _engine.reportRejected(definition, rejected);
+        throw rejected;
       }
+    }
+
+    // A level the host set beforehand governs `onInit` as well.
+    final trust = _pendingTrustLevel;
+    if (trust != null) {
+      _pendingTrustLevel = null;
+      _applyTrustLevel(trust);
     }
 
     await _engine.initialize(
@@ -261,16 +287,6 @@ class MCPUIRuntime {
       launchRoute: launchRoute,
     );
     _isInitialized = true;
-
-    // Apply a trust level that the host set before `initialize` ran.
-    final pendingTrust = _pendingTrustLevel;
-    if (pendingTrust != null) {
-      final pm = _engine.actionHandler.permissionManager;
-      if (pm != null) {
-        pm.trustLevel = pendingTrust;
-        _pendingTrustLevel = null;
-      }
-    }
 
     _logger.info('Initialized successfully');
   }
@@ -284,6 +300,9 @@ class MCPUIRuntime {
     void validateNode(Object? node, String where) {
       if (node is Map<String, dynamic>) {
         final result = core.validateMcpUiDslWidget(_maskExtensions(node));
+        for (final w in result.warnings) {
+          _logger.warning('$where ${w.path}: ${w.message}');
+        }
         if (!result.isValid) {
           for (final e in result.errors) {
             issues.add('$where ${e.path}: ${e.message}');
@@ -374,6 +393,10 @@ class MCPUIRuntime {
   }
 
   /// Builds the UI widget from the runtime configuration
+  ///
+  /// [onExit] leaves the application. A host that shows it on a route closes
+  /// that route with `Navigator.pop`: a `maybePop` is a request to go back,
+  /// which a page of the application the person is on takes first.
   Widget buildUI({
     BuildContext? context,
     Map<String, dynamic>? initialState,
@@ -381,6 +404,7 @@ class MCPUIRuntime {
     Function(String, String)? onResourceSubscribe,
     Function(String)? onResourceUnsubscribe,
     Function(String, String)? onResourceRead,
+    Function(String, String)? onResourceList,
     VoidCallback? onExit,
     ValueListenable<Brightness>? hostBrightness,
   }) {
@@ -407,6 +431,7 @@ class MCPUIRuntime {
       onResourceSubscribe: onResourceSubscribe,
       onResourceUnsubscribe: onResourceUnsubscribe,
       onResourceRead: onResourceRead,
+      onResourceList: onResourceList,
       onExit: onExit,
       hostBrightness: hostBrightness,
     );
@@ -430,6 +455,7 @@ class MCPUIRuntime {
     Function(String, String)? onResourceSubscribe,
     Function(String)? onResourceUnsubscribe,
     Function(String, String)? onResourceRead,
+    Function(String, String)? onResourceList,
     VoidCallback? onExit,
     void Function(String? appId, String? route)? onOpenApp,
     ValueListenable<Brightness>? hostBrightness,
@@ -447,6 +473,7 @@ class MCPUIRuntime {
       onResourceSubscribe: onResourceSubscribe,
       onResourceUnsubscribe: onResourceUnsubscribe,
       onResourceRead: onResourceRead,
+      onResourceList: onResourceList,
       onExit: onExit,
       onOpenApp: onOpenApp,
       hostBrightness: hostBrightness,
@@ -490,6 +517,14 @@ class MCPUIRuntime {
     }
     _engine.registerResourceSubscription(uri, binding);
   }
+
+  /// Writes what the host read of the resource [uri] at [binding]: the two
+  /// values a resource callback was called with. The value goes where the
+  /// action that asked for it ran — the state of its page, where the page
+  /// has its own — which [stateManager], the application's state, does not
+  /// reach.
+  void writeResource(String uri, String binding, Object? value) =>
+      _engine.writeResource(uri, binding, value);
 
   /// Unregister resource subscription
   void unregisterResourceSubscription(String uri) {
@@ -617,14 +652,13 @@ class MCPUIRuntime {
   /// hub, a sensor bus) while the runtime stays transport-agnostic. Every
   /// registered scheme shares one resolver on the channel manager, so calling
   /// this repeatedly for different schemes composes.
+  ///
+  /// May be called before [initialize]: a channel that starts on its own
+  /// then finds its source.
   void registerStreamSource(
     String scheme,
     Stream<dynamic> Function(String uri, Map<String, dynamic> params) open,
   ) {
-    if (!_isInitialized) {
-      throw StateError(
-          'Runtime must be initialized before registering stream sources');
-    }
     _streamSources[scheme] = open;
     _engine.channelManager.streamSourceResolver = _resolveStreamSource;
   }
@@ -710,30 +744,26 @@ class MCPUIRuntime {
   /// blocks everything. A clipboard read is additionally confirmed by the
   /// user on every call, whatever the level.
   ///
-  /// Safe to call before or after `initialize`. No-op if the action
-  /// handler is not yet wired (calls after `initialize` are reliable).
+  /// Call it before `initialize` for a level that `onInit` is to run under;
+  /// one set later holds from then on.
   void setTrustLevel(TrustLevel level) {
     if (!_isInitialized) {
       _pendingTrustLevel = level;
       return;
     }
+    _applyTrustLevel(level);
+  }
+
+  void _applyTrustLevel(TrustLevel level) {
     final pm = _engine.actionHandler.permissionManager;
     if (pm != null) {
       pm.trustLevel = level;
     } else {
-      // There is nothing to grant to. The runtime registers the client
-      // executors that own the permission manager, so reaching here means a
-      // host replaced every one of them with its own.
-      //
-      // Storing the level would be bookkeeping nobody reads —
-      // `_pendingTrustLevel` is consumed by `initialize`, which has already
-      // run by now — so the grant would be dropped while looking like it had
-      // been kept. The rule for an action applies to a grant as well:
-      // apply it, or say it was not applied.
-      _logger.warning(
-          'setTrustLevel($level) found no PermissionManager to apply to — the '
-          'client action executors that own it have been replaced, so the '
-          'grant was NOT applied and client actions keep the level they had.');
+      // The host's permission part is a policy of its own, so there is no
+      // level here to set. A grant is applied, or said not to be.
+      _logger.warning('setTrustLevel($level) found no PermissionManager to '
+          'apply to: the permission part is not the standard policy. The '
+          'grant was NOT applied.');
     }
   }
 
@@ -747,20 +777,39 @@ class MCPUIRuntime {
     return _engine.channelManager;
   }
 
+  /// Everything the application holds now: its own state, the state of each
+  /// of its pages, and what each definition shown in a `view` holds. Plain
+  /// JSON values, shared with nothing in the runtime.
+  ///
+  /// A host that opens the same application on another runtime (a preview
+  /// rebuilt after an edit, an application moved to another window) hands it
+  /// to [restoreState] there, and the application goes on with what it held.
+  Map<String, dynamic> snapshotState() => _engine.snapshotState();
+
+  /// Starts the application from what [snapshot] holds ([snapshotState]).
+  /// Called after [initialize], before the application is shown.
+  void restoreState(Map<String, dynamic> snapshot) =>
+      _engine.restoreState(snapshot);
+
   /// Dispose runtime resources (alias for destroy for spec compliance)
   Future<void> dispose() async {
     await destroy();
   }
 
   /// Destroys the runtime and cleans up resources
-  Future<void> destroy() async {
+  ///
+  /// Completes within five seconds, whatever a hook, a tool or the host
+  /// leaves unanswered.
+  Future<void> destroy() =>
+      _destroying ??= _destroy().whenComplete(() => _destroying = null);
+
+  Future<void>? _destroying;
+
+  Future<void> _destroy() async {
     if (!_isInitialized) return;
 
     await _engine.destroy();
     _isInitialized = false;
-
-    // Clear global navigation handler to prevent state leaking between instances
-    NavigationActionExecutor.clearGlobalNavigationHandler();
 
     // Reset NavigationService singleton state
     await NavigationService.instance.onDispose();
@@ -792,6 +841,7 @@ class MCPRuntimeWidget extends StatefulWidget {
     this.onResourceSubscribe,
     this.onResourceUnsubscribe,
     this.onResourceRead,
+    this.onResourceList,
     this.onExit,
     this.hostBrightness,
   });
@@ -803,9 +853,11 @@ class MCPRuntimeWidget extends StatefulWidget {
   final Function(String, String)? onResourceSubscribe;
   final Function(String)? onResourceUnsubscribe;
   final Function(String, String)? onResourceRead;
+  final Function(String, String)? onResourceList;
 
   /// Host callback invoked when exitApp navigation action is triggered
-  /// or when the app title is tapped.
+  /// or when the app title is tapped. It closes the host's route with
+  /// `Navigator.pop`; a `maybePop` goes back one page of the application.
   final VoidCallback? onExit;
 
   /// Host-provided brightness feed that resolves `mode: 'system'`
@@ -819,7 +871,55 @@ class MCPRuntimeWidget extends StatefulWidget {
 }
 
 class _MCPRuntimeWidgetState extends State<MCPRuntimeWidget>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver
+    implements HostSurface {
+  ThemeData? _hostTheme;
+
+  /// Keeps the application whole when what stands around it changes.
+  final GlobalKey _application = GlobalKey();
+
+  @override
+  bool get drawsPages => true;
+
+  @override
+  void deactivate() {
+    widget.engine.surfaces.letGo(this);
+    super.deactivate();
+  }
+
+  @override
+  void activate() {
+    super.activate();
+    widget.engine.surfaces.claim(this);
+  }
+
+  @override
+  void drawAgain() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  ValueListenable<Brightness>? get hostBrightness => widget.hostBrightness;
+
+  @override
+  void handOver() {
+    if (widget.onToolCall != null) {
+      widget.engine.actionHandler
+          .registerToolExecutor('default', widget.onToolCall!);
+    }
+    widget.engine.setResourceHandlers(
+      onResourceSubscribe: widget.onResourceSubscribe,
+      onResourceUnsubscribe: widget.onResourceUnsubscribe,
+      onResourceRead: widget.onResourceRead,
+      onResourceList: widget.onResourceList,
+    );
+    // Behind the exitApp action and the close button.
+    widget.engine.actionHandler.onExit = widget.onExit;
+    if (_hostTheme case final theme?) {
+      widget.engine.bindingEngine.clientBindingResolver.setHostTheme(theme);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -827,35 +927,14 @@ class _MCPRuntimeWidgetState extends State<MCPRuntimeWidget>
     // Add lifecycle observer
     WidgetsBinding.instance.addObserver(this);
 
-    // Register onToolCall callback if provided
-    if (widget.onToolCall != null) {
-      widget.engine.actionHandler
-          .registerToolExecutor('default', widget.onToolCall!);
-    }
-
-    // Register resource handlers if provided
-    widget.engine.setResourceHandlers(
-      onResourceSubscribe: widget.onResourceSubscribe,
-      onResourceUnsubscribe: widget.onResourceUnsubscribe,
-      onResourceRead: widget.onResourceRead,
-    );
-
-    // Wire host brightness injection (embedder-driven
-    // system mode resolution).
-    if (widget.hostBrightness != null) {
-      widget.hostBrightness!.addListener(_applyHostBrightness);
-      _applyHostBrightness();
-    }
-
-    // Register onExit callback for exitApp navigation action and title tap
-    if (widget.onExit != null) {
-      NavigationActionExecutor.setOnExitCallback(widget.onExit!);
-    }
+    widget.engine.surfaces.add(this);
 
     // Initialize state if provided
     if (widget.initialState != null) {
       widget.engine.stateManager.setState(widget.initialState!);
     }
+
+    widget.engine.definitionShown();
 
     // Mark runtime as ready
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -866,27 +945,26 @@ class _MCPRuntimeWidgetState extends State<MCPRuntimeWidget>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    widget.hostBrightness?.removeListener(_applyHostBrightness);
-    widget.engine.themeManager.setHostBrightness(null);
+    widget.engine.surfaces.remove(this);
+    widget.engine.definitionLeft();
     super.dispose();
-  }
-
-  void _applyHostBrightness() {
-    final value = widget.hostBrightness?.value;
-    widget.engine.themeManager.setHostBrightness(value);
   }
 
   @override
   void didUpdateWidget(covariant MCPRuntimeWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.engine, widget.engine)) {
+      widget.engine.definitionShown();
+      oldWidget.engine.definitionLeft();
+      oldWidget.engine.surfaces.remove(this);
+      widget.engine.surfaces.add(this);
+      return;
+    }
+    if (widget.engine.surfaces.isFront(this)) {
+      widget.engine.actionHandler.onExit = widget.onExit;
+    }
     if (oldWidget.hostBrightness != widget.hostBrightness) {
-      oldWidget.hostBrightness?.removeListener(_applyHostBrightness);
-      if (widget.hostBrightness != null) {
-        widget.hostBrightness!.addListener(_applyHostBrightness);
-        _applyHostBrightness();
-      } else {
-        widget.engine.themeManager.setHostBrightness(null);
-      }
+      widget.engine.surfaces.changed(this);
     }
   }
 
@@ -908,12 +986,135 @@ class _MCPRuntimeWidgetState extends State<MCPRuntimeWidget>
   }
 
   @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    widget.engine.bindingEngine.clientBindingResolver.metricsChanged();
+  }
+
+  @override
+  void didChangeLocales(List<Locale>? locales) {
+    super.didChangeLocales(locales);
+    widget.engine.bindingEngine.clientBindingResolver.localeChanged();
+  }
+
+  @override
   void didChangePlatformBrightness() {
     super.didChangePlatformBrightness();
     // In `system` mode the runtime MUST switch scheme without
     // requiring a shell re-render. Forward the platform event so the
     // ThemeManager re-resolves and notifies its listeners.
     widget.engine.themeManager.notifyBrightnessChanged();
+  }
+
+  Widget _buildBackground() {
+    final themes = widget.engine.themeManager;
+    return ColoredBox(
+        color: themes
+            .toFlutterTheme(isDark: themes.effectiveMode == 'dark')
+            .scaffoldBackgroundColor,
+        child: const SizedBox.expand());
+  }
+
+  Widget _buildApplication(
+      BuildContext context, ApplicationDefinition appDefinition) {
+    if (widget.engine.enableDebugMode) {
+      MCPLogger('MCPRuntimeWidget').debug(
+          'Building application with navigation: ${appDefinition.navigationDefinition?.type}');
+    }
+
+    if (appDefinition.navigationDefinition != null) {
+      // Build with navigation wrapper
+      final navKey = widget.engine.navigatorKey;
+      NavigationService.instance.attach(
+        navKey,
+        routeObserver: widget.engine.routeObserver,
+      );
+      MCPLogger('MCPRuntimeWidget').debug(
+          'Creating MaterialApp with navigatorKey for ApplicationShell: $navKey');
+
+      // Every declared route is pushed by name through
+      // `onGenerateRoute`; `home` is the root.
+      return HostBack(
+        key: _application,
+        navigatorKey: navKey,
+        child: MaterialApp(
+          onNavigationNotification: HostBack.notifierIn(context),
+          navigatorKey:
+              navKey, // Essential for dialogs and navigation to work
+          // Feeds `onPause` / `onResume`: a page covered by a pushed
+          // route is not disposed, so this is the only report of it.
+          navigatorObservers: <NavigatorObserver>[
+            widget.engine.routeObserver,
+          ],
+          onGenerateRoute: widget.engine.routeManager!.onGenerateRoute,
+          onGenerateTitle: (context) => _resolvedAppTitle(
+              widget.engine, context, appDefinition.title),
+          theme: widget.engine.themeManager.toFlutterTheme(),
+          darkTheme:
+              widget.engine.themeManager.toFlutterTheme(isDark: true),
+          themeMode: widget.engine.themeManager.flutterThemeMode,
+          debugShowCheckedModeBanner: false,
+          builder: (ctx, child) => _withDocumentLanguage(
+              this.context,
+              widget.engine,
+              _withFormFactor(ctx, child ?? const SizedBox.shrink(),
+                  appDefinition.formFactorPin, <String, dynamic>{
+                ...?widget.engine.themeManager.breakpoints,
+                ...?appDefinition.breakpoints,
+              })),
+          home: _ApplicationShell(
+            engine: widget.engine,
+            appDefinition: appDefinition,
+            onToolCall: widget.onToolCall,
+            onResourceSubscribe: widget.onResourceSubscribe,
+            onResourceUnsubscribe: widget.onResourceUnsubscribe,
+            onResourceRead: widget.onResourceRead,
+            onResourceList: widget.onResourceList,
+          ),
+        ),
+      );
+    } else {
+      // Build simple routing without navigation wrapper
+      final navKey = widget.engine.navigatorKey;
+      NavigationService.instance.attach(
+        navKey,
+        routeObserver: widget.engine.routeObserver,
+      );
+      MCPLogger('MCPRuntimeWidget').debug(
+          'Creating MaterialApp with navigatorKey for routing: $navKey');
+
+      return HostBack(
+        key: _application,
+        navigatorKey: navKey,
+        child: MaterialApp(
+          onNavigationNotification: HostBack.notifierIn(context),
+          navigatorKey:
+              navKey, // Essential for dialogs and navigation to work
+          // Feeds `onPause` / `onResume`: a page covered by a pushed
+          // route is not disposed, so this is the only report of it.
+          navigatorObservers: <NavigatorObserver>[
+            widget.engine.routeObserver,
+          ],
+          onGenerateTitle: (context) => _resolvedAppTitle(
+              widget.engine, context, appDefinition.title),
+          theme: widget.engine.themeManager.toFlutterTheme(),
+          darkTheme:
+              widget.engine.themeManager.toFlutterTheme(isDark: true),
+          themeMode: widget.engine.themeManager.flutterThemeMode,
+          debugShowCheckedModeBanner: false,
+          builder: (ctx, child) => _withDocumentLanguage(
+              this.context,
+              widget.engine,
+              _withFormFactor(ctx, child ?? const SizedBox.shrink(),
+                  appDefinition.formFactorPin, <String, dynamic>{
+                ...?widget.engine.themeManager.breakpoints,
+                ...?appDefinition.breakpoints,
+              })),
+          initialRoute: widget.engine.routeManager!.initialRoute,
+          onGenerateRoute: widget.engine.routeManager!.onGenerateRoute,
+        ),
+      );
+    }
   }
 
   @override
@@ -930,9 +1131,11 @@ class _MCPRuntimeWidgetState extends State<MCPRuntimeWidget>
         // Inject host environment theme for client.theme.* bindings.
         // Theme.of(context) here captures the embedding app's theme,
         // before the runtime creates its own MaterialApp.
-        final hostTheme = Theme.of(context);
-        widget.engine.bindingEngine.clientBindingResolver
-            .setHostTheme(hostTheme);
+        final hostTheme = _hostTheme = Theme.of(context);
+        if (widget.engine.surfaces.isFront(this)) {
+          widget.engine.bindingEngine.clientBindingResolver
+              .setHostTheme(hostTheme);
+        }
 
         try {
           // Check if this is an application type
@@ -941,106 +1144,18 @@ class _MCPRuntimeWidgetState extends State<MCPRuntimeWidget>
             // Build application with routing and navigation
             final appDefinition = widget.engine.applicationDefinition!;
 
-            if (widget.engine.enableDebugMode) {
-              MCPLogger('MCPRuntimeWidget').debug(
-                  'Building application with navigation: ${appDefinition.navigationDefinition?.type}');
-            }
-
-            if (appDefinition.navigationDefinition != null) {
-              // Build with navigation wrapper
-              final navKey = widget.engine.navigatorKey;
-              NavigationService.instance.attach(
-                navKey,
-                routeObserver: widget.engine.routeObserver,
-              );
-              MCPLogger('MCPRuntimeWidget').debug(
-                  'Creating MaterialApp with navigatorKey for ApplicationShell: $navKey');
-
-              // The document's routes are registered here too. Without them a
-              // shell had no named route at all: `navigation.push` reached
-              // `Navigator.pushNamed`, found nothing registered, and returned
-              // silently — a declared page was unreachable, and the tab strip
-              // was the only way to move. A tab is one way to click to a page,
-              // not the definition of which pages exist. `home:` supplies the
-              // root, so a `/` entry is dropped rather than colliding with it.
-              final shellRoutes = Map<String, WidgetBuilder>.from(
-                widget.engine.routeManager!.generateRoutes(context),
-              )..remove('/');
-
-              return MaterialApp(
-                navigatorKey:
-                    navKey, // Essential for dialogs and navigation to work
-                // Feeds `onPause` / `onResume`: a page covered by a pushed
-                // route is not disposed, so this is the only report of it.
-                navigatorObservers: <NavigatorObserver>[
-                  widget.engine.routeObserver,
-                ],
-                routes: shellRoutes,
-                // Parameterised routes (`/users/:id`) are pushed with the
-                // parameter filled in, which matches no key in `routes`.
-                onGenerateRoute: widget.engine.routeManager!.onGenerateRoute,
-                onGenerateTitle: (context) => _resolvedAppTitle(
-                    widget.engine, context, appDefinition.title),
-                theme: widget.engine.themeManager.toFlutterTheme(),
-                darkTheme:
-                    widget.engine.themeManager.toFlutterTheme(isDark: true),
-                themeMode: widget.engine.themeManager.flutterThemeMode,
-                debugShowCheckedModeBanner: false,
-                builder: (ctx, child) => _withDocumentDirection(
-                    widget.engine,
-                    _withFormFactor(ctx, child ?? const SizedBox.shrink(),
-                        appDefinition.formFactorPin, <String, dynamic>{
-                      ...?widget.engine.themeManager.breakpoints,
-                      ...?appDefinition.breakpoints,
-                    })),
-                home: _ApplicationShell(
-                  engine: widget.engine,
-                  appDefinition: appDefinition,
-                  onToolCall: widget.onToolCall,
-                  onResourceSubscribe: widget.onResourceSubscribe,
-                  onResourceUnsubscribe: widget.onResourceUnsubscribe,
-                  onResourceRead: widget.onResourceRead,
-                ),
-              );
-            } else {
-              // Build simple routing without navigation wrapper
-              final navKey = widget.engine.navigatorKey;
-              NavigationService.instance.attach(
-                navKey,
-                routeObserver: widget.engine.routeObserver,
-              );
-              MCPLogger('MCPRuntimeWidget').debug(
-                  'Creating MaterialApp with navigatorKey for routing: $navKey');
-
-              return MaterialApp(
-                navigatorKey:
-                    navKey, // Essential for dialogs and navigation to work
-                // Feeds `onPause` / `onResume`: a page covered by a pushed
-                // route is not disposed, so this is the only report of it.
-                navigatorObservers: <NavigatorObserver>[
-                  widget.engine.routeObserver,
-                ],
-                onGenerateTitle: (context) => _resolvedAppTitle(
-                    widget.engine, context, appDefinition.title),
-                theme: widget.engine.themeManager.toFlutterTheme(),
-                darkTheme:
-                    widget.engine.themeManager.toFlutterTheme(isDark: true),
-                themeMode: widget.engine.themeManager.flutterThemeMode,
-                debugShowCheckedModeBanner: false,
-                builder: (ctx, child) => _withDocumentDirection(
-                    widget.engine,
-                    _withFormFactor(ctx, child ?? const SizedBox.shrink(),
-                        appDefinition.formFactorPin, <String, dynamic>{
-                      ...?widget.engine.themeManager.breakpoints,
-                      ...?appDefinition.breakpoints,
-                    })),
-                initialRoute: widget.engine.routeManager!.initialRoute,
-                routes: widget.engine.routeManager!.generateRoutes(context),
-                // Parameterised routes (`/users/:id`) are pushed with the
-                // parameter filled in, which matches no key in `routes`.
-                onGenerateRoute: widget.engine.routeManager!.onGenerateRoute,
+            final surfaces = widget.engine.surfaces;
+            if (!surfaces.holdsPages(this)) {
+              // Another widget holds the pages. Whether it stays or the host
+              // is moving the application is known once the whole tree is
+              // built, which is when the layout begins.
+              return LayoutBuilder(
+                builder: (context, _) => surfaces.claim(this)
+                    ? _buildApplication(context, appDefinition)
+                    : _buildBackground(),
               );
             }
+            return _buildApplication(context, appDefinition);
           } else {
             // Render single page UI
             // Check if UI definition has appBar and body at top level
@@ -1167,6 +1282,7 @@ class _ApplicationShell extends StatefulWidget {
   final Function(String, String)? onResourceSubscribe;
   final Function(String)? onResourceUnsubscribe;
   final Function(String, String)? onResourceRead;
+  final Function(String, String)? onResourceList;
 
   const _ApplicationShell({
     required this.engine,
@@ -1175,6 +1291,7 @@ class _ApplicationShell extends StatefulWidget {
     this.onResourceSubscribe,
     this.onResourceUnsubscribe,
     this.onResourceRead,
+    this.onResourceList,
   });
 
   @override
@@ -1210,12 +1327,17 @@ class _ApplicationShellState extends State<_ApplicationShell> {
   /// registered. Shell AppBar is always on the root route, so the route-level
   /// check is implicit here.
   List<Widget>? _shellAppBarActions() {
-    if (!NavigationActionExecutor.hasOnExit) return null;
+    final exit = NavigationActionExecutor.exitOf(widget.engine.actionHandler);
+    if (exit == null) return null;
     return <Widget>[
-      const IconButton(
-        icon: Icon(Icons.close),
-        tooltip: 'Close',
-        onPressed: NavigationActionExecutor.invokeOnExit,
+      IconButton(
+        icon: const Icon(Icons.close),
+        // The host's word (spec 12 §12.11); with none the button carries no
+        // tooltip.
+        tooltip: widget.engine.renderer
+            .createRootContext(context)
+            .wordOrNull('action.close'),
+        onPressed: exit,
       ),
     ];
   }
@@ -1332,7 +1454,16 @@ class _ApplicationShellState extends State<_ApplicationShell> {
       final pageDefinition = PageDefinition.fromUIDefinition(uiDef);
 
       return pageDefinition;
-    } catch (e) {
+    } catch (e, stack) {
+      // The failure goes to the host's failure part; the shell draws nothing
+      // in the page's place.
+      FailureReporter(() => widget.engine.capabilities).report(
+        widget.engine.actionHandler.documentScope.page(route: route),
+        'Failed to load page "$route": $e',
+        action: 'page.load',
+        error: e,
+        stackTrace: stack,
+      );
       throw Exception('Error loading page: $e');
     }
   }
@@ -1415,11 +1546,12 @@ class _ApplicationShellState extends State<_ApplicationShell> {
                     builder: (context, child) => MCPPageWidget(
                       pageDefinition: snapshot.data!,
                       runtimeEngine: widget.engine,
+                      routePath: navigation.items[i].route,
                       isActive: i == _currentIndex,
                     ),
                   );
                 } else if (snapshot.hasError) {
-                  return _buildErrorPage(snapshot.error);
+                  return _buildErrorPage();
                 }
                 return _buildLoadingPage();
               },
@@ -1504,11 +1636,12 @@ class _ApplicationShellState extends State<_ApplicationShell> {
                               builder: (context, child) => MCPPageWidget(
                                 pageDefinition: snapshot.data!,
                                 runtimeEngine: widget.engine,
+                                routePath: navigation.items[i].route,
                                 isActive: i == _currentIndex,
                               ),
                             );
                           } else if (snapshot.hasError) {
-                            return _buildErrorPage(snapshot.error);
+                            return _buildErrorPage();
                           }
                           return _buildLoadingPage();
                         },
@@ -1681,31 +1814,10 @@ class _ApplicationShellState extends State<_ApplicationShell> {
     );
   }
 
-  Widget _buildErrorPage(dynamic error) {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          const Icon(
-            Icons.error_outline,
-            size: 64,
-            color: Colors.red,
-          ),
-          const SizedBox(height: 16),
-          const Text(
-            'Failed to load page',
-            style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            error.toString(),
-            style: const TextStyle(fontSize: 16),
-            textAlign: TextAlign.center,
-          ),
-        ],
-      ),
-    );
-  }
+  /// The body of a page that did not load: nothing. What the runtime could
+  /// not do is not drawn (spec 12 §12.11); [_loadPageDefinition] hands the
+  /// failure to the host, which decides what the person sees.
+  Widget _buildErrorPage() => const SizedBox.shrink();
 
   IconData _getIconData(String iconName) => resolveIconData(iconName);
 }
@@ -1824,6 +1936,7 @@ class _DashboardHost extends StatefulWidget {
     this.onResourceSubscribe,
     this.onResourceUnsubscribe,
     this.onResourceRead,
+    this.onResourceList,
     this.onExit,
     this.onOpenApp,
     this.hostBrightness,
@@ -1835,6 +1948,7 @@ class _DashboardHost extends StatefulWidget {
   final Function(String, String)? onResourceSubscribe;
   final Function(String)? onResourceUnsubscribe;
   final Function(String, String)? onResourceRead;
+  final Function(String, String)? onResourceList;
   final VoidCallback? onExit;
   final void Function(String? appId, String? route)? onOpenApp;
   final ValueListenable<Brightness>? hostBrightness;
@@ -1844,14 +1958,24 @@ class _DashboardHost extends StatefulWidget {
 }
 
 class _DashboardHostState extends State<_DashboardHost>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver
+    implements HostSurface {
   Timer? _refreshTimer;
+  ThemeData? _hostTheme;
 
   @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
+  bool get drawsPages => false;
 
+  @override
+  void drawAgain() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  ValueListenable<Brightness>? get hostBrightness => widget.hostBrightness;
+
+  @override
+  void handOver() {
     if (widget.onToolCall != null) {
       widget.engine.actionHandler
           .registerToolExecutor('default', widget.onToolCall!);
@@ -1860,35 +1984,38 @@ class _DashboardHostState extends State<_DashboardHost>
       onResourceSubscribe: widget.onResourceSubscribe,
       onResourceUnsubscribe: widget.onResourceUnsubscribe,
       onResourceRead: widget.onResourceRead,
+      onResourceList: widget.onResourceList,
     );
-    if (widget.onExit != null) {
-      NavigationActionExecutor.setOnExitCallback(widget.onExit!);
+    _followHostCallbacks();
+    if (_hostTheme case final theme?) {
+      widget.engine.bindingEngine.clientBindingResolver.setHostTheme(theme);
     }
-    if (widget.onOpenApp != null) {
-      NavigationActionExecutor.setOnOpenAppCallback(widget.onOpenApp!);
-    }
-    if (widget.hostBrightness != null) {
-      widget.hostBrightness!.addListener(_applyHostBrightness);
-      _applyHostBrightness();
-    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.engine.definitionShown();
+    WidgetsBinding.instance.addObserver(this);
+
+    widget.engine.surfaces.add(this);
     _startRefreshTimer();
     // Fire onReady lifecycle hooks after the dashboard mounts so DSL
     // authors can auto-start resource subscriptions that drive live
     // streaming bindings (`{{temperature}}`, etc.). Handlers above are
     // already registered, so subscribe actions reach the host.
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      // A dashboard opens no page for its channels to wait for.
+      widget.engine.startDeclaredChannels();
       widget.engine.markReady();
     });
   }
 
   @override
   void dispose() {
+    widget.engine.definitionLeft();
     WidgetsBinding.instance.removeObserver(this);
-    widget.hostBrightness?.removeListener(_applyHostBrightness);
-    widget.engine.themeManager.setHostBrightness(null);
-    if (widget.onOpenApp != null) {
-      NavigationActionExecutor.clearOnOpenAppCallback();
-    }
+    widget.engine.surfaces.remove(this);
     _refreshTimer?.cancel();
     super.dispose();
   }
@@ -1899,28 +2026,52 @@ class _DashboardHostState extends State<_DashboardHost>
     widget.engine.themeManager.notifyBrightnessChanged();
   }
 
-  void _applyHostBrightness() {
-    widget.engine.themeManager.setHostBrightness(widget.hostBrightness?.value);
+  /// The theme around the dashboard answers `client.theme.*` in it. Handed
+  /// over when it changes and not from `build`: the same engine may also be
+  /// drawn in full elsewhere, under another theme.
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final theme = _hostTheme = Theme.of(context);
+    if (widget.engine.surfaces.isFront(this)) {
+      widget.engine.bindingEngine.clientBindingResolver.setHostTheme(theme);
+    }
+  }
+
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    widget.engine.bindingEngine.clientBindingResolver.metricsChanged();
+  }
+
+  @override
+  void didChangeLocales(List<Locale>? locales) {
+    super.didChangeLocales(locales);
+    widget.engine.bindingEngine.clientBindingResolver.localeChanged();
   }
 
   @override
   void didUpdateWidget(covariant _DashboardHost oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // Re-register host callbacks when the host passes fresh closures
-    // across rebuilds. The runtime stores these as static fields, so a
-    // stale closure captured at initState would keep pointing at a
-    // BuildContext that may be unmounted after round-trips through
-    // `context.push('/app/:id')`.
-    if (!identical(widget.onOpenApp, oldWidget.onOpenApp)) {
-      if (widget.onOpenApp != null) {
-        NavigationActionExecutor.setOnOpenAppCallback(widget.onOpenApp!);
-      } else {
-        NavigationActionExecutor.clearOnOpenAppCallback();
-      }
+    if (!identical(oldWidget.engine, widget.engine)) {
+      widget.engine.definitionShown();
+      oldWidget.engine.definitionLeft();
+      oldWidget.engine.surfaces.remove(this);
+      widget.engine.surfaces.add(this);
+      return;
     }
-    if (!identical(widget.onExit, oldWidget.onExit) && widget.onExit != null) {
-      NavigationActionExecutor.setOnExitCallback(widget.onExit!);
+    if (widget.engine.surfaces.isFront(this)) _followHostCallbacks();
+    if (oldWidget.hostBrightness != widget.hostBrightness) {
+      widget.engine.surfaces.changed(this);
     }
+  }
+
+  /// The host passes fresh closures across rebuilds; the runtime calls the
+  /// latest.
+  void _followHostCallbacks() {
+    widget.engine.actionHandler
+      ..onExit = widget.onExit
+      ..onOpenApp = widget.onOpenApp;
   }
 
   /// When `refreshInterval` is present, bindings referenced
@@ -1938,17 +2089,6 @@ class _DashboardHostState extends State<_DashboardHost>
 
   @override
   Widget build(BuildContext context) {
-    // Re-assert host callbacks on every build. The runtime stores them
-    // as static fields, so another runtime mount (e.g. AppRendererScreen
-    // pushed on top and later popped) may overwrite or clear them.
-    // Re-registering here guarantees the dashboard's `openApp` /
-    // `exitApp` handlers are live whenever the dashboard is visible.
-    if (widget.onOpenApp != null) {
-      NavigationActionExecutor.setOnOpenAppCallback(widget.onOpenApp!);
-    }
-    if (widget.onExit != null) {
-      NavigationActionExecutor.setOnExitCallback(widget.onExit!);
-    }
     return AnimatedBuilder(
       animation: widget.engine,
       builder: (context, _) {

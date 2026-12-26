@@ -24,6 +24,8 @@ import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../support/built_in_calls.dart';
+
 /// A picker that answers what the test tells it to, and records how it was
 /// asked — the parameters are half of what these methods do.
 class _FakePicker extends FilePicker {
@@ -101,7 +103,7 @@ void main() {
     test('a cancelled picker is a success with no data, not an error',
         () async {
       FilePicker.platform = _FakePicker(pick: null);
-      final result = await executor.selectFile({}, context);
+      final result = await executor.selectFileBuiltIn({}, context);
       expect(result.success, isTrue,
           reason: 'the user declining is not a failure of the action');
       expect(result.data, isNull);
@@ -114,7 +116,7 @@ void main() {
       );
       FilePicker.platform = picker;
 
-      await executor.selectFile({
+      await executor.selectFileBuiltIn({
         'title': 'Pick art',
         'filters': [
           {
@@ -132,7 +134,7 @@ void main() {
     test('the flat allowedExtensions form is accepted too', () async {
       final picker = _FakePicker(pick: _picked(const []));
       FilePicker.platform = picker;
-      await executor.selectFile({
+      await executor.selectFileBuiltIn({
         'allowedExtensions': ['.pdf']
       }, context);
       expect(picker.allowedExtensions, ['pdf']);
@@ -141,7 +143,7 @@ void main() {
     test('no filters means any type, and no extension list', () async {
       final picker = _FakePicker(pick: _picked(const []));
       FilePicker.platform = picker;
-      await executor.selectFile({}, context);
+      await executor.selectFileBuiltIn({}, context);
       expect(picker.type, FileType.any);
       expect(picker.allowedExtensions, isNull);
     });
@@ -153,13 +155,13 @@ void main() {
       ];
 
       FilePicker.platform = _FakePicker(pick: _picked(files));
-      final single = await executor.selectFile({}, context);
+      final single = await executor.selectFileBuiltIn({}, context);
       expect(single.data, isA<Map<String, dynamic>>(),
           reason: 'one file is an object, so a document reads `.name`');
       expect((single.data as Map)['name'], 'a.png');
 
       FilePicker.platform = _FakePicker(pick: _picked(files));
-      final many = await executor.selectFile({'multiple': true}, context);
+      final many = await executor.selectFileBuiltIn({'multiple': true}, context);
       expect(many.data, isA<List<dynamic>>());
       expect((many.data as List).length, 2);
     });
@@ -167,21 +169,21 @@ void main() {
 
   group('readFile', () {
     test('a missing path parameter is reported', () async {
-      final result = await executor.readFile({}, context);
+      final result = await executor.readFileBuiltIn({}, context);
       expect(result.success, isFalse);
       expect(result.error, contains('Path parameter is required'));
     });
 
     test('a file that is not there is reported with its path', () async {
       final missing = '${tmp.path}/nope.txt';
-      final result = await executor.readFile({'path': missing}, context);
+      final result = await executor.readFileBuiltIn({'path': missing}, context);
       expect(result.success, isFalse);
       expect(result.error, contains(missing));
     });
 
     test('text: content, size and mime type', () async {
       final file = File('${tmp.path}/note.txt')..writeAsStringSync('hello');
-      final result = await executor.readFile({'path': file.path}, context);
+      final result = await executor.readFileBuiltIn({'path': file.path}, context);
 
       expect(result.success, isTrue);
       final data = result.data as Map<String, dynamic>;
@@ -196,7 +198,7 @@ void main() {
       final file = File('${tmp.path}/blob.bin')
         ..writeAsBytesSync([0, 1, 2, 250]);
       final result =
-          await executor.readFile({'path': file.path, 'binary': true}, context);
+          await executor.readFileBuiltIn({'path': file.path, 'binary': true}, context);
 
       final data = result.data as Map<String, dynamic>;
       expect(data['binary'], isTrue);
@@ -208,9 +210,9 @@ void main() {
     test('a named encoding is honoured', () async {
       final file = File('${tmp.path}/latin.txt')
         ..writeAsBytesSync(latin1.encode('café'));
-      final utf8Read = await executor.readFile({'path': file.path}, context);
+      final utf8Read = await executor.readFileBuiltIn({'path': file.path}, context);
       final latinRead = await executor
-          .readFile({'path': file.path, 'encoding': 'latin1'}, context);
+          .readFileBuiltIn({'path': file.path, 'encoding': 'latin1'}, context);
 
       expect((latinRead.data as Map)['content'], 'café');
       expect((utf8Read.data as Map?)?['content'], isNot('café'),
@@ -222,7 +224,7 @@ void main() {
 
   group('writeFile', () {
     test('a missing path is reported', () async {
-      final result = await executor.writeFile({'content': 'x'}, context);
+      final result = await executor.writeFileBuiltIn({'content': 'x'}, context);
       expect(result.success, isFalse);
       expect(result.error, contains('Path'));
     });
@@ -230,7 +232,7 @@ void main() {
     test('writes text and reports where and how much', () async {
       final path = '${tmp.path}/out/deep/note.txt';
       final result =
-          await executor.writeFile({'path': path, 'content': 'hello'}, context);
+          await executor.writeFileBuiltIn({'path': path, 'content': 'hello'}, context);
 
       expect(result.success, isTrue);
       expect(File(path).readAsStringSync(), 'hello',
@@ -240,19 +242,19 @@ void main() {
 
     test('append adds instead of replacing', () async {
       final path = '${tmp.path}/log.txt';
-      await executor.writeFile({'path': path, 'content': 'a'}, context);
+      await executor.writeFileBuiltIn({'path': path, 'content': 'a'}, context);
       await executor
-          .writeFile({'path': path, 'content': 'b', 'append': true}, context);
+          .writeFileBuiltIn({'path': path, 'content': 'b', 'append': true}, context);
       expect(File(path).readAsStringSync(), 'ab');
 
-      await executor.writeFile({'path': path, 'content': 'c'}, context);
+      await executor.writeFileBuiltIn({'path': path, 'content': 'c'}, context);
       expect(File(path).readAsStringSync(), 'c',
           reason: 'without append the file is replaced');
     });
 
     test('a byte list is written as bytes', () async {
       final path = '${tmp.path}/blob.bin';
-      final result = await executor.writeFile({
+      final result = await executor.writeFileBuiltIn({
         'path': path,
         'content': [1, 2, 3]
       }, context);
@@ -264,14 +266,14 @@ void main() {
   group('saveFile', () {
     test('content is required', () async {
       FilePicker.platform = _FakePicker(save: null);
-      final result = await executor.saveFile({}, context);
+      final result = await executor.saveFileBuiltIn({}, context);
       expect(result.success, isFalse);
       expect(result.error, contains('Content parameter is required'));
     });
 
     test('a cancelled dialog is a success with no data', () async {
       FilePicker.platform = _FakePicker(save: null);
-      final result = await executor.saveFile({'content': 'x'}, context);
+      final result = await executor.saveFileBuiltIn({'content': 'x'}, context);
       expect(result.success, isTrue);
       expect(result.data, isNull);
     });
@@ -281,7 +283,7 @@ void main() {
       final picker = _FakePicker(save: target);
       FilePicker.platform = picker;
 
-      final result = await executor.saveFile({
+      final result = await executor.saveFileBuiltIn({
         'content': 'saved',
         'fileName': 'report.txt',
         'title': 'Save the report',
@@ -301,7 +303,7 @@ void main() {
     test('bytes are saved as bytes', () async {
       final target = '${tmp.path}/blob.bin';
       FilePicker.platform = _FakePicker(save: target);
-      await executor.saveFile({
+      await executor.saveFileBuiltIn({
         'content': [7, 8]
       }, context);
       expect(File(target).readAsBytesSync(), [7, 8]);
@@ -318,27 +320,27 @@ void main() {
     });
 
     test('a missing path is reported', () async {
-      final result = await executor.listFiles({}, context);
+      final result = await executor.listFilesBuiltIn({}, context);
       expect(result.success, isFalse);
       expect(result.error, contains('Path parameter is required'));
     });
 
     test('a directory that is not there is reported', () async {
       final result =
-          await executor.listFiles({'path': '${tmp.path}/nope'}, context);
+          await executor.listFilesBuiltIn({'path': '${tmp.path}/nope'}, context);
       expect(result.success, isFalse);
       expect(result.error, contains('Directory not found'));
     });
 
     test('hidden entries are left out unless asked for', () async {
-      final plain = await executor.listFiles({'path': tmp.path}, context);
+      final plain = await executor.listFilesBuiltIn({'path': tmp.path}, context);
       final names = ((plain.data as Map)['files'] as List)
           .map((e) => (e as Map)['name'] as String)
           .toList();
       expect(names, isNot(contains('.hidden')));
 
       final all = await executor
-          .listFiles({'path': tmp.path, 'includeHidden': true}, context);
+          .listFilesBuiltIn({'path': tmp.path, 'includeHidden': true}, context);
       final allNames = ((all.data as Map)['files'] as List)
           .map((e) => (e as Map)['name'] as String)
           .toList();
@@ -347,10 +349,10 @@ void main() {
 
     test('a pattern filters, and recursive reaches the subdirectory', () async {
       final flat = await executor
-          .listFiles({'path': tmp.path, 'pattern': r'\.txt$'}, context);
+          .listFilesBuiltIn({'path': tmp.path, 'pattern': r'\.txt$'}, context);
       expect(((flat.data as Map)['files'] as List).length, 1);
 
-      final deep = await executor.listFiles(
+      final deep = await executor.listFilesBuiltIn(
           {'path': tmp.path, 'pattern': r'\.txt$', 'recursive': true}, context);
       expect(((deep.data as Map)['files'] as List).length, 2,
           reason: 'recursive must include `sub/c.txt`');
@@ -358,7 +360,7 @@ void main() {
 
     test('sortBy name and size order the answer', () async {
       final bySize = await executor
-          .listFiles({'path': tmp.path, 'sortBy': 'size'}, context);
+          .listFilesBuiltIn({'path': tmp.path, 'sortBy': 'size'}, context);
       final sizes = ((bySize.data as Map)['files'] as List)
           .map((e) => (e as Map)['size'] as int)
           .toList();
@@ -366,7 +368,7 @@ void main() {
       expect(sizes, sorted);
 
       final byName = await executor
-          .listFiles({'path': tmp.path, 'sortBy': 'name'}, context);
+          .listFilesBuiltIn({'path': tmp.path, 'sortBy': 'name'}, context);
       final names = ((byName.data as Map)['files'] as List)
           .map((e) => (e as Map)['name'] as String)
           .toList();
@@ -376,12 +378,12 @@ void main() {
 
     test('limit truncates', () async {
       final result =
-          await executor.listFiles({'path': tmp.path, 'limit': 1}, context);
+          await executor.listFilesBuiltIn({'path': tmp.path, 'limit': 1}, context);
       expect(((result.data as Map)['files'] as List).length, 1);
     });
 
     test('an entry says whether it is a directory', () async {
-      final result = await executor.listFiles({'path': tmp.path}, context);
+      final result = await executor.listFilesBuiltIn({'path': tmp.path}, context);
       final entry = ((result.data as Map)['files'] as List)
           .cast<Map<String, dynamic>>()
           .firstWhere((e) => e['name'] == 'sub');
@@ -390,10 +392,10 @@ void main() {
   });
   group('writeFile — the shapes and refusals', () {
     test('a missing path or content is refused by name', () async {
-      expect((await executor.writeFile(<String, dynamic>{}, context)).error,
+      expect((await executor.writeFileBuiltIn(<String, dynamic>{}, context)).error,
           contains('Path parameter is required'));
       expect(
-          (await executor.writeFile(
+          (await executor.writeFileBuiltIn(
                   <String, dynamic>{'path': '${tmp.path}/a.txt'}, context))
               .error,
           contains('Content parameter is required'),
@@ -404,7 +406,7 @@ void main() {
     test('a write says whether it created or overwrote', () async {
       final path = '${tmp.path}/notes/a.txt';
 
-      final created = await executor.writeFile(<String, dynamic>{
+      final created = await executor.writeFileBuiltIn(<String, dynamic>{
         'path': path,
         'content': 'one',
       }, context);
@@ -414,7 +416,7 @@ void main() {
           reason: 'the parent directory is created on the way, which is what '
               '`createDirectory` defaults to');
 
-      final overwritten = await executor.writeFile(<String, dynamic>{
+      final overwritten = await executor.writeFileBuiltIn(<String, dynamic>{
         'path': path,
         'content': 'two',
       }, context);
@@ -424,9 +426,9 @@ void main() {
 
     test('appending adds to what is there', () async {
       final path = '${tmp.path}/a.txt';
-      await executor.writeFile(
+      await executor.writeFileBuiltIn(
           <String, dynamic>{'path': path, 'content': 'one'}, context);
-      await executor.writeFile(<String, dynamic>{
+      await executor.writeFileBuiltIn(<String, dynamic>{
         'path': path,
         'content': ' two',
         'append': true,
@@ -438,13 +440,13 @@ void main() {
     test('binary content is written as bytes, and appended as bytes', () async {
       final path = '${tmp.path}/a.bin';
 
-      await executor.writeFile(<String, dynamic>{
+      await executor.writeFileBuiltIn(<String, dynamic>{
         'path': path,
         'content': <int>[1, 2, 3],
       }, context);
       expect(File(path).readAsBytesSync(), <int>[1, 2, 3]);
 
-      await executor.writeFile(<String, dynamic>{
+      await executor.writeFileBuiltIn(<String, dynamic>{
         'path': path,
         'content': <int>[4, 5],
         'append': true,
@@ -463,7 +465,7 @@ void main() {
         'ascii',
       ]) {
         final path = '${tmp.path}/${name.replaceAll('-', '')}.txt';
-        final result = await executor.writeFile(<String, dynamic>{
+        final result = await executor.writeFileBuiltIn(<String, dynamic>{
           'path': path,
           'content': 'plain',
           'encoding': name,
@@ -475,7 +477,7 @@ void main() {
     });
 
     test('a path that cannot be written is reported, not thrown', () async {
-      final result = await executor.writeFile(<String, dynamic>{
+      final result = await executor.writeFileBuiltIn(<String, dynamic>{
         'path': tmp.path, // a directory
         'content': 'x',
       }, context);
@@ -487,10 +489,10 @@ void main() {
 
   group('readFile — mime types and binary', () {
     test('a missing path, and a file that is not there', () async {
-      expect((await executor.readFile(<String, dynamic>{}, context)).error,
+      expect((await executor.readFileBuiltIn(<String, dynamic>{}, context)).error,
           contains('Path parameter is required'));
       expect(
-          (await executor.readFile(
+          (await executor.readFileBuiltIn(
                   <String, dynamic>{'path': '${tmp.path}/nope.txt'}, context))
               .error,
           contains('File not found'));
@@ -501,7 +503,7 @@ void main() {
       File(path).writeAsStringSync('a,b');
 
       final result =
-          await executor.readFile(<String, dynamic>{'path': path}, context);
+          await executor.readFileBuiltIn(<String, dynamic>{'path': path}, context);
 
       expect((result.data! as Map)['content'], 'a,b');
       expect((result.data! as Map)['mimeType'], 'text/csv',
@@ -515,7 +517,7 @@ void main() {
       File(path).writeAsStringSync('x');
 
       final result =
-          await executor.readFile(<String, dynamic>{'path': path}, context);
+          await executor.readFileBuiltIn(<String, dynamic>{'path': path}, context);
 
       expect((result.data! as Map)['mimeType'], 'application/octet-stream');
     });
@@ -525,7 +527,7 @@ void main() {
       File(path).writeAsBytesSync(<int>[1, 2, 3]);
 
       final result = await executor
-          .readFile(<String, dynamic>{'path': path, 'binary': true}, context);
+          .readFileBuiltIn(<String, dynamic>{'path': path, 'binary': true}, context);
 
       expect((result.data! as Map)['binary'], isTrue);
       expect((result.data! as Map)['size'], 3);
@@ -545,7 +547,7 @@ void main() {
 
     Future<Map<String, dynamic>> read(Map<String, dynamic> params) async {
       final result =
-          await executor.readFile({'path': path, ...params}, context);
+          await executor.readFileBuiltIn({'path': path, ...params}, context);
       expect(result.success, isTrue, reason: result.error);
       return result.data as Map<String, dynamic>;
     }
@@ -587,7 +589,7 @@ void main() {
     });
 
     test('an offset past the end is INVALID_RANGE', () async {
-      final result = await executor.readFile(
+      final result = await executor.readFileBuiltIn(
           {'path': path, 'encoding': 'base64', 'offset': 11}, context);
       expect(result.success, isFalse);
       expect(result.errorCode, 'INVALID_RANGE');
@@ -599,7 +601,7 @@ void main() {
         {'length': -1},
       ]) {
         final result = await executor
-            .readFile({'path': path, 'encoding': 'base64', ...params}, context);
+            .readFileBuiltIn({'path': path, 'encoding': 'base64', ...params}, context);
         expect(result.errorCode, 'INVALID_RANGE', reason: '$params');
       }
     });
@@ -607,12 +609,12 @@ void main() {
     test('a read above the limit is TOO_LARGE and carries the limit', () async {
       final small = FileActionExecutor(maxReadBytes: 4);
       final result =
-          await small.readFile({'path': path, 'encoding': 'base64'}, context);
+          await small.readFileBuiltIn({'path': path, 'encoding': 'base64'}, context);
       expect(result.success, isFalse);
       expect(result.errorCode, 'TOO_LARGE');
       expect(result.errorDetails, {'limit': 4});
 
-      final part = await small.readFile(
+      final part = await small.readFileBuiltIn(
           {'path': path, 'encoding': 'base64', 'offset': 4, 'length': 4},
           context);
       expect(part.success, isTrue,
@@ -625,21 +627,21 @@ void main() {
       final textPath = '${tmp.path}/big.txt';
       File(textPath).writeAsStringSync('abcdefgh');
       final result = await FileActionExecutor(maxReadBytes: 4)
-          .readFile({'path': textPath}, context);
+          .readFileBuiltIn({'path': textPath}, context);
       expect(result.errorCode, 'TOO_LARGE');
     });
 
     test('a text read reports size in bytes, not characters', () async {
       final textPath = '${tmp.path}/ko.txt';
       File(textPath).writeAsStringSync('가나'); // 6 bytes in UTF-8
-      final result = await executor.readFile({'path': textPath}, context);
+      final result = await executor.readFileBuiltIn({'path': textPath}, context);
       final data = result.data as Map<String, dynamic>;
       expect(data['content'], '가나');
       expect(data['size'], 6);
     });
 
     test('a missing file is NOT_FOUND', () async {
-      final result = await executor.readFile(
+      final result = await executor.readFileBuiltIn(
           {'path': '${tmp.path}/none.bin', 'encoding': 'base64'}, context);
       expect(result.errorCode, 'NOT_FOUND');
     });
@@ -659,8 +661,7 @@ void main() {
 
     Future<Map<String, dynamic>> read(Map<String, dynamic> params,
         {FileActionExecutor? using}) async {
-      final result = await (using ?? executor)
-          .readFile({'path': path, ...params}, context);
+      final result = await (using ?? executor).readFileBuiltIn({'path': path, ...params}, context);
       expect(result.success, isTrue, reason: result.error);
       return result.data as Map<String, dynamic>;
     }
@@ -712,7 +713,7 @@ void main() {
 
     test('a file above the limit is read in text parts', () async {
       final small = FileActionExecutor(maxReadBytes: 4);
-      final whole = await small.readFile({'path': path}, context);
+      final whole = await small.readFileBuiltIn({'path': path}, context);
       expect(whole.errorCode, 'TOO_LARGE');
       expect(whole.errorDetails, {'limit': 4});
 
@@ -729,7 +730,7 @@ void main() {
     test('latin1 reads the byte range as is', () async {
       final latinPath = '${tmp.path}/latin.txt';
       File(latinPath).writeAsBytesSync(latin1.encode('café!'));
-      final result = await executor.readFile(
+      final result = await executor.readFileBuiltIn(
           {'path': latinPath, 'encoding': 'latin1', 'offset': 2, 'length': 2},
           context);
       final data = result.data as Map<String, dynamic>;
@@ -747,7 +748,7 @@ void main() {
       File(path).writeAsStringSync('hello');
 
       final result = await executor
-          .readFile({'path': path, 'encoding': 'utf-16'}, context);
+          .readFileBuiltIn({'path': path, 'encoding': 'utf-16'}, context);
 
       expect(result.success, isFalse);
       expect(result.errorCode, 'UNSUPPORTED');
@@ -758,7 +759,7 @@ void main() {
         () async {
       final path = '${tmp.path}/never.txt';
 
-      final result = await executor.writeFile(
+      final result = await executor.writeFileBuiltIn(
           {'path': path, 'content': 'hello', 'encoding': 'utf-16'}, context);
 
       expect(result.success, isFalse);
@@ -771,14 +772,14 @@ void main() {
       final path = '${tmp.path}/bytes.bin';
       final bytes = [0, 255, 16, 128, 7];
 
-      final written = await executor.writeFile(
+      final written = await executor.writeFileBuiltIn(
           {'path': path, 'content': base64.encode(bytes), 'encoding': 'base64'},
           context);
       expect(written.success, isTrue, reason: written.error);
       expect(File(path).readAsBytesSync(), bytes);
 
       final read = await executor
-          .readFile({'path': path, 'encoding': 'base64'}, context);
+          .readFileBuiltIn({'path': path, 'encoding': 'base64'}, context);
       expect((read.data as Map)['content'], base64.encode(bytes));
     });
 
@@ -788,7 +789,7 @@ void main() {
         [1, 2, 3],
         [4, 5]
       ]) {
-        final result = await executor.writeFile({
+        final result = await executor.writeFileBuiltIn({
           'path': path,
           'content': base64.encode(part),
           'encoding': 'base64',
@@ -799,10 +800,34 @@ void main() {
       expect(File(path).readAsBytesSync(), [1, 2, 3, 4, 5]);
     });
 
+    test('an object and an array are written as JSON', () async {
+      for (final (content, text) in [
+        ({'a': 1, 'b': ['x', null]}, '{"a":1,"b":["x",null]}'),
+        (<Object?>[1, 'two'], '[1,"two"]'),
+        (7, '7'),
+      ]) {
+        final path = '${tmp.path}/data.json';
+        final result = await executor
+            .writeFileBuiltIn({'path': path, 'content': content}, context);
+        expect(result.success, isTrue, reason: result.error);
+        expect(File(path).readAsStringSync(), text);
+      }
+    });
+
+    test('an object JSON has no form for writes nothing', () async {
+      final path = '${tmp.path}/none.json';
+      final result = await executor.writeFileBuiltIn({
+        'path': path,
+        'content': {'at': Object()},
+      }, context);
+      expect(result.errorCode, 'INVALID_CONTENT');
+      expect(File(path).existsSync(), isFalse);
+    });
+
     test('content that is not base64 is refused and writes nothing', () async {
       final path = '${tmp.path}/bad.bin';
 
-      final result = await executor.writeFile(
+      final result = await executor.writeFileBuiltIn(
           {'path': path, 'content': 'not base64!', 'encoding': 'base64'},
           context);
 
@@ -814,7 +839,7 @@ void main() {
     test('text its encoding cannot carry is refused', () async {
       final path = '${tmp.path}/ascii.txt';
 
-      final result = await executor.writeFile(
+      final result = await executor.writeFileBuiltIn(
           {'path': path, 'content': '가', 'encoding': 'ascii'}, context);
 
       expect(result.success, isFalse);
@@ -823,9 +848,9 @@ void main() {
 
     test('text writes and appends under its encoding', () async {
       final path = '${tmp.path}/latin.txt';
-      await executor.writeFile(
+      await executor.writeFileBuiltIn(
           {'path': path, 'content': 'caf', 'encoding': 'latin1'}, context);
-      await executor.writeFile({
+      await executor.writeFileBuiltIn({
         'path': path,
         'content': 'é',
         'encoding': 'latin1',
@@ -845,13 +870,13 @@ void main() {
 
     Future<List<dynamic>> list(Map<String, dynamic> action) async {
       final result = await executor
-          .listFiles(<String, dynamic>{'path': tmp.path, ...action}, context);
+          .listFilesBuiltIn(<String, dynamic>{'path': tmp.path, ...action}, context);
       expect(result.success, isTrue);
       return (result.data! as Map)['files'] as List<dynamic>;
     }
 
     test('a missing path is refused by name', () async {
-      expect((await executor.listFiles(<String, dynamic>{}, context)).error,
+      expect((await executor.listFilesBuiltIn(<String, dynamic>{}, context)).error,
           contains('Path parameter is required'));
     });
 
@@ -876,7 +901,7 @@ void main() {
 
     test('a directory that is not there is reported, not thrown', () async {
       final result = await executor
-          .listFiles(<String, dynamic>{'path': '${tmp.path}/nope'}, context);
+          .listFilesBuiltIn(<String, dynamic>{'path': '${tmp.path}/nope'}, context);
 
       expect(result.success, isFalse);
     });

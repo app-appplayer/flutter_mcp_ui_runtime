@@ -110,7 +110,7 @@ class NavigationRailWidgetFactory extends WidgetFactory {
       } else {
         label = const Text('');
       }
-      final padding = parseEdgeInsets(destData['padding']);
+      final padding = parseInsets(destData['padding']);
 
       return NavigationRailDestination(
         icon: icon,
@@ -122,7 +122,8 @@ class NavigationRailWidgetFactory extends WidgetFactory {
 
     return const NavigationRailDestination(
       icon: Icon(Icons.home),
-      label: Text('Item'),
+      // An item the document left unlabelled has no label.
+      label: Text(''),
     );
   }
 

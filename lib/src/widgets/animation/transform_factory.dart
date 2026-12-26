@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart' show PropertyKeys;
 
 import '../../renderer/render_context.dart';
+import '../../utils/dsl_curve.dart';
 import '../widget_factory.dart';
 
 /// Factory for Transform widgets (v1.3)
@@ -20,8 +21,8 @@ class TransformWidgetFactory extends WidgetFactory {
 
     final animated = context.resolve<bool>(properties[PropertyKeys.animated] ?? false);
     final duration = (context.resolve(properties[PropertyKeys.duration]) as num?)?.toInt() ?? 300;
-    final curveStr = context.resolve<String?>(properties[PropertyKeys.curve]) ?? 'easeInOut';
-    final curve = _parseCurve(curveStr);
+    final curve =
+        readCurve(context.resolve<Object?>(properties[PropertyKeys.curve]));
 
     // Render child
     final childDef = properties[PropertyKeys.child] as Map<String, dynamic>?;
@@ -116,19 +117,5 @@ class TransformWidgetFactory extends WidgetFactory {
     if (value is num) return value.toDouble();
     if (value is String) return double.tryParse(value) ?? 0;
     return 0;
-  }
-
-  Curve _parseCurve(String name) {
-    return switch (name) {
-      'linear' => Curves.linear,
-      'easeIn' => Curves.easeIn,
-      'easeOut' => Curves.easeOut,
-      'easeInOut' => Curves.easeInOut,
-      'bounceIn' => Curves.bounceIn,
-      'bounceOut' => Curves.bounceOut,
-      'elasticIn' => Curves.elasticIn,
-      'elasticOut' => Curves.elasticOut,
-      _ => Curves.easeInOut,
-    };
   }
 }

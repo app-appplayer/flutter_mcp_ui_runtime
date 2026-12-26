@@ -13,7 +13,7 @@ class FractionallySizedWidgetFactory extends WidgetFactory {
         readDimension(properties['widthFactor'], context);
     final heightFactor =
         readDimension(properties['heightFactor'], context);
-    final alignment = parseAlignment(properties['alignment']) ?? Alignment.center;
+    final alignment = alignmentOf(properties['alignment'], context) ?? Alignment.center;
 
     // Build child widget
     Widget? child;

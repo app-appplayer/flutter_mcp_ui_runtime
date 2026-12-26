@@ -50,6 +50,7 @@ import '../widgets/layout/limitedbox_factory.dart';
 import '../widgets/layout/conditional_factory.dart';
 import '../widgets/layout/indexed_stack_factory.dart';
 import '../widgets/layout/use_template_factory.dart';
+import '../widgets/utility/offline_wrapper_factory.dart';
 import '../widgets/utility/view_factory.dart';
 import '../templates/template_registry.dart';
 
@@ -126,6 +127,11 @@ import '../widgets/animation/animatedcontainer_factory.dart';
 import '../widgets/animation/opacity_factory.dart';
 import '../widgets/animation/animated_simple_factories.dart';
 import '../widgets/phase_2_4_factories.dart';
+import '../widgets/advanced/lightbox_factory.dart';
+import '../widgets/animation/ken_burns_factory.dart';
+import '../widgets/animation/rive_factory.dart';
+import '../widgets/animation/scroll_animated_factory.dart';
+import '../widgets/list/carousel_factory.dart';
 import '../widgets/animation/transform_factory.dart';
 
 // v1.3 Display widgets
@@ -420,6 +426,8 @@ class DefaultWidgets {
     registry.register('lazy', LazyWidgetFactory());
     registry.register('permissionPrompt', PermissionPromptWidgetFactory());
     registry.register('offlineFallback', OfflineFallbackWidgetFactory());
+    registry.register('offlineWrapper', OfflineWrapperWidgetFactory());
+    registry.register('OfflineWidgetWrapper', OfflineWrapperWidgetFactory());
     registry.register('errorRecovery', ErrorRecoveryWidgetFactory());
     registry.register(
         'errorBoundary', ErrorBoundaryFactory()); // Utility widget (v1.1)

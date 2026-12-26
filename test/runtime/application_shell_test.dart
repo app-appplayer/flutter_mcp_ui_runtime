@@ -12,10 +12,27 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_mcp_ui_runtime/src/actions/action_handler.dart';
 import 'package:flutter_mcp_ui_runtime/src/mcp_ui_runtime.dart';
+import 'package:flutter_mcp_ui_runtime/src/capabilities/runtime_capabilities.dart';
+import 'package:flutter_mcp_ui_runtime/src/host/host_parts.dart';
 import 'package:flutter_test/flutter_test.dart';
+import '../support/host_parts/built_in_host_parts.dart';
+
+class _Failures implements FailureSink {
+  final List<HostFailure> seen = <HostFailure>[];
+
+  @override
+  void report(HostFailure failure) => seen.add(failure);
+}
 
 void main() {
   late MCPUIRuntime runtime;
+  late _Failures failures;
+
+  /// Wires a failure part, so what the runtime hands the host is readable.
+  void listenForFailures() {
+    failures = _Failures();
+    runtime.engine.capabilities = RuntimeCapabilities(failures: failures);
+  }
 
   setUp(() => runtime = MCPUIRuntime(enableDebugMode: false));
   tearDown(() {
@@ -220,8 +237,9 @@ void main() {
       expect(find.text('arrived'), findsOneWidget);
     });
 
-    testWidgets('a page that fails to load says so instead of staying blank',
+    testWidgets('a page that fails to load tells the host, and draws nothing',
         (tester) async {
+      listenForFailures();
       await runtime.initialize(
         application(navigationType: 'bottomNavigation'),
         pageLoader: (route) async => throw StateError('404 from the server'),
@@ -231,8 +249,12 @@ void main() {
         await tester.pump(const Duration(milliseconds: 16));
       }
 
-      expect(find.text('Failed to load page'), findsOneWidget);
-      expect(find.textContaining('404'), findsOneWidget,
+      expect(find.textContaining('404'), findsNothing,
+          reason: '12 §12.11 — what the runtime could not do is not drawn');
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(failures.seen, hasLength(1));
+      expect(failures.seen.single.action, 'page.load');
+      expect(failures.seen.single.message, contains('404'),
           reason: 'the server\'s own message is what turns "it broke" into '
               'something a support call can act on');
     });
@@ -240,10 +262,12 @@ void main() {
 
   group('the host close button', () {
     testWidgets('is absent when the host wired no exit', (tester) async {
+      runtime.engine.capabilities = BuiltInHostParts.all();
       await mount(tester, application(navigationType: 'tabs'));
       expect(find.byTooltip('Close'), findsNothing,
           reason: 'a close button on a host that cannot close anything is a '
               'dead control');
+      expect(find.byIcon(Icons.close), findsNothing);
     });
 
     testWidgets('appears when the host wired one, and calls it',
@@ -251,12 +275,26 @@ void main() {
       var exits = 0;
       NavigationActionExecutor.setOnExitCallback(() => exits++);
 
+      runtime.engine.capabilities = BuiltInHostParts.all();
       await mount(tester, application(navigationType: 'tabs'));
 
       expect(find.byTooltip('Close'), findsOneWidget);
       await tester.tap(find.byTooltip('Close'));
       await tester.pump();
       expect(exits, 1, reason: '§2.8.1 / §4.3.2 — the host owns the exit');
+    });
+
+    testWidgets('with no words part it has no tooltip and still closes',
+        (tester) async {
+      var exits = 0;
+      NavigationActionExecutor.setOnExitCallback(() => exits++);
+
+      await mount(tester, application(navigationType: 'tabs'));
+
+      expect(find.byTooltip('Close'), findsNothing);
+      await tester.tap(find.byIcon(Icons.close));
+      await tester.pump();
+      expect(exits, 1);
     });
   });
 
@@ -320,8 +358,9 @@ void main() {
   });
 
   group('the page loader', () {
-    testWidgets('a route with no page behind it shows the error page',
+    testWidgets('a route with no page behind it is reported to the host',
         (tester) async {
+      listenForFailures();
       await mount(
         tester,
         application(navigationType: 'bottomNavigation'),
@@ -329,14 +368,16 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('Error'), findsWidgets,
+      expect(failures.seen.single.message, contains('no such page'),
           reason: 'a blank tab reads as a page that is still loading; the '
-              'failure has to be visible');
+              'host has to hear of the failure to say so');
+      expect(find.byType(CircularProgressIndicator), findsNothing);
     });
   });
   group('a tab whose route is not in the route table', () {
     testWidgets('reports it on that tab, and the others still open',
         (tester) async {
+      listenForFailures();
       await mount(tester, <String, dynamic>{
         ...application(navigationType: 'tabs'),
         'routes': <String, dynamic>{'/home': 'home', '/jobs': 'jobs'},
@@ -348,11 +389,14 @@ void main() {
       await tester.tap(find.text('Settings'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Failed to load page'), findsOneWidget,
+      expect(
+          failures.seen.where((f) =>
+              f.action == 'page.load' && f.message.contains('/settings')),
+          hasLength(1),
           reason: 'a tab wired to a route nobody declared is an authoring '
-              'mistake; a blank tab reads as a page that failed to load and '
-              'says nothing about which route was missing');
-      expect(find.textContaining('/settings'), findsWidgets);
+              'mistake; the host is told which route was missing');
+      expect(find.textContaining('/settings'), findsNothing,
+          reason: '12 §12.11 — what the runtime could not do is not drawn');
     });
 
     testWidgets('a tab whose page never arrives shows it is loading',
@@ -432,8 +476,9 @@ void main() {
       expect(find.text('page: home'), findsOneWidget);
     });
 
-    testWidgets('a loader that fails puts the failure on screen',
+    testWidgets('a loader that fails hands the failure to the host',
         (tester) async {
+      listenForFailures();
       await mount(
         tester,
         single(),
@@ -441,10 +486,13 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Failed to load page'), findsOneWidget,
+      expect(failures.seen, hasLength(1),
           reason: 'a page that never arrives and says nothing is the hardest '
               'kind of failure to act on');
-      expect(find.textContaining('no such page'), findsOneWidget);
+      expect(failures.seen.single.action, 'page.load');
+      expect(failures.seen.single.message, contains('no such page'));
+      expect(find.textContaining('no such page'), findsNothing,
+          reason: '12 §12.11 — what the runtime could not do is not drawn');
     });
 
   });

@@ -16,6 +16,8 @@ import 'package:flutter_mcp_ui_runtime/src/permissions/permission_storage.dart';
 import 'package:flutter_mcp_ui_runtime/src/permissions/trust_level.dart';
 import 'package:flutter_mcp_ui_runtime/src/permissions/permission_groups.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../support/host_parts/built_in_host_parts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -31,7 +33,22 @@ void main() {
   /// about, and every one of them would pass for the wrong reason.
   PermissionManager managerWith(Map<String, dynamic> json) =>
       PermissionManager(PermissionsConfig.fromJson(json))
-        ..trustLevel = TrustLevel.full;
+        ..trustLevel = TrustLevel.full
+        ..registerPromptHandler(BuiltInHostParts.consentWindow);
+
+  /// A manager whose declaration makes `file.read` and `file.write` wait
+  /// for the person, asked through the test host's window. A category that
+  /// needs no consent (`network.http`) is never asked for.
+  PermissionManager asking() => managerWith({
+        'file.read': {
+          'paths': ['/data'],
+          'requireConfirmation': true,
+        },
+        'file.write': {
+          'paths': ['/data'],
+          'requireConfirmation': true,
+        },
+      });
 
   /// Mounts a surface and hands back a context the manager can prompt on.
   Future<BuildContext> surface(WidgetTester tester) async {
@@ -498,11 +515,11 @@ void main() {
     testWidgets('prompts once per permission and remembers what it is told',
         (tester) async {
       final context = await surface(tester);
-      final manager = PermissionManager(null);
+      final manager = asking();
       await manager.init();
 
       final pending =
-          manager.requestAll(['file.read', 'http'], context: context);
+          manager.requestAll(['file.read', 'file.write'], context: context);
 
       await tester.pumpAndSettle();
       await tester.tap(find.text('Remember this decision'));
@@ -515,7 +532,7 @@ void main() {
 
       final results = await pending;
       expect(results['file.read']!.granted, isTrue);
-      expect(results['http']!.granted, isFalse);
+      expect(results['file.write']!.granted, isFalse);
 
       // The remembered one is not asked again.
       final second = await manager.requestAll(['file.read'], context: context);
@@ -526,13 +543,13 @@ void main() {
 
     testWidgets('with no surface it denies rather than assuming consent',
         (tester) async {
-      final manager = PermissionManager(null);
+      final manager = asking();
       await manager.init();
 
-      final results = await manager.requestAll(['file.read', 'http']);
+      final results = await manager.requestAll(['file.read', 'file.write']);
 
       expect(results['file.read']!.granted, isFalse);
-      expect(results['http']!.granted, isFalse,
+      expect(results['file.write']!.granted, isFalse,
           reason: 'no way to ask means no consent — granting by default is '
               'how a headless path becomes the way around the gate');
     });
@@ -542,11 +559,11 @@ void main() {
     testWidgets('revokeAll turns every stored grant into a refusal',
         (tester) async {
       final context = await surface(tester);
-      final manager = PermissionManager(null);
+      final manager = asking();
       await manager.init();
 
       final pending =
-          manager.requestAll(['file.read', 'http'], context: context);
+          manager.requestAll(['file.read', 'file.write'], context: context);
       for (var i = 0; i < 2; i++) {
         await tester.pumpAndSettle();
         await tester.tap(find.text('Remember this decision'));

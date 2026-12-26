@@ -8,11 +8,15 @@ import 'package:flutter_mcp_ui_runtime/src/client_resources/client_resource_reso
 import 'package:flutter_mcp_ui_runtime/src/platform/host_platform.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../support/built_in_calls.dart';
+
 void main() {
   late ClientResourceResolver resolver;
 
   setUp(() {
-    resolver = ClientResourceResolver();
+    resolver = builtInResolver()
+      ..setWorkingDirectory('/workspace')
+      ..tempDirectory = '/tmp';
     HostPlatform.override(name: 'web');
   });
 

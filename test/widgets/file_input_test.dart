@@ -22,6 +22,7 @@ import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
 import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 /// Stands in for the platform picker. Extending `FilePicker` is what makes it
 /// installable — the platform interface verifies the subclass token.
@@ -79,7 +80,10 @@ void main() {
     final registry = WidgetRegistry();
     DefaultWidgets.registerAll(registry);
     final bindingEngine = BindingEngine();
-    final actionHandler = ActionHandler();
+    // The stock parts: the picker goes through the host's files part, and
+    // the words a document did not supply come from the host's words part.
+    final parts = BuiltInHostParts.all();
+    final actionHandler = ActionHandler()..capabilitiesSource = () => parts;
     context = RenderContext(
       renderer: Renderer(
         widgetRegistry: registry,
@@ -270,6 +274,13 @@ void main() {
           reason: 'a mime pattern has no extension list — narrowing to an '
               'empty filter would let the user pick nothing at all');
       expect(picker.calls.last['allowedExtensions'], isNull);
+
+      await pump(tester, input(extra: {
+        'accept': ['image/*', '.pdf'],
+      }));
+      await tapChoose(tester);
+      expect(picker.calls.last['type'], FileType.any,
+          reason: 'images are asked for too');
     });
   });
 
@@ -293,6 +304,26 @@ void main() {
               'not in the zone where nobody sees it');
       expect(selected(), isEmpty);
     });
+
+    for (final (version, code) in const [('1.5', 'FAILED'), ('1.4', 'picker')]) {
+      testWidgets('$version: a picker that throws carries the code $code',
+          (tester) async {
+        picker.failWith = StateError('no permission');
+        context.actionHandler.dslVersion = version;
+        await pump(tester, input(extra: {
+          'onError': {
+            'type': 'state',
+            'action': 'set',
+            'binding': 'error',
+            'value': '{{event.code}}',
+          },
+        }));
+
+        await tapChoose(tester);
+
+        expect(stateManager.get<String>('error'), code);
+      });
+    }
 
     testWidgets('with no onError declared a failure is still not fatal',
         (tester) async {

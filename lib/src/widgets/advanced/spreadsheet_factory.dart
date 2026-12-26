@@ -235,7 +235,7 @@ class _SheetState extends State<_Sheet> {
         child: Container(
           width: cellWidth,
           height: cellHeight,
-          alignment: Alignment.centerLeft,
+          alignment: AlignmentDirectional.centerStart,
           padding: const EdgeInsets.symmetric(horizontal: 4),
           decoration: BoxDecoration(
             color: frozen ? scheme.surfaceContainerHighest : null,

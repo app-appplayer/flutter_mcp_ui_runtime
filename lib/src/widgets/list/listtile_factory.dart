@@ -19,7 +19,7 @@ class ListTileWidgetFactory extends WidgetFactory {
     final selected = boolOf(properties['selected'], context) ?? false;
     final iconColor = parseColor(context.resolve(properties['iconColor']), context);
     final textColor = parseColor(context.resolve(properties['textColor']), context);
-    final contentPadding = edgeInsetsOf(properties['contentPadding'], context);
+    final contentPadding = insetsOf(properties['contentPadding'], context);
     final tileColor = parseColor(context.resolve(properties['tileColor']), context);
     final selectedTileColor =
         parseColor(context.resolve(properties['selectedTileColor']), context);

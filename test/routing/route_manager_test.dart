@@ -13,6 +13,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_mcp_ui_runtime/flutter_mcp_ui_runtime.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+class _Failures implements FailureSink {
+  final List<HostFailure> seen = <HostFailure>[];
+
+  @override
+  void report(HostFailure failure) => seen.add(failure);
+}
+
 void main() {
   late ApplicationDefinition appDefinition;
   late RuntimeEngine runtimeEngine;
@@ -141,7 +148,10 @@ void main() {
       expect(find.text('page: home'), findsOneWidget);
     });
 
-    testWidgets('a page that fails to load says why', (tester) async {
+    testWidgets('a page that fails to load tells the host why, and draws '
+        'nothing', (tester) async {
+      final failures = _Failures();
+      runtimeEngine.capabilities = RuntimeCapabilities(failures: failures);
       final rm = manager(
           loader: (uri) async => throw StateError('404 from the server'));
 
@@ -153,8 +163,13 @@ void main() {
       }));
       await tester.pumpAndSettle();
 
-      expect(find.text('Failed to load page'), findsOneWidget);
-      expect(find.textContaining('404 from the server'), findsOneWidget,
+      expect(find.byType(Text), findsNothing,
+          reason: '12 §12.11 — what the runtime could not do is not drawn');
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(failures.seen, hasLength(1),
+          reason: 'one failure, not one per rebuild of the route');
+      expect(failures.seen.single.action, 'page.load');
+      expect(failures.seen.single.message, contains('404 from the server'),
           reason: 'the server\'s own message is the difference between "it '
               'broke" and something a support call can act on');
     });

@@ -2,7 +2,18 @@ library ui_definition;
 
 import '../form_factor/form_factor.dart';
 import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart' as core;
+import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart'
+    show ChannelDefinition, PermissionsConfig;
 import 'app_metadata.dart';
+
+// The `permissions` declaration model lives in flutter_mcp_ui_core, where a
+// host reads it; it is part of this library's surface as before.
+export 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart'
+    show
+        PermissionsConfig,
+        FilePermissionConfig,
+        HttpPermissionConfig,
+        ShellPermissionConfig;
 
 /// Core models for MCP UI DSL.
 ///
@@ -56,6 +67,15 @@ class UIDefinition {
   /// rather than parsed targets [core.MCPUIDSLVersion.current].
   final String dslVersion;
 
+  /// Whether the document wrote a `"version"` of its own. A page that wrote
+  /// none is judged by the application's.
+  final bool declaresVersion;
+
+  /// What the `permissions` declaration carries that is not read
+  /// ([PermissionsConfig.problems]); reported to the host, never a reason to
+  /// refuse the document.
+  final List<core.PermissionDeclarationProblem> permissionProblems;
+
   /// Permission configuration for client actions.
   final PermissionsConfig? permissions;
 
@@ -73,9 +93,15 @@ class UIDefinition {
     this.services,
     this.content,
     this.dslVersion = core.MCPUIDSLVersion.current,
+    this.declaresVersion = false,
+    this.permissionProblems = const [],
     this.permissions,
     this.channels,
+    this.resources,
   });
+
+  /// The `resources` the definition declares (03 §3.5.6), as written.
+  final Map<String, dynamic>? resources;
 
   factory UIDefinition.fromJson(Map<String, dynamic> json) {
     final typeStr = json['type'] as String?;
@@ -116,6 +142,7 @@ class UIDefinition {
         'templates',
         'responsive',
         'breakpoints',
+        'sync',
       ];
       for (final k in passthroughKeys) {
         if (json[k] != null) properties[k] = json[k];
@@ -129,6 +156,9 @@ class UIDefinition {
       }
       if (json['responsive'] != null) {
         properties['responsive'] = json['responsive'];
+      }
+      for (final key in PageDefinition.eventKeys) {
+        if (json[key] != null) properties[key] = json[key];
       }
     }
 
@@ -176,11 +206,16 @@ class UIDefinition {
           ? Map<String, dynamic>.from(json['content'] as Map)
           : null,
       dslVersion: core.MCPUIDSLVersion.resolve(json['version']),
-      permissions: json['permissions'] != null
+      declaresVersion: json['version'] is String,
+      permissionProblems: PermissionsConfig.problems(json['permissions']),
+      permissions: json['permissions'] is Map
           ? PermissionsConfig.fromJson(
-              json['permissions'] as Map<String, dynamic>)
+              Map<String, dynamic>.from(json['permissions'] as Map))
           : null,
       channels: channels,
+      resources: json['resources'] is Map
+          ? Map<String, dynamic>.from(json['resources'] as Map)
+          : null,
     );
   }
 
@@ -205,6 +240,7 @@ class UIDefinition {
       if (content != null) 'content': content,
       if (permissions != null) 'permissions': permissions!.toJson(),
       if (channelsJson != null) 'channels': channelsJson,
+      if (resources != null) 'resources': resources,
     };
   }
 }
@@ -359,6 +395,9 @@ class PageDefinition extends core.PageConfig {
   /// unmounts (if `autoDispose` is true).
   final Map<String, ChannelConfig>? channels;
 
+  /// The `resources` the page declares (03 §3.5.6), as written.
+  final Map<String, dynamic>? resources;
+
   /// `responsive.formFactor` (§14.1.3); null for `auto` or absent.
   final FormFactor? formFactorPin;
 
@@ -366,18 +405,42 @@ class PageDefinition extends core.PageConfig {
   /// none. It governs the client actions fired from this page.
   final PermissionsConfig? permissions;
 
+  /// The DSL version the page declares, resolved (§1.7.1); null where it
+  /// declares none and the application's stands.
+  final String? declaredVersion;
+
+  /// What the page's `permissions` declaration carries that is not read.
+  final List<core.PermissionDeclarationProblem> permissionProblems;
+
+  /// What the page declares of events, by [eventKeys].
+  final Map<String, dynamic> events;
+
+  static const List<String> eventKeys = [
+    'on',
+    'onOrientationChange',
+    'lockOrientation',
+  ];
+
   PageDefinition({
     super.title,
     super.route,
     required super.content,
     super.themeOverride,
     Map<String, dynamic>? initialState,
+    Map<String, dynamic>? declaredState,
     this.lifecycleDef,
     this.channels,
+    this.resources,
     this.formFactorPin,
     this.permissions,
+    this.declaredVersion,
+    this.permissionProblems = const [],
+    this.events = const {},
   }) : super(
-          state: initialState != null ? {'initial': initialState} : null,
+          // The whole `state` block: `computed` and `watchers` beside
+          // `initial` (03 §3.8, §3.9).
+          state: declaredState ??
+              (initialState != null ? {'initial': initialState} : null),
           lifecycle: lifecycleDef?.toJson(),
         );
 
@@ -398,13 +461,19 @@ class PageDefinition extends core.PageConfig {
       route: props['route'] as String?,
       content: content,
       themeOverride: props['themeOverride'] as Map<String, dynamic>?,
-      initialState: definition.state?['initial'] != null
-          ? Map<String, dynamic>.from(definition.state!['initial'] as Map)
-          : null,
+      declaredState: definition.state,
       lifecycleDef: definition.effectiveLifecycle,
       channels: definition.channels,
+      resources: definition.resources,
       formFactorPin: FormFactor.pinOf(props['responsive']),
       permissions: definition.permissions,
+      declaredVersion:
+          definition.declaresVersion ? definition.dslVersion : null,
+      permissionProblems: definition.permissionProblems,
+      events: {
+        for (final key in eventKeys)
+          if (props[key] != null) key: props[key],
+      },
     );
   }
 
@@ -772,313 +841,6 @@ enum BackgroundServiceType {
 // v1.1 Definitions
 // ============================================================================
 
-/// v1.1: Permission configuration for client actions
-class PermissionsConfig {
-  /// File read permission settings
-  final FilePermissionConfig? fileRead;
-
-  /// File write permission settings
-  final FilePermissionConfig? fileWrite;
-
-  /// HTTP permission settings
-  final HttpPermissionConfig? http;
-
-  /// WebSocket permission settings: the hosts a `client.websocket` channel
-  /// may reach (`network.websocket`).
-  final HttpPermissionConfig? websocket;
-
-  /// Shell execution permission settings
-  final ShellPermissionConfig? shell;
-
-  /// Clipboard permission settings
-  final bool? clipboard;
-
-  /// Notification permission settings
-  final bool? notification;
-
-  /// System info permission settings
-  final bool? systemInfo;
-
-  /// The items a `system.info` declaration lists (`["platform", "memory"]`):
-  /// only these are handed back. Null when the declaration names no items,
-  /// which covers every item.
-  final List<String>? systemInfoItems;
-
-  PermissionsConfig({
-    this.fileRead,
-    this.fileWrite,
-    this.http,
-    this.websocket,
-    this.shell,
-    this.clipboard,
-    this.notification,
-    this.systemInfo,
-    this.systemInfoItems,
-  });
-
-  /// The declaration in effect on a page: each category the [page] declares
-  /// is the page's, and each one it leaves out is the [application]'s
-  /// (§8.4.2). Null when neither declares anything.
-  static PermissionsConfig? inEffect(
-    PermissionsConfig? application,
-    PermissionsConfig? page,
-  ) {
-    if (page == null || identical(page, application)) return application;
-    if (application == null) return page;
-    final pageInfo = page.systemInfo != null;
-    return PermissionsConfig(
-      fileRead: page.fileRead ?? application.fileRead,
-      fileWrite: page.fileWrite ?? application.fileWrite,
-      http: page.http ?? application.http,
-      websocket: page.websocket ?? application.websocket,
-      shell: page.shell ?? application.shell,
-      clipboard: page.clipboard ?? application.clipboard,
-      notification: page.notification ?? application.notification,
-      systemInfo: pageInfo ? page.systemInfo : application.systemInfo,
-      systemInfoItems:
-          pageInfo ? page.systemInfoItems : application.systemInfoItems,
-    );
-  }
-
-  /// Reads a declaration in any of its three spellings: the nested form of
-  /// the specification (`{"file": {"read": {...}}}`, §8.4.2), the dotted
-  /// category name (`"file.read"`, §8.4.1) and the short name (`fileRead`).
-  factory PermissionsConfig.fromJson(Map<String, dynamic> json) {
-    final fileRead = _category(json, 'file', 'read', 'fileRead');
-    final fileWrite = _category(json, 'file', 'write', 'fileWrite');
-    final http = _category(json, 'network', 'http', 'http');
-    final websocket = _category(json, 'network', 'websocket', 'websocket');
-    final shell = _category(json, 'system', 'exec', 'shell');
-    final info = _category(json, 'system', 'info', 'systemInfo');
-    return PermissionsConfig(
-      fileRead: fileRead is Map
-          ? FilePermissionConfig.fromJson(Map<String, dynamic>.from(fileRead))
-          : null,
-      fileWrite: fileWrite is Map
-          ? FilePermissionConfig.fromJson(Map<String, dynamic>.from(fileWrite))
-          : null,
-      http: http is Map
-          ? HttpPermissionConfig.fromJson(Map<String, dynamic>.from(http))
-          : null,
-      websocket: websocket is Map
-          ? HttpPermissionConfig.fromJson(Map<String, dynamic>.from(websocket))
-          : null,
-      shell: shell is Map
-          ? ShellPermissionConfig.fromJson(Map<String, dynamic>.from(shell))
-          : null,
-      clipboard: _declared(_category(json, 'system', 'clipboard', 'clipboard')),
-      notification:
-          _declared(_category(json, 'system', 'notification', 'notification')),
-      systemInfo: _declared(info),
-      systemInfoItems: info is List && info.isNotEmpty ? _strings(info) : null,
-    );
-  }
-
-  /// The declaration of `<group>.<name>`, whichever spelling carries it.
-  static dynamic _category(
-    Map<String, dynamic> json,
-    String group,
-    String name,
-    String shortName,
-  ) {
-    final dotted = json['$group.$name'];
-    if (dotted != null) return dotted;
-    final nested = json[group];
-    if (nested is Map && nested[name] != null) return nested[name];
-    return json[shortName];
-  }
-
-  /// Whether a category without settings of its own is declared: `true`, a
-  /// non-empty list of the items it covers, or an object.
-  static bool? _declared(dynamic value) {
-    if (value == null) return null;
-    if (value is bool) return value;
-    if (value is List) return value.isNotEmpty;
-    return value is Map;
-  }
-
-  Map<String, dynamic> toJson() {
-    return {
-      if (fileRead != null) 'file.read': fileRead!.toJson(),
-      if (fileWrite != null) 'file.write': fileWrite!.toJson(),
-      if (http != null) 'http': http!.toJson(),
-      if (websocket != null) 'network.websocket': websocket!.toJson(),
-      if (shell != null) 'shell': shell!.toJson(),
-      if (clipboard != null) 'clipboard': clipboard,
-      if (notification != null) 'notification': notification,
-      if (systemInfo != null) 'systemInfo': systemInfoItems ?? systemInfo,
-    };
-  }
-}
-
-/// File permission configuration
-class FilePermissionConfig {
-  /// Allowed paths for file access
-  final List<String>? allowedPaths;
-
-  /// Allowed file extensions
-  final List<String>? allowedExtensions;
-
-  /// Maximum file size in bytes (for write)
-  final int? maxSize;
-
-  /// Whether to require user confirmation
-  final bool? requireConfirmation;
-
-  FilePermissionConfig({
-    this.allowedPaths,
-    this.allowedExtensions,
-    this.maxSize,
-    this.requireConfirmation,
-  });
-
-  factory FilePermissionConfig.fromJson(Map<String, dynamic> json) {
-    return FilePermissionConfig(
-      allowedPaths: _strings(json['allowedPaths'] ?? json['paths']),
-      allowedExtensions:
-          _strings(json['allowedExtensions'] ?? json['extensions']),
-      maxSize: parseByteSize(json['maxSize']),
-      requireConfirmation: json['requireConfirmation'] as bool?,
-    );
-  }
-
-  /// A size in bytes from a number or from text with a unit — `"10MB"`,
-  /// `"512 KB"`, `"1.5GB"`. Units are powers of 1024; text without a unit is
-  /// bytes. Null when [value] is absent. A value that is not a size throws
-  /// a [FormatException]: a limit that cannot be read is not read as no limit.
-  static int? parseByteSize(dynamic value) {
-    if (value == null) return null;
-    if (value is num) return value.toInt();
-    if (value is! String) {
-      throw FormatException('maxSize is not a size', value);
-    }
-    final match = RegExp(r'^\s*(\d+(?:\.\d+)?)\s*([kmgt]?)(?:i?b)?\s*$',
-            caseSensitive: false)
-        .firstMatch(value);
-    if (match == null) {
-      throw FormatException('maxSize is not a size', value);
-    }
-    const powers = {'': 0, 'k': 1, 'm': 2, 'g': 3, 't': 4};
-    var bytes = double.parse(match.group(1)!);
-    for (var i = powers[match.group(2)!.toLowerCase()]!; i > 0; i--) {
-      bytes *= 1024;
-    }
-    return bytes.round();
-  }
-
-  Map<String, dynamic> toJson() {
-    return {
-      if (allowedPaths != null) 'allowedPaths': allowedPaths,
-      if (allowedExtensions != null) 'allowedExtensions': allowedExtensions,
-      if (maxSize != null) 'maxSize': maxSize,
-      if (requireConfirmation != null)
-        'requireConfirmation': requireConfirmation,
-    };
-  }
-}
-
-/// HTTP permission configuration
-class HttpPermissionConfig {
-  /// Allowed domains for HTTP requests
-  final List<String>? allowedDomains;
-
-  /// Blocked domains
-  final List<String>? blockedDomains;
-
-  /// Allowed HTTP methods
-  final List<String>? allowedMethods;
-
-  /// Whether to block localhost by default
-  final bool blockLocalhost;
-
-  HttpPermissionConfig({
-    this.allowedDomains,
-    this.blockedDomains,
-    this.allowedMethods,
-    this.blockLocalhost = true,
-  });
-
-  factory HttpPermissionConfig.fromJson(Map<String, dynamic> json) {
-    return HttpPermissionConfig(
-      allowedDomains: _strings(json['allowedDomains'] ?? json['domains']),
-      blockedDomains: _strings(json['blockedDomains']),
-      allowedMethods: _strings(json['allowedMethods'] ?? json['methods']),
-      blockLocalhost: json['blockLocalhost'] as bool? ?? true,
-    );
-  }
-
-  Map<String, dynamic> toJson() {
-    return {
-      if (allowedDomains != null) 'allowedDomains': allowedDomains,
-      if (blockedDomains != null) 'blockedDomains': blockedDomains,
-      if (allowedMethods != null) 'allowedMethods': allowedMethods,
-      'blockLocalhost': blockLocalhost,
-    };
-  }
-}
-
-/// Shell execution permission configuration
-class ShellPermissionConfig {
-  /// Allowed commands (exact match or prefix)
-  final List<String>? allowedCommands;
-
-  /// Allowed working directories
-  final List<String>? allowedWorkingDirs;
-
-  /// Maximum execution timeout in milliseconds
-  final int? timeout;
-
-  /// Whether to require user confirmation
-  final bool requireConfirmation;
-
-  /// Denied argument values (PM-13)
-  final List<String>? denyArgs;
-
-  /// Allowed argument regex patterns (PM-13)
-  final List<String>? allowArgPatterns;
-
-  ShellPermissionConfig({
-    this.allowedCommands,
-    this.allowedWorkingDirs,
-    this.timeout,
-    this.requireConfirmation = true,
-    this.denyArgs,
-    this.allowArgPatterns,
-  });
-
-  factory ShellPermissionConfig.fromJson(Map<String, dynamic> json) {
-    // Support nested args config: { "args": { "deny": [...], "allowPatterns": [...] } }
-    final argsConfig = json['args'] as Map<String, dynamic>?;
-
-    return ShellPermissionConfig(
-      allowedCommands: _strings(json['allowedCommands'] ?? json['commands']),
-      allowedWorkingDirs:
-          (json['allowedWorkingDirs'] as List<dynamic>?)?.cast<String>(),
-      timeout: json['timeout'] as int?,
-      requireConfirmation: json['requireConfirmation'] as bool? ?? true,
-      denyArgs: (argsConfig?['deny'] as List<dynamic>?)?.cast<String>() ??
-          (json['denyArgs'] as List<dynamic>?)?.cast<String>(),
-      allowArgPatterns:
-          (argsConfig?['allowPatterns'] as List<dynamic>?)?.cast<String>() ??
-              (json['allowArgPatterns'] as List<dynamic>?)?.cast<String>(),
-    );
-  }
-
-  Map<String, dynamic> toJson() {
-    return {
-      if (allowedCommands != null) 'allowedCommands': allowedCommands,
-      if (allowedWorkingDirs != null) 'allowedWorkingDirs': allowedWorkingDirs,
-      if (timeout != null) 'timeout': timeout,
-      'requireConfirmation': requireConfirmation,
-      if (denyArgs != null || allowArgPatterns != null)
-        'args': {
-          if (denyArgs != null) 'deny': denyArgs,
-          if (allowArgPatterns != null) 'allowPatterns': allowArgPatterns,
-        },
-    };
-  }
-}
-
 /// v1.1: Channel configuration for bidirectional communication
 class ChannelConfig {
   /// Channel type (watchFile, watchDirectory, systemMonitor, poll)
@@ -1106,8 +868,12 @@ class ChannelConfig {
   /// code reads [onMessage].
   Map<String, dynamic>? get onData => onMessage;
 
-  /// State path to store channel data
+  /// State path the latest payload is written to: the definition's
+  /// `binding` (08 §8.6.1).
   final String? statePath;
+
+  /// The server tool a `client.poll` calls on each tick (08 §8.6.1).
+  final String? tool;
 
   /// Whether channel is initially active (from lifecycle.autoStart or autoStart)
   final bool autoStart;
@@ -1130,42 +896,94 @@ class ChannelConfig {
     this.onConnect,
     this.onDisconnect,
     this.statePath,
+    this.tool,
     this.autoStart = false,
     this.autoDispose = false,
     this.backpressure,
     this.lifecycle,
   });
 
-  factory ChannelConfig.fromJson(Map<String, dynamic> json) {
-    // Support both flat format and lifecycle sub-object format
-    final lifecycle = json['lifecycle'] as Map<String, dynamic>?;
-    final autoStart =
-        lifecycle?['autoStart'] as bool? ?? json['autoStart'] as bool? ?? false;
-    final autoDispose = lifecycle?['autoDispose'] as bool? ??
-        json['autoDispose'] as bool? ??
-        false;
+  /// This definition with [params] in place of its own.
+  ChannelConfig withParams(Map<String, dynamic> params) => ChannelConfig(
+        type: type,
+        params: params,
+        onMessage: onMessage,
+        onError: onError,
+        onConnect: onConnect,
+        onDisconnect: onDisconnect,
+        statePath: statePath,
+        tool: tool,
+        autoStart: autoStart,
+        autoDispose: autoDispose,
+        backpressure: backpressure,
+        lifecycle: lifecycle,
+      );
 
-    // Merge lifecycle fields into params for channel_manager to read (backward compat)
-    Map<String, dynamic>? params = json['params'] as Map<String, dynamic>?;
-    if (lifecycle != null) {
-      params = {...?params, ...lifecycle};
+  /// What a permission decision about this channel is scoped to, as the
+  /// prompt of the matching action scopes it: the path of a watch, the host
+  /// of a socket. Null where the channel names no target.
+  String? get target {
+    switch (type) {
+      case 'client.watchFile':
+      case 'client.watchDirectory':
+        return params?['path'] as String?;
+      case 'client.websocket':
+        final url = params?['url'] as String?;
+        return url == null ? null : Uri.tryParse(url)?.host;
+      default:
+        return null;
     }
+  }
 
+  /// A callback slot as one action. A slot takes one action or a list of
+  /// them, and a list is a `sequence`, as every action slot of a document
+  /// reads.
+  static Map<String, dynamic>? callbackOf(Object? raw) {
+    if (raw is Map) return Map<String, dynamic>.from(raw);
+    if (raw is List) {
+      final actions = [
+        for (final entry in raw.whereType<Map>())
+          Map<String, dynamic>.from(entry),
+      ];
+      if (actions.isEmpty) return null;
+      if (actions.length == 1) return actions.first;
+      return <String, dynamic>{'type': 'sequence', 'actions': actions};
+    }
+    return null;
+  }
+
+  factory ChannelConfig.fromJson(Map<String, dynamic> json) {
+    final read = ChannelDefinition.fromJson(
+        {...json, 'type': json['type'] ?? ''});
+    final lifecycle = read.lifecycle;
+    // The lifecycle is read beside the parameters by the channel's run.
+    final params = {...?read.params, ...?lifecycle};
     return ChannelConfig(
-      type: json['type'] as String,
-      params: params,
-      // Canonical is `onMessage`. Older bundles use `onData`.
-      onMessage: (json['onMessage'] ?? json['onData']) as Map<String, dynamic>?,
-      onError: json['onError'] as Map<String, dynamic>?,
-      onConnect: json['onConnect'] as Map<String, dynamic>?,
-      onDisconnect: json['onDisconnect'] as Map<String, dynamic>?,
-      statePath: json['statePath'] as String?,
-      autoStart: autoStart,
-      autoDispose: autoDispose,
-      backpressure: json['backpressure'] as Map<String, dynamic>?,
+      type: read.type,
+      params: params.isEmpty ? null : params,
+      onMessage: callbackOf(read.onMessage),
+      onError: callbackOf(read.onError),
+      onConnect: callbackOf(read.onConnect),
+      onDisconnect: callbackOf(read.onDisconnect),
+      statePath: read.binding,
+      tool: read.tool,
+      autoStart: read.autoStart,
+      autoDispose: lifecycle?['autoDispose'] == true,
+      backpressure: read.backpressure,
       lifecycle: lifecycle,
     );
   }
+
+  /// The channels a definition declares, by name; null where it declares
+  /// none.
+  static Map<String, ChannelConfig>? mapOf(Object? channels) => channels is Map
+      ? {
+          for (final entry in channels.entries)
+            if (entry.value is Map)
+              '${entry.key}': ChannelConfig.fromJson(
+                  Map<String, dynamic>.from(entry.value as Map)),
+        }
+      : null;
 
   Map<String, dynamic> toJson() {
     return {
@@ -1175,7 +993,8 @@ class ChannelConfig {
       if (onError != null) 'onError': onError,
       if (onConnect != null) 'onConnect': onConnect,
       if (onDisconnect != null) 'onDisconnect': onDisconnect,
-      if (statePath != null) 'statePath': statePath,
+      if (statePath != null) 'binding': statePath,
+      if (tool != null) 'tool': tool,
       'autoStart': autoStart,
       'autoDispose': autoDispose,
       if (backpressure != null) 'backpressure': backpressure,
@@ -1183,7 +1002,3 @@ class ChannelConfig {
     };
   }
 }
-
-/// The strings of a declared list, or null when the list is absent.
-List<String>? _strings(dynamic value) =>
-    value is List ? value.map((item) => item.toString()).toList() : null;

@@ -8,6 +8,7 @@ import 'dart:io';
 import 'package:flutter_mcp_ui_runtime/src/channels/channel_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/models/ui_definition.dart';
 import 'package:flutter_test/flutter_test.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 void main() {
   late ChannelManager manager;
@@ -15,7 +16,8 @@ void main() {
   late Map<String, Object> errors;
 
   setUp(() {
-    manager = ChannelManager();
+    final parts = BuiltInHostParts.operations();
+    manager = ChannelManager()..capabilitiesSource = () => parts;
     connected = [];
     errors = {};
     manager.onConnect = connected.add;

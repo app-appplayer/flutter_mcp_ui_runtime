@@ -6,6 +6,9 @@ import '../widget_factory.dart';
 /// Factory for Flexible widgets
 class FlexibleWidgetFactory extends WidgetFactory {
   @override
+  bool get appliesCommonInside => true;
+
+  @override
   Widget build(Map<String, dynamic> definition, RenderContext context) {
     final properties = extractProperties(definition);
 

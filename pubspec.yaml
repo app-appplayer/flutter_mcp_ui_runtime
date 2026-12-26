@@ -1,6 +1,6 @@
 name: flutter_mcp_ui_runtime
 description: Runtime for building dynamic Flutter UIs from JSON with lifecycle management, state handling, and MCP protocol support.
-version: 0.10.1
+version: 0.11.0
 homepage: https://app-appplayer.github.io/makemind
 repository: https://github.com/app-appplayer/flutter_mcp_ui_runtime
 issue_tracker: https://github.com/app-appplayer/flutter_mcp_ui_runtime/issues
@@ -11,7 +11,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  flutter_mcp_ui_core: ^0.7.7
+  flutter_mcp_ui_core: ^0.8.0
   mcp_bundle: ^0.4.17
   provider: ^6.1.1
   collection: ^1.18.0
@@ -24,18 +24,20 @@ dependencies:
   # `data:image/svg+xml` as an ordinary `AssetRef` form (§2.5, §2.6). Web
   # included — the renderer is the same on every platform.
   flutter_svg: ^2.0.10
-  shared_preferences: ^2.2.2
-  # v1.1 dependencies
   path: ^1.9.0
-  file_picker: ^8.0.0
-  watcher: ^1.1.0
-  device_info_plus: ^10.0.0
   # Web-only interop, reached solely through conditional imports (pdfViewer,
   # voiceInput). Flutter already carries it transitively; declared because we
   # import it directly. Native builds never compile these files.
   web: ^1.0.0
 
 dev_dependencies:
+  # Test-only: the host the tests run documents under (`test/support/
+  # host_parts`) performs what a host performs — files, a chooser, watching,
+  # device facts. The library itself performs none of it.
+  file_picker: ^8.0.0
+  watcher: ^1.1.0
+  device_info_plus: ^10.0.0
+  shared_preferences: ^2.2.2
   # Test-only: lets a test state what the device-info plugin answers.
   device_info_plus_platform_interface: ^7.0.0
   # Timer-driven utilities (debounce / throttle) are tested with a fake clock:

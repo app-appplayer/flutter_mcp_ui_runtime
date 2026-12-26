@@ -684,7 +684,7 @@ void main() {
         expect(decoration?.color, const Color(0xFFFF5722));
         expect(decoration?.border?.top.color, const Color(0xFF000000));
         expect(decoration?.border?.top.width, 2);
-        expect(decoration?.borderRadius, const BorderRadius.only(
+        expect(decoration?.borderRadius?.resolve(TextDirection.ltr), const BorderRadius.only(
           topLeft: Radius.circular(10),
           topRight: Radius.circular(20),
           bottomLeft: Radius.circular(30),

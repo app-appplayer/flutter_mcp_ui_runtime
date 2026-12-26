@@ -82,9 +82,11 @@ export 'src/channels/channel_message.dart';
 export 'src/channels/channel_types/mcp_stream_channel.dart'
     show McpStreamChannel, StreamSourceResolver;
 export 'src/channels/rate_limiter.dart';
+export 'src/host/host_parts.dart';
+export 'src/host/built_in/built_in_policy.dart';
 export 'src/permissions/permission_manager.dart';
 export 'src/permissions/permission_storage.dart'
-    show PermissionStorage, PermissionDecision;
+    show PermissionStorage, PermissionDecision, DecisionStore;
 export 'src/permissions/trust_level.dart' show TrustLevel, TrustLevelManager;
 export 'src/client_actions/client_action_handler.dart';
 export 'src/client_resources/client_resource_resolver.dart';
@@ -139,6 +141,7 @@ export 'src/accessibility/live_regions.dart';
 
 // v1.2 Bundle serving exports
 export 'src/bundle/bundle_ui_adapter.dart';
+export 'src/bundle/bundle_ui_write_adapter.dart';
 export 'src/bundle/bundle_page_adapter.dart';
 export 'src/bundle/bundle_asset_provider.dart';
 

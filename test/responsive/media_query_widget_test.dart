@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_mcp_ui_runtime/src/platform/host_platform.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_mcp_ui_runtime/src/widgets/layout/media_query_factory.dart';
 import 'package:flutter_mcp_ui_runtime/src/renderer/render_context.dart';
@@ -222,24 +223,32 @@ void main() {
   // TC-011: MediaQuery — platform condition
   // ===========================================================================
   group('TC-011: MediaQuery — platform condition', () {
-    // The current MediaQueryWidgetFactory does not support 'platform'
-    // condition natively. Unknown condition keys are ignored.
-
-    testWidgets(
-        'Normal: unknown condition keys are ignored → condition passes',
-        (tester) async {
-      final definition = <String, dynamic>{
-        'type': 'mediaQuery',
-        'condition': {'platform': 'mobile', 'minWidth': 100},
-        'then': {'type': 'text', 'content': 'Rendered'},
-      };
-
-      await pumpWithSize(
-          tester, 400, 600, factory.build(definition, renderContext));
-
-      // 'platform' key is ignored by _evaluateCondition, minWidth 100 passes
-      expect(find.text('Rendered'), findsOneWidget);
-    });
+    for (final (system, asked, holds) in [
+      ('android', 'mobile', true),
+      ('android', 'android', true),
+      ('android', 'desktop', false),
+      ('ios', 'apple', true),
+      ('macos', 'apple', true),
+      ('macos', 'mobile', false),
+    ]) {
+      testWidgets('$system asked for $asked', (tester) async {
+        HostPlatform.override(name: system);
+        try {
+          await pumpWithSize(
+              tester,
+              400,
+              600,
+              factory.build(<String, dynamic>{
+                'type': 'mediaQuery',
+                'condition': {'platform': asked, 'minWidth': 100},
+                'then': {'type': 'text', 'content': 'Rendered'},
+              }, renderContext));
+          expect(find.text('Rendered'), holds ? findsOneWidget : findsNothing);
+        } finally {
+          HostPlatform.clearOverride();
+        }
+      });
+    }
 
     testWidgets(
         'Boundary: empty platform array → condition passes (no restriction)',

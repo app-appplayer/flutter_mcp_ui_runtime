@@ -10,6 +10,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_mcp_ui_runtime/src/actions/action_handler.dart';
 import 'package:flutter_mcp_ui_runtime/src/binding/binding_engine.dart';
+import 'package:flutter_mcp_ui_runtime/src/capabilities/runtime_capabilities.dart';
+import 'package:flutter_mcp_ui_runtime/src/host/host_parts.dart';
 import 'package:flutter_mcp_ui_runtime/src/renderer/render_context.dart';
 import 'package:flutter_mcp_ui_runtime/src/renderer/renderer.dart';
 import 'package:flutter_mcp_ui_runtime/src/runtime/default_widgets.dart';
@@ -17,10 +19,45 @@ import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
 import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
+import '../support/host_parts/built_in_host_parts.dart';
+
+/// A host permission part that grants or refuses what it is asked for.
+class _Permissions implements PermissionPort {
+  bool grants = false;
+  final List<List<String>> asked = [];
+  final Set<String> _granted = {};
+
+  @override
+  Listenable get changes => const AlwaysStoppedAnimation<double>(0);
+
+  @override
+  Stream<PermissionRevoked> get revocations => const Stream.empty();
+
+  @override
+  void pageOpened(HostRequest request) {}
+
+  @override
+  Future<void> request(HostRequest request, List<String> permissions) async {
+    asked.add(permissions);
+    if (grants) _granted.addAll(permissions);
+  }
+
+  @override
+  Future<void> revoke(HostRequest request, List<String> permissions) async =>
+      _granted.removeAll(permissions);
+
+  @override
+  String statusOf(String permission, PermissionScope scope) =>
+      _granted.contains(permission) ? 'granted' : 'pending';
+}
 
 void main() {
   late StateManager stateManager;
   late RenderContext context;
+
+  // The host parts the context reads: the built-in English words, unless a
+  // test swaps in a host that supplies none.
+  late RuntimeCapabilities parts;
 
   setUp(() {
     stateManager = StateManager()..initialize(<String, dynamic>{});
@@ -28,6 +65,8 @@ void main() {
     DefaultWidgets.registerAll(registry);
     final bindingEngine = BindingEngine();
     final actionHandler = ActionHandler();
+    parts = BuiltInHostParts.all();
+    actionHandler.capabilitiesSource = () => parts;
     context = RenderContext(
       renderer: Renderer(
         widgetRegistry: registry,
@@ -450,16 +489,37 @@ void main() {
               'to agree to something unstated');
     });
 
-    testWidgets('both answers reach the document', (tester) async {
+    testWidgets('the allow control asks the host, and its answer decides',
+        (tester) async {
+      final host = _Permissions();
+      parts = parts.copyWith(permissions: host);
       await pump(tester, prompt());
 
       await tester.tap(find.widgetWithText(TextButton, 'Deny'));
       await tester.pumpAndSettle();
       expect(stateManager.get('decision'), 'deny');
+      expect(host.asked, isEmpty, reason: 'declining in the widget asks nobody');
 
+      host.grants = false;
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Allow'));
+      await tester.pumpAndSettle();
+      expect(host.asked.single, ['file.read']);
+      expect(stateManager.get('decision'), 'deny',
+          reason: 'a press on a control the document drew is not consent');
+
+      host.grants = true;
       await tester.tap(find.widgetWithText(ElevatedButton, 'Allow'));
       await tester.pumpAndSettle();
       expect(stateManager.get('decision'), 'allow');
+    });
+
+    testWidgets('with no permission part nothing is granted', (tester) async {
+      parts = RuntimeCapabilities(words: parts.words);
+      await pump(tester, prompt());
+
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Allow'));
+      await tester.pumpAndSettle();
+      expect(stateManager.get('decision'), 'deny');
     });
 
     testWidgets('the banner form asks the same question', (tester) async {
@@ -467,6 +527,7 @@ void main() {
 
       expect(find.byType(MaterialBanner), findsOneWidget);
       expect(find.text('Allow file access?'), findsOneWidget);
+      parts = parts.copyWith(permissions: _Permissions()..grants = true);
 
       await tester.tap(find.widgetWithText(TextButton, 'Allow'));
       await tester.pumpAndSettle();
@@ -479,6 +540,23 @@ void main() {
       await tester.tap(find.widgetWithText(TextButton, 'Deny'));
       await tester.pumpAndSettle();
       expect(stateManager.get('decision'), 'deny');
+    });
+
+    testWidgets('with no words part the answers have no words and still work',
+        (tester) async {
+      parts = RuntimeCapabilities(permissions: _Permissions()..grants = true);
+      await pump(tester, prompt());
+
+      expect(find.text('Deny'), findsNothing);
+      expect(find.text('Allow'), findsNothing);
+
+      await tester.tap(find.byType(TextButton));
+      await tester.pumpAndSettle();
+      expect(stateManager.get('decision'), 'deny');
+
+      await tester.tap(find.byType(ElevatedButton));
+      await tester.pumpAndSettle();
+      expect(stateManager.get('decision'), 'allow');
     });
 
     testWidgets('a declared icon is drawn', (tester) async {

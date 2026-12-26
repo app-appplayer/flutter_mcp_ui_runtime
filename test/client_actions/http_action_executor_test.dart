@@ -24,6 +24,8 @@ import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../support/built_in_calls.dart';
+
 /// One request as the server saw it.
 class _Seen {
   _Seen(this.method, this.path, this.headers, this.body);
@@ -100,7 +102,7 @@ void main() {
 
   group('what cannot be requested', () {
     test('a missing url is refused, not guessed at', () async {
-      final result = await executor.request({}, context);
+      final result = await executor.requestBuiltIn({}, context);
 
       expect(result.success, isFalse);
       expect(result.error, contains('URL'));
@@ -108,7 +110,7 @@ void main() {
 
     test('an unsupported method is named in the refusal', () async {
       final result = await executor
-          .request({'url': url(), 'method': 'TRACE'}, context);
+          .requestBuiltIn({'url': url(), 'method': 'TRACE'}, context);
 
       expect(result.success, isFalse);
       expect(result.error, contains('TRACE'),
@@ -119,21 +121,21 @@ void main() {
 
     test('an unreachable host is reported rather than thrown', () async {
       final result = await executor
-          .request({'url': 'http://127.0.0.1:1/nothing'}, context);
+          .requestBuiltIn({'url': 'http://127.0.0.1:1/nothing'}, context);
 
       expect(result.success, isFalse);
       expect(result.error, contains('HTTP request failed'));
     });
 
     test('a malformed url is reported', () async {
-      final result = await executor.request({'url': ':::not a url'}, context);
+      final result = await executor.requestBuiltIn({'url': ':::not a url'}, context);
       expect(result.success, isFalse);
     });
   });
 
   group('the methods', () {
     test('GET is the default, and carries no body', () async {
-      final result = await executor.request({'url': url('/rows')}, context);
+      final result = await executor.requestBuiltIn({'url': url('/rows')}, context);
 
       expect(result.success, isTrue);
       expect(seen.single.method, 'GET');
@@ -143,7 +145,7 @@ void main() {
     });
 
     test('a lowercase method is accepted', () async {
-      await executor.request({'url': url(), 'method': 'post'}, context);
+      await executor.requestBuiltIn({'url': url(), 'method': 'post'}, context);
       expect(seen.single.method, 'POST',
           reason: 'a document writing "post" must not fall through to the '
               'unsupported-method arm');
@@ -151,7 +153,7 @@ void main() {
 
     for (final method in const ['POST', 'PUT', 'PATCH']) {
       test('$method sends its body', () async {
-        await executor.request({
+        await executor.requestBuiltIn({
           'url': url(),
           'method': method,
           'body': {'name': 'Ada'},
@@ -163,14 +165,14 @@ void main() {
     }
 
     test('DELETE is sent', () async {
-      await executor.request({'url': url(), 'method': 'DELETE'}, context);
+      await executor.requestBuiltIn({'url': url(), 'method': 'DELETE'}, context);
       expect(seen.single.method, 'DELETE');
     });
   });
 
   group('the request body', () {
     Future<void> post(dynamic body, {Map<String, dynamic>? headers}) =>
-        executor.request({
+        executor.requestBuiltIn({
           'url': url(),
           'method': 'POST',
           'body': body,
@@ -225,7 +227,7 @@ void main() {
 
   group('headers', () {
     test('declared headers reach the server', () async {
-      await executor.request({
+      await executor.requestBuiltIn({
         'url': url(),
         'headers': {'X-Tenant': 'acme', 'Authorization': 'Bearer t0ken'},
       }, context);
@@ -239,7 +241,7 @@ void main() {
 
     test('non-string header values are stringified rather than refused',
         () async {
-      await executor.request({
+      await executor.requestBuiltIn({
         'url': url(),
         'headers': {'X-Attempt': 2},
       }, context);
@@ -249,7 +251,7 @@ void main() {
 
     test('a headers value that is not a map is ignored', () async {
       final result = await executor
-          .request({'url': url(), 'headers': 'X-Tenant: acme'}, context);
+          .requestBuiltIn({'url': url(), 'headers': 'X-Tenant: acme'}, context);
 
       expect(result.success, isTrue);
     });
@@ -257,7 +259,7 @@ void main() {
 
   group('the response', () {
     test('a JSON body is decoded', () async {
-      final result = await executor.request({'url': url()}, context);
+      final result = await executor.requestBuiltIn({'url': url()}, context);
 
       final data = result.data! as Map<String, dynamic>;
       expect(data['status'], 200);
@@ -272,7 +274,7 @@ void main() {
       responseType = ContentType.text;
       responseBody = 'plain text answer';
 
-      final result = await executor.request({'url': url()}, context);
+      final result = await executor.requestBuiltIn({'url': url()}, context);
       expect((result.data! as Map)['data'], 'plain text answer');
     });
 
@@ -280,7 +282,7 @@ void main() {
         () async {
       responseBody = 'not json at all';
 
-      final result = await executor.request({'url': url()}, context);
+      final result = await executor.requestBuiltIn({'url': url()}, context);
 
       expect((result.data! as Map)['data'], 'not json at all',
           reason: 'a proxy error page served as application/json is ordinary; '
@@ -292,7 +294,7 @@ void main() {
       status = 503;
       responseBody = jsonEncode({'message': 'maintenance'});
 
-      final result = await executor.request({'url': url()}, context);
+      final result = await executor.requestBuiltIn({'url': url()}, context);
 
       expect(result.success, isTrue,
           reason: 'the request itself succeeded — the document decides what a '
@@ -311,7 +313,7 @@ void main() {
       responseBytes = [0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe];
 
       final result = await executor
-          .request({'url': url(), 'responseType': 'base64'}, context);
+          .requestBuiltIn({'url': url(), 'responseType': 'base64'}, context);
 
       expect(result.success, isTrue);
       final data = (result.data! as Map)['data'] as String;
@@ -321,7 +323,7 @@ void main() {
 
     test('base64 applies under a JSON content type too', () async {
       final result = await executor
-          .request({'url': url(), 'responseType': 'base64'}, context);
+          .requestBuiltIn({'url': url(), 'responseType': 'base64'}, context);
 
       final data = (result.data! as Map)['data'] as String;
       expect(jsonDecode(utf8.decode(base64Decode(data))), {'ok': true, 'rows': 3});
@@ -329,7 +331,7 @@ void main() {
 
     test('text keeps a JSON body as its text', () async {
       final result = await executor
-          .request({'url': url(), 'responseType': 'text'}, context);
+          .requestBuiltIn({'url': url(), 'responseType': 'text'}, context);
 
       expect((result.data! as Map)['data'], jsonEncode({'ok': true, 'rows': 3}));
     });
@@ -338,14 +340,14 @@ void main() {
       responseType = ContentType.text;
 
       final result = await executor
-          .request({'url': url(), 'responseType': 'json'}, context);
+          .requestBuiltIn({'url': url(), 'responseType': 'json'}, context);
 
       expect((result.data! as Map)['data'], {'ok': true, 'rows': 3});
     });
 
     test('an unknown responseType falls back to the content type', () async {
       final result = await executor
-          .request({'url': url(), 'responseType': 'stream'}, context);
+          .requestBuiltIn({'url': url(), 'responseType': 'stream'}, context);
 
       expect((result.data! as Map)['data'], {'ok': true, 'rows': 3});
     });
@@ -358,7 +360,7 @@ void main() {
       addTearDown(() => silent.close(force: true));
       silent.listen((request) {/* never responds */});
 
-      final result = await executor.request({
+      final result = await executor.requestBuiltIn({
         'url': 'http://127.0.0.1:${silent.port}/slow',
         'timeout': 50,
       }, context);

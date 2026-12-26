@@ -9,6 +9,8 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+
+import '../support/built_in_calls.dart';
 import 'package:flutter_mcp_ui_runtime/src/client_resources/client_resource_resolver.dart';
 
 void main() {
@@ -17,7 +19,7 @@ void main() {
 
   setUp(() async {
     workspace = await Directory.systemTemp.createTemp('mcp_ws_');
-    resolver = ClientResourceResolver()..setWorkingDirectory(workspace.path);
+    resolver = builtInResolver()..setWorkingDirectory(workspace.path);
     // `init()` is what discovers the temp / cache directories; without it the
     // temp scheme reports "not available" rather than writing somewhere
     // arbitrary, which is the right refusal but not what these exercise.

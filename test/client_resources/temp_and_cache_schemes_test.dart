@@ -13,6 +13,8 @@ import 'dart:typed_data';
 import 'package:flutter_mcp_ui_runtime/src/client_resources/client_resource_resolver.dart';
 import 'package:flutter_mcp_ui_runtime/src/platform/host_platform.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../support/built_in_calls.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -24,7 +26,7 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     workspace = await Directory.systemTemp.createTemp('mcp_ws_');
-    resolver = ClientResourceResolver()..setWorkingDirectory(workspace.path);
+    resolver = builtInResolver()..setWorkingDirectory(workspace.path);
     await resolver.init();
   });
 
@@ -46,7 +48,7 @@ void main() {
       expect(read.content, 'token-1');
       expect(read.type, 'cache');
 
-      final second = ClientResourceResolver();
+      final second = builtInResolver();
       await second.init();
       expect((await second.resolve('client://cache/session')).content, 'token-1',
           reason: 'the cache is what a document keeps across screens; a copy '
@@ -88,7 +90,7 @@ void main() {
     });
 
     test('an uninitialised resolver initialises itself on first use', () async {
-      final fresh = ClientResourceResolver();
+      final fresh = builtInResolver();
 
       final written = await fresh.write('client://cache/lazy', 'x');
       expect(written.success, isTrue,
@@ -128,22 +130,28 @@ void main() {
       expect(written.error, startsWith('Path traversal not allowed'));
     });
 
-    test('a nested name is reduced to its last segment', () async {
+    test('a nested name keeps its directories under the scratch root',
+        () async {
       final written =
           await resolver.write('client://temp/reports/june.txt', 'hello');
       expect(written.success, isTrue);
+      final other =
+          await resolver.write('client://temp/drafts/june.txt', 'draft');
+      expect(other.success, isTrue);
       addTearDown(() {
-        final file = File(written.path!);
-        if (file.existsSync()) file.deleteSync();
+        for (final path in [written.path!, other.path!]) {
+          final directory = File(path).parent;
+          if (directory.existsSync()) directory.deleteSync(recursive: true);
+        }
       });
 
-      expect(written.path, contains('mcp_june.txt'),
-          reason: 'a temp name is a name, not a path — the leading segments '
-              'are dropped rather than creating directories in temp');
+      expect(written.path, endsWith('mcp_reports/june.txt'));
       expect((await resolver.resolve('client://temp/reports/june.txt')).content,
           'hello',
-          reason: 'reading has to sanitise the same way, or a document cannot '
-              'read back what it just wrote');
+          reason: 'two names are two files: the write of one must not be read '
+              'back under the other');
+      expect((await resolver.resolve('client://temp/drafts/june.txt')).content,
+          'draft');
     });
 
     test('reading a temp file that was never written is a miss', () async {
@@ -154,9 +162,9 @@ void main() {
     });
 
     test('with no temp directory discovered the scheme refuses', () async {
-      // `init()` is what discovers it; a resolver that skipped init has no
-      // directory, and writing "somewhere" would be worse than refusing.
-      final uninitialised = ClientResourceResolver();
+      // The host names the directory; a resolver given none has nowhere to
+      // write, and writing "somewhere" would be worse than refusing.
+      final uninitialised = builtInResolver()..tempDirectory = null;
 
       expect((await uninitialised.write('client://temp/a.txt', 'x')).error,
           contains('Temp directory not available'));
@@ -188,7 +196,7 @@ void main() {
     });
 
     test('workspace access with no working directory refuses', () async {
-      final noWorkspace = ClientResourceResolver();
+      final noWorkspace = builtInResolver();
       await noWorkspace.init();
 
       expect((await noWorkspace.resolve('client://workspace/a.txt')).error,
@@ -214,7 +222,7 @@ void main() {
   });
   group('a resolver nobody initialised', () {
     test('reads and writes the cache anyway', () async {
-      final lazy = ClientResourceResolver();
+      final lazy = builtInResolver();
 
       final written = await lazy.write('client://cache/token', 'abc');
       expect(written.success, isTrue,
@@ -232,7 +240,7 @@ void main() {
       SharedPreferences.setMockInitialValues(<String, Object>{
         'mcp_client_cache_stale': 'from a previous session',
       });
-      final lazy = ClientResourceResolver();
+      final lazy = builtInResolver();
 
       expect(await lazy.deleteCache('stale'), isTrue,
           reason: 'a host clearing one key at startup should not have to '
@@ -241,10 +249,9 @@ void main() {
     });
 
     test('clears without an explicit init', () async {
-      SharedPreferences.setMockInitialValues(<String, Object>{
-        'mcp_client_cache_a': '1',
-      });
-      final lazy = ClientResourceResolver();
+      // A previous session wrote it: another resolver over the same store.
+      await builtInResolver().write('client://cache/a', '1');
+      final lazy = builtInResolver();
 
       await lazy.clearCache();
 
@@ -254,7 +261,7 @@ void main() {
     });
 
     test('clears the cache anyway, leaving other keys alone', () async {
-      final lazy = ClientResourceResolver();
+      final lazy = builtInResolver();
       await lazy.write('client://cache/a', '1');
       await lazy.write('client://cache/b', '2');
 
@@ -411,7 +418,7 @@ void main() {
       SharedPreferences.setMockInitialValues(<String, Object>{
         'mcp_client_cache_oversized': 'x' * (ResourceSizeLimits.cacheMaxBytes + 1),
       });
-      final fresh = ClientResourceResolver();
+      final fresh = builtInResolver();
       await fresh.init();
 
       final read = await fresh.resolve('client://cache/oversized');
@@ -425,7 +432,7 @@ void main() {
         'mcp_client_cache_seeded': 'from a previous session',
       });
       // No `init()` — the read is the first thing this resolver does.
-      final lazy = ClientResourceResolver();
+      final lazy = builtInResolver();
 
       final read = await lazy.resolve('client://cache/seeded');
 

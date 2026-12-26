@@ -22,6 +22,8 @@ import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../support/built_in_calls.dart';
+
 void main() {
   late FileActionExecutor executor;
   late RenderContext context;
@@ -50,7 +52,7 @@ void main() {
 
   test('reading a file is refused by name', () async {
     final result =
-        await executor.readFile(const {'path': '/tmp/a.txt'}, context);
+        await executor.readFileBuiltIn(const {'path': '/tmp/a.txt'}, context);
 
     expect(result.success, isFalse);
     expect(result.error, contains('not supported on web'),
@@ -61,7 +63,7 @@ void main() {
 
   test('writing a file is refused by name', () async {
     final result = await executor
-        .writeFile(const {'path': '/tmp/a.txt', 'content': 'x'}, context);
+        .writeFileBuiltIn(const {'path': '/tmp/a.txt', 'content': 'x'}, context);
 
     expect(result.success, isFalse);
     expect(result.error, contains('not supported on web'));
@@ -69,7 +71,7 @@ void main() {
   });
 
   test('listing a directory is refused by name', () async {
-    final result = await executor.listFiles(const {'path': '/tmp'}, context);
+    final result = await executor.listFilesBuiltIn(const {'path': '/tmp'}, context);
 
     expect(result.success, isFalse);
     expect(result.error, contains('not supported on web'));

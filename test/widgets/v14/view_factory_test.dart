@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../support/built_in_calls.dart';
 import 'package:flutter_mcp_ui_runtime/src/actions/action_handler.dart';
 import 'package:flutter_mcp_ui_runtime/src/binding/binding_engine.dart';
 import 'package:flutter_mcp_ui_runtime/src/renderer/render_context.dart';
@@ -537,13 +539,13 @@ void remainingOriginAxesTests() {
 
     test('two origins do not share a storage key space', () async {
       final exec = StorageActionExecutor();
-      Future<void> set(String conn, Object v) => exec.execute(
+      Future<void> set(String conn, Object v) => exec.executeBuiltIn(
             'client.storage.set',
             <String, dynamic>{'key': 'config', 'value': v},
             scoped(conn),
           );
       Future<Object?> get(String? conn) async {
-        final r = await exec.execute('client.storage.get',
+        final r = await exec.executeBuiltIn('client.storage.get',
             <String, dynamic>{'key': 'config'}, scoped(conn));
         return (r.data as Map<String, dynamic>)['value'];
       }
@@ -560,9 +562,9 @@ void remainingOriginAxesTests() {
 
     test('the app\'s own storage keys are unchanged', () async {
       final exec = StorageActionExecutor();
-      await exec.execute('client.storage.set',
+      await exec.executeBuiltIn('client.storage.set',
           <String, dynamic>{'key': 'k', 'value': 1}, scoped(null));
-      final r = await exec.execute(
+      final r = await exec.executeBuiltIn(
           'client.storage.get', <String, dynamic>{'key': 'k'}, scoped(null));
       expect((r.data as Map<String, dynamic>)['value'], 1);
     });

@@ -7,6 +7,9 @@ import '../widget_factory.dart';
 /// Defers loading of content until it becomes visible, showing a placeholder
 class LazyWidgetFactory extends WidgetFactory {
   @override
+  bool get appliesCommonInside => true;
+
+  @override
   Widget build(Map<String, dynamic> definition, RenderContext context) {
     final properties = extractProperties(definition);
 

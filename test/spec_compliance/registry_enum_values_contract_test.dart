@@ -47,7 +47,7 @@ class _Enum {
 
 List<_Enum> _registryEnums() {
   final dir = Directory(
-      p.join(_repoRoot(), 'specs', 'mcp_ui_dsl', 'spec', '1.4', 'widgets'));
+      p.join(_repoRoot(), 'specs', 'mcp_ui_dsl', 'spec', '1.5', 'widgets'));
   final out = <_Enum>[];
   for (final f in dir.listSync(recursive: true)) {
     if (f is! File || !f.path.endsWith('.yaml')) continue;

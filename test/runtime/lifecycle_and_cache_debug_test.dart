@@ -10,6 +10,7 @@ import 'package:flutter_mcp_ui_runtime/src/runtime/cache_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/runtime/lifecycle_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 /// Records what the lifecycle manager dispatches, standing in for the real
 /// `ActionHandler` the engine wires.
@@ -21,6 +22,13 @@ class _RecordingActionHandler {
     executed.add(action);
     if (throwOnExecute) throw StateError('handler broke');
   }
+}
+
+/// A manager that keeps its state through the stock storage part, as a host
+/// that installs the stock parts has it.
+CacheManager _cache() {
+  final storage = BuiltInStoragePort();
+  return CacheManager(enableDebugMode: true)..storageSource = () => storage;
 }
 
 void main() {
@@ -244,7 +252,7 @@ void main() {
 
     setUp(() {
       SharedPreferences.setMockInitialValues(<String, Object>{});
-      cache = CacheManager(enableDebugMode: true);
+      cache = _cache();
     });
 
     CachedApp app({
@@ -309,7 +317,7 @@ void main() {
         () async {
       await cache.cacheState('example.com:jobs', <String, dynamic>{'tab': 2});
 
-      final fresh = CacheManager(enableDebugMode: true);
+      final fresh = _cache();
       await fresh.loadPersistedState('example.com:jobs');
 
       expect(fresh.getCachedState('example.com:jobs'), {'tab': 2},
@@ -321,7 +329,7 @@ void main() {
       cache.defaultPolicy = const CachePolicy(persistent: false);
       await cache.cacheState('example.com:jobs', <String, dynamic>{'tab': 2});
 
-      final fresh = CacheManager(enableDebugMode: true);
+      final fresh = _cache();
       await fresh.loadPersistedState('example.com:jobs');
 
       expect(cache.getCachedState('example.com:jobs'), {'tab': 2});
@@ -381,7 +389,7 @@ void main() {
       expect(cache.getCachedState('example.com:jobs'), isNull);
       expect(cache.getCachedResource('ui://rows'), isNotNull);
 
-      final fresh = CacheManager(enableDebugMode: true);
+      final fresh = _cache();
       await fresh.loadPersistedState('example.com:jobs');
       expect(fresh.getCachedState('example.com:jobs'), isNull,
           reason: 'clearing an app has to reach the persisted copy too, or a '

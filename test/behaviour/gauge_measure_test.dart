@@ -15,6 +15,7 @@ import 'package:flutter_mcp_ui_runtime/flutter_mcp_ui_runtime.dart';
 import 'package:flutter_mcp_ui_runtime/src/widgets/advanced/gauge_factory.dart';
 
 import 'painted_probe.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 Future<ByteData> _pixels(CustomPainter painter, Size size) async {
   final recorder = ui.PictureRecorder();
@@ -199,8 +200,9 @@ void main() {
 
   group('measure keys', () {
     Future<MCPUIRuntime> render(WidgetTester tester, Map<String, dynamic> gauge,
-        {Map<String, dynamic>? state}) async {
+        {Map<String, dynamic>? state, bool words = false}) async {
       final runtime = MCPUIRuntime();
+      if (words) runtime.engine.capabilities = BuiltInHostParts.all();
       await runtime.initialize({
         'type': 'page',
         if (state != null)
@@ -245,12 +247,17 @@ void main() {
       expect(find.text('—'), findsOneWidget);
       expect(_painterIn(tester).showValue, isFalse);
       r.destroy();
-      r = await render(tester, {
+      const staleGauge = {
         'value': 50,
         'timestamp': '2000-01-01T00:00:00Z',
         'staleAfter': 30,
-      });
+      };
+      r = await render(tester, staleGauge, words: true);
       expect(find.text('stale'), findsOneWidget);
+      r.destroy();
+      // The mark is the host's word (spec 12 §12.11); with none it is absent.
+      r = await render(tester, staleGauge);
+      expect(find.text('stale'), findsNothing);
       r.destroy();
     });
 

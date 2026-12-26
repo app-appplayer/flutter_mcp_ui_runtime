@@ -259,6 +259,28 @@ void main() {
       expect(dismissed, isFalse);
       expect(find.text('Persistent'), findsOneWidget);
     });
+
+    testWidgets('the dismiss control is named only by the words it is given',
+        (tester) async {
+      var dismissed = 0;
+      Widget region({String? label}) => MaterialApp(
+            home: Scaffold(
+              body: StatusLiveRegion(
+                message: 'Saved',
+                onDismiss: () => dismissed++,
+                dismissLabel: label,
+              ),
+            ),
+          );
+
+      await tester.pumpWidget(region());
+      expect(find.byType(Tooltip), findsNothing);
+      await tester.tap(find.byIcon(Icons.close));
+      expect(dismissed, 1);
+
+      await tester.pumpWidget(region(label: 'Dismiss'));
+      expect(find.byTooltip('Dismiss'), findsOneWidget);
+    });
   });
 
     testWidgets('each type has its own colours', (tester) async {
@@ -431,6 +453,31 @@ void main() {
               'announce; leaving the timer running would keep reading out the '
               'last known one');
     });
+
+    testWidgets('an indeterminate bar reads the loading word it was given, '
+        'and nothing with none', (tester) async {
+      String? valueOf() => tester
+          .widget<Semantics>(find
+              .ancestor(
+                  of: find.byType(LinearProgressIndicator),
+                  matching: find.byType(Semantics))
+              .first)
+          .properties
+          .value;
+
+      await tester.pumpWidget(const MaterialApp(
+        home: Scaffold(body: AccessibleProgressIndicator()),
+      ));
+      expect(valueOf(), isNull,
+          reason: 'the runtime carries no words of its own');
+
+      // The caller supplies the host's word for `a11y.loading` (12 §12.11).
+      await tester.pumpWidget(const MaterialApp(
+        home: Scaffold(
+            body: AccessibleProgressIndicator(loadingLabel: 'Loading')),
+      ));
+      expect(valueOf(), 'Loading');
+    });
   });
 
   group('AccessibleFormField', () {
@@ -457,9 +504,10 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Not an email address'), findsOneWidget);
-      expect(heard, ['Error: Not an email address'],
+      expect(heard, ['Not an email address'],
           reason: 'an error shown only in red text is invisible to a screen '
-              'reader — the assertive region is how it is heard');
+              'reader — the assertive region is how it is heard; with no '
+              '`errorLabel` the error text is announced alone');
     });
 
     testWidgets('and the fix is announced too, once the value is valid',
@@ -475,6 +523,9 @@ void main() {
           body: AccessibleFormField(
             fieldId: 'email',
             label: 'Email',
+            errorClearedLabel: 'Error cleared',
+            // The host's word for `a11y.error` (12 §12.11).
+            errorLabel: 'Error',
             validator: (value) =>
                 (value ?? '').contains('@') ? null : 'Not an email address',
           ),

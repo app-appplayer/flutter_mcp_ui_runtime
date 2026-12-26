@@ -16,17 +16,24 @@ import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
 import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_mcp_ui_runtime/src/capabilities/runtime_capabilities.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 void main() {
   late StateManager stateManager;
   late RenderContext context;
 
+  // The host parts the widgets read; none unless a test installs them
+  // (spec 12 §12.11: the words are the host's).
+  RuntimeCapabilities parts = RuntimeCapabilities.none;
+
   setUp(() {
+    parts = RuntimeCapabilities.none;
     stateManager = StateManager()..initialize(<String, dynamic>{});
     final registry = WidgetRegistry();
     DefaultWidgets.registerAll(registry);
     final bindingEngine = BindingEngine();
-    final actionHandler = ActionHandler();
+    final actionHandler = ActionHandler()..capabilitiesSource = () => parts;
     context = RenderContext(
       renderer: Renderer(
         widgetRegistry: registry,
@@ -462,21 +469,40 @@ void main() {
         ],
       });
 
-      expect(tester.widget<Text>(find.text('Delete')).style!.color, isNotNull,
+      Color drawn(String label) => tester
+          .widget<RichText>(find.descendant(
+              of: find.text(label), matching: find.byType(RichText)))
+          .text
+          .style!
+          .color!;
+      expect(drawn('Delete'), isNot(drawn('Keep')),
           reason: 'the destructive action has to look different from the one '
               'beside it, or the safe tap and the dangerous one read alike');
       expect(tester.widget<Text>(find.text('Keep')).style!.fontWeight,
           FontWeight.bold);
     });
 
-    testWidgets('an action with no label falls back rather than blanking',
+    testWidgets('an action with no label takes the host\'s word',
         (tester) async {
+      parts = BuiltInHostParts.all();
       await pump(tester, <String, dynamic>{
         'type': 'alertDialog',
         'actions': <dynamic>[<String, dynamic>{}],
       });
 
       expect(find.text('OK'), findsOneWidget);
+    });
+
+    testWidgets('an action with no label and no words part is unnamed',
+        (tester) async {
+      await pump(tester, <String, dynamic>{
+        'type': 'alertDialog',
+        'actions': <dynamic>[<String, dynamic>{}],
+      });
+
+      expect(find.text('OK'), findsNothing);
+      expect(find.byType(TextButton), findsOneWidget,
+          reason: 'the control keeps its function without a word');
     });
 
     testWidgets('title and content may be widgets', (tester) async {
@@ -555,7 +581,7 @@ void main() {
       await pump(tester, <String, dynamic>{
         'type': 'alertDialog',
         'title': 'Report',
-        'shape': <String, dynamic>{'type': 'stadium'},
+        'shape': <String, dynamic>{'type': 'no such shape'},
         'clipBehavior': 'antiAliasWithSaveLayer',
       });
       final dialog = tester.widget<AlertDialog>(find.byType(AlertDialog));
@@ -628,6 +654,7 @@ void main() {
     });
 
     testWidgets('an alert action with no label reads OK', (tester) async {
+      parts = BuiltInHostParts.all();
       await pump(tester, <String, dynamic>{
         'type': 'dialog',
         'dialogType': 'alert',

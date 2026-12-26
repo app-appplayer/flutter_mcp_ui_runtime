@@ -1,3 +1,5 @@
+import 'dart:async' show scheduleMicrotask;
+
 import 'package:flutter/material.dart';
 
 import '../../renderer/render_context.dart';
@@ -28,7 +30,7 @@ class BannerWidgetFactory extends WidgetFactory {
     // severity palette can adapt to light / dark mode. Severity styling
     // previously used hardcoded Material-2 pastels that looked foreign
     // against dark chrome.
-    Widget banner = Builder(
+    Widget draw(VoidCallback? close) => Builder(
       builder: (bctx) {
         final severityStyle = _getSeverityStyle(severity, bctx);
         final actionWidgets = <Widget>[];
@@ -38,7 +40,8 @@ class BannerWidgetFactory extends WidgetFactory {
               final label = actionDef['label'] != null
                   ? context.resolve<String>(actionDef['label'])
                   : '';
-              final clickAction = actionDef['click'] as Map<String, dynamic>?;
+              final clickAction =
+                  actionOf(actionDef['onTap'] ?? actionDef['click'], context);
               actionWidgets.add(
                 TextButton(
                   style: TextButton.styleFrom(
@@ -58,8 +61,8 @@ class BannerWidgetFactory extends WidgetFactory {
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           decoration: BoxDecoration(
             color: severityStyle.backgroundColor,
-            border: Border(
-              left: BorderSide(color: severityStyle.accentColor, width: 4),
+            border: BorderDirectional(
+              start: BorderSide(color: severityStyle.accentColor, width: 4),
             ),
           ),
           child: Row(
@@ -75,13 +78,32 @@ class BannerWidgetFactory extends WidgetFactory {
                 ),
               ),
               if (actionWidgets.isNotEmpty) ...actionWidgets,
+              if (close != null)
+                IconButton(
+                  icon: const Icon(Icons.close, size: 20),
+                  color: severityStyle.foregroundColor,
+                  tooltip: context.wordOrNull('action.close'),
+                  onPressed: close,
+                ),
             ],
           ),
         );
       },
     );
 
-    return applyCommonWrappers(banner, properties, context);
+    final onClose = actionOf(properties['onClose'], context);
+    return applyCommonWrappers(
+      onClose == null
+          ? draw(null)
+          : _ClosableBanner(
+              draw: draw,
+              onClose: () => context.actionHandler.execute(onClose, context),
+              isHidden: () =>
+                  boolOf(properties['visible'], context) == false,
+            ),
+      properties,
+      context,
+    );
   }
 
   /// Build severity palette from the active theme. `error` / `info` map to
@@ -128,6 +150,47 @@ class BannerWidgetFactory extends WidgetFactory {
         );
     }
   }
+}
+
+/// A banner with a close control: pressing it takes the banner away.
+class _ClosableBanner extends StatefulWidget {
+  const _ClosableBanner({
+    required this.draw,
+    required this.onClose,
+    required this.isHidden,
+  });
+
+  final Widget Function(VoidCallback? close) draw;
+  final VoidCallback onClose;
+
+  /// Whether `visible` is false now. A banner hidden by the document is
+  /// taken off the tree rather than redrawn.
+  final bool Function() isHidden;
+
+  @override
+  State<_ClosableBanner> createState() => _ClosableBannerState();
+}
+
+class _ClosableBannerState extends State<_ClosableBanner> {
+  bool _closed = false;
+
+  @override
+  void dispose() {
+    if (!_closed && widget.isHidden()) {
+      final onClose = widget.onClose;
+      // State may not change while the tree is being taken down.
+      scheduleMicrotask(onClose);
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => _closed
+      ? const SizedBox.shrink()
+      : widget.draw(() {
+          setState(() => _closed = true);
+          widget.onClose();
+        });
 }
 
 class _SeverityStyle {

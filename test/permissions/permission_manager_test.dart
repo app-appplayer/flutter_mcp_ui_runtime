@@ -30,7 +30,8 @@ void main() {
         clipboard: true,
         notification: true,
         systemInfo: true,
-      ));
+      ))
+        ..trustLevel = TrustLevel.elevated;
       await manager.init();
     });
 
@@ -59,10 +60,9 @@ void main() {
 
     group('TC-028: Conditional UI based on permission status', () {
       test('TC-028 Normal: getPermissionStatus returns granted for configured', () async {
-        // Store a grant decision first
         final result = await manager.getPermissionStatus('file.read');
-        // Since no stored decision, should be 'pending'
-        expect(result, 'pending');
+        // Declared, and nothing asks for consent.
+        expect(result, 'granted');
       });
     });
 
@@ -180,15 +180,22 @@ void main() {
         clipboard: true,
         notification: true,
         systemInfo: true,
-      ));
+      ))
+        ..trustLevel = TrustLevel.elevated;
       await manager.init();
     });
 
     group('TC-033: Permission expired handling', () {
-      test('TC-033 Normal: expired permission returns pending status', () async {
-        // getPermissionStatus returns 'pending' when no stored decision
+      test('TC-033 Normal: expired permission answers nothing', () async {
+        await PermissionStorage().storeDecision(
+            'file.read',
+            null,
+            PermissionDecision.deny(
+                remember: true, expiresIn: const Duration(days: -1)));
+        // An answer that ran out answers nothing: the category is declared
+        // and asks for no consent.
         final status = await manager.getPermissionStatus('file.read');
-        expect(status, 'pending');
+        expect(status, 'granted');
       });
 
       test('TC-033 Boundary: disabled manager returns granted for any permission', () async {
@@ -444,7 +451,8 @@ void main() {
           allowedPaths: ['/home/user'],
           requireConfirmation: false,
         ),
-      ));
+      ))
+        ..trustLevel = TrustLevel.elevated;
       await manager.init();
     });
 
@@ -455,9 +463,9 @@ void main() {
     });
 
     test('TC-029 Boundary: onDenied not configured - denial handled silently', () async {
-      // Without a stored decision, status is pending (no callback fires)
+      // Declared, and nothing asks for consent.
       final status = await manager.getPermissionStatus('file.read');
-      expect(status, 'pending');
+      expect(status, 'granted');
     });
 
     test('TC-029 Error: revokePermission stores revoked marker', () async {
@@ -676,7 +684,10 @@ void main() {
 
     setUp(() async {
       SharedPreferences.setMockInitialValues({});
-      mgr = PermissionManager(PermissionsConfig(clipboard: true));
+      mgr = PermissionManager(PermissionsConfig(
+        fileRead: FilePermissionConfig(allowedPaths: ['/home/user']),
+      ))
+        ..trustLevel = TrustLevel.elevated;
       await mgr.init();
     });
 
@@ -686,10 +697,10 @@ void main() {
       expect(status, 'revoked');
     });
 
-    test('Boundary: revoke non-existent permission is a no-op marker', () async {
+    test('Boundary: a name that is no category stays unavailable', () async {
       await mgr.revokePermission('nonexistent.perm');
       final status = await mgr.getPermissionStatus('nonexistent.perm');
-      expect(status, 'revoked');
+      expect(status, 'unavailable');
     });
   });
 
@@ -777,13 +788,21 @@ void main() {
           requireConfirmation: false,
         ),
         clipboard: true,
-      ));
+      ))
+        ..trustLevel = TrustLevel.elevated;
       await mgr.init();
     });
 
-    test('Normal: pending for permission with no stored decision', () async {
-      final status = await mgr.getPermissionStatus('file.read');
-      expect(status, 'pending');
+    test('Normal: pending where consent is asked for and not given', () async {
+      final asks = PermissionManager(PermissionsConfig(
+        fileRead: FilePermissionConfig(
+          allowedPaths: ['/home/user'],
+          requireConfirmation: true,
+        ),
+      ))
+        ..trustLevel = TrustLevel.elevated;
+      expect(await asks.getPermissionStatus('file.read'), 'pending');
+      expect(await mgr.getPermissionStatus('file.read'), 'granted');
     });
 
     test('Normal: revoked after revokePermission', () async {

@@ -134,7 +134,7 @@ class LinearLayoutFactory extends WidgetFactory {
     final padding = properties['padding'];
     if (padding != null) {
       widget = Padding(
-        padding: parseEdgeInsets(padding) ?? EdgeInsets.zero,
+        padding: parseInsets(padding) ?? EdgeInsets.zero,
         child: widget,
       );
     }

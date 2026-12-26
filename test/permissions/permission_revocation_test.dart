@@ -25,7 +25,10 @@ import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
 import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../support/prefs_decision_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
@@ -65,6 +68,8 @@ void main() {
     test('is denied once the user refuses it', () async {
       await PermissionStorage().storeDecision(
           'file.write', null, PermissionDecision.deny(remember: true));
+      // The next session: what it holds is what the store kept.
+      PermissionStorage.store = PrefsDecisionStore();
       final next = PermissionManager(PermissionsConfig.fromJson({
         'file.write': {
           'allowedPaths': ['/data'],
@@ -171,7 +176,9 @@ void main() {
       }))
         ..trustLevel = TrustLevel.full;
       await manager.ready;
-      expect(manager.statusOf('file.read'), 'granted');
+      expect(
+          await manager.holdsGrant('client.readFile', {'path': '/data/a.txt'}),
+          isTrue);
 
       await manager.revokePermission('file.read');
 
@@ -195,7 +202,8 @@ void main() {
     test('is announced by the name of the permission', () async {
       final manager = PermissionManager(null);
       final announced = <String>[];
-      final listening = manager.revocations.listen(announced.add);
+      final listening = manager.revocations
+          .listen((revoked) => announced.add(revoked.permission));
       addTearDown(listening.cancel);
       await manager.revokePermission('fileRead');
       expect(announced, ['file.read']);
@@ -206,7 +214,8 @@ void main() {
       addTearDown(() => tmp.deleteSync(recursive: true));
       final watched = File('${tmp.path}/a.txt')..writeAsStringSync('a');
 
-      final channels = ChannelManager();
+      final parts = BuiltInHostParts.operations();
+      final channels = ChannelManager()..capabilitiesSource = () => parts;
       final stopped = <String>[];
       channels.onDisconnect = stopped.add;
       await channels.initChannel(
@@ -225,7 +234,8 @@ void main() {
           ));
       addTearDown(channels.dispose);
 
-      await channels.stopChannelsRequiring(ClientPermissions.fileRead);
+      channels.runs
+          .endRevoked(const PermissionRevoked(ClientPermissions.fileRead));
 
       expect(stopped, ['watch']);
       expect(channels.getChannelState('watch'), ChannelState.disconnected);
@@ -253,8 +263,9 @@ void main() {
     final errors = <String>[];
     channels.onError = (id, error) => errors.add('$error');
     manager.trustLevel = TrustLevel.full;
-    channels.startRefusal =
-        (config, page, surface) => manager.admitChannel(config, page: page);
+    final parts =
+        BuiltInPolicy(manager: manager).over(BuiltInHostParts.operations());
+    channels.capabilitiesSource = () => parts;
     await channels.initChannel(
         'watch',
         ChannelConfig(
@@ -265,13 +276,14 @@ void main() {
 
     expect(channels.getChannelState('watch'), ChannelState.disconnected);
     expect(errors.single, startsWith('PERMISSION_DENIED'));
-    expect((await channels.admit('watch'))?.code, 'PERMISSION_DENIED');
+    expect((await channels.startChannel('watch'))?.code, 'PERMISSION_DENIED');
   });
 
-  RenderContext headless() {
+  RenderContext headless(BuiltInPolicy policy) {
     final state = StateManager()..initialize(<String, dynamic>{});
     final bindings = BindingEngine();
-    final actions = ActionHandler();
+    final parts = BuiltInHostParts.all(policy: policy);
+    final actions = ActionHandler()..capabilitiesSource = () => parts;
     addTearDown(bindings.dispose);
     return RenderContext(
       renderer: Renderer(
@@ -296,7 +308,7 @@ void main() {
         },
       },
     }));
-    handler.permissionManager.trustLevel = TrustLevel.full;
+    final policy = BuiltInPolicy()..manager.trustLevel = TrustLevel.full;
 
     final running = handler.execute({
       'type': 'client.exec',
@@ -304,9 +316,9 @@ void main() {
         'command': 'sleep',
         'args': ['1'],
       },
-    }, headless());
+    }, headless(policy));
     await Future<void>.delayed(const Duration(milliseconds: 150));
-    await handler.permissionManager.revokePermission('system.exec');
+    await policy.manager.revokePermission('system.exec');
 
     final asked = Stopwatch()..start();
     final result = await running;
@@ -329,15 +341,16 @@ void main() {
     tearDown(() => tmp.deleteSync(recursive: true));
 
     Future<void> settle(WidgetTester tester) async {
-      for (var i = 0; i < 10; i++) {
+      for (var i = 0; i < 40; i++) {
         await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)));
+            () => Future<void>.delayed(const Duration(milliseconds: 5)));
         await tester.pump(const Duration(milliseconds: 16));
       }
     }
 
     Future<MCPUIRuntime> pump(WidgetTester tester) async {
-      final runtime = MCPUIRuntime();
+      final runtime = MCPUIRuntime()
+        ..engine.capabilities = BuiltInHostParts.all();
       await tester.runAsync(() => runtime.initialize({
             'type': 'page',
             'permissions': {

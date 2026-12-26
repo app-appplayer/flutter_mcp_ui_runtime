@@ -1,4 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
+
+import '../support/built_in_calls.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_mcp_ui_runtime/src/client_resources/resource_dependency_resolver.dart';
 import 'package:flutter_mcp_ui_runtime/src/client_resources/client_resource_resolver.dart';
@@ -14,7 +16,7 @@ void main() {
       'mcp_client_cache_theme-data': '{"primary": "#000"}',
       'mcp_client_cache_independent': '"standalone"',
     });
-    resolver = ClientResourceResolver();
+    resolver = builtInResolver();
     await resolver.init();
     depResolver = ResourceDependencyResolver(resolver);
   });

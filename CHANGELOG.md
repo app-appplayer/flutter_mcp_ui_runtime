@@ -1,3 +1,727 @@
+## [0.11.0] - 2026-12-23
+
+MCP UI DSL 1.5: the runtime renders documents, and everything that reaches
+outside the drawing is the host's. Every 1.4 document opens; what 1.5 judges
+differently for a document that declares it is the table of spec 01
+§1.7.5.1. The format gains `requestTiming`, the category `system.microphone`
+and the channel fields of 08 §8.6.2. The README has a table of what changed
+from 1.4, for a document and for a host.
+
+### Breaking
+- **A host leaves an application with `Navigator.pop`, not `maybePop`.** An
+  application on an inner page takes a request to go back first, so a
+  `maybePop` in `onExit` or in the host's own close button returns to the page
+  before. It closed the application's route.
+- **A host that passes no parts gets `UNSUPPORTED` for every client action,
+  channel start, confirmation and `openUrl`.** The runtime performed these
+  inside itself; it now hands each to a part the host supplies
+  (`RuntimeCapabilities.files`, `http`, `sockets`, `clipboard`,
+  `deviceFacts`, `processes`, `storage`, `links`, `confirm`, `permissions`).
+  The package carries no implementation of them: the file, HTTP, socket,
+  clipboard, device-fact, command and storage code is the host's to write.
+- **The package opens no window and holds no word.** The permission prompt
+  (`PermissionPrompt`), the confirmation dialog and the English word table
+  are gone. The host shows its own through `ConfirmPort`, `WordsPort` and
+  the consent callback below.
+- **The standard permission policy stays, without a window.**
+  `BuiltInPolicy` is a `PermissionPort`: `policy.over(parts)` guards the
+  host's operation parts with the trust level, the declaration in effect and
+  the stored decisions. It asks through
+  `PermissionManager.requestPromptHandler` (or `registerPromptHandler`);
+  with neither registered, what needs the person's consent is refused with
+  `PERMISSION_DENIED`.
+- **The person's permission decisions are kept in the host's store.** The
+  package wrote them to shared preferences itself; it now writes to
+  `PermissionStorage.store`, a `DecisionStore` the host sets once before a
+  runtime starts. With none set, decisions last for the session and those
+  stored by an earlier version are not read. A store over shared
+  preferences that passes keys and values through as they are keeps every
+  stored decision: the keys (`mcp_permission_…decisions`) and the value
+  format are unchanged.
+- **The standard policy does not judge by platform.** It treated file and
+  command categories as `unavailable` in a browser. A category is now
+  `unavailable` where the host has no part for it — what `policy.over(parts)`
+  is given — on every platform: a browser host with a file part has file
+  permissions, and a host without one does not. A host whose part performs
+  only some actions names the rest: `policy.over(parts, notPerformed:
+  {'client.readFile', …})`; each answers `UNSUPPORTED` before anything is
+  weighed or asked. `PermissionManager.hostCannotDo` is gone.
+- `file_picker`, `watcher`, `device_info_plus` and `shared_preferences` are
+  no longer dependencies.
+- **`voiceInput` listens through the host's `SpeechPort`, in a browser too.**
+  With none the capture fails with `UNSUPPORTED`; the runtime opened the
+  browser's microphone itself. `BuiltInPolicy` weighs it under
+  `system.microphone`; for a document below 1.5 the person is asked whatever
+  is declared.
+- **An embedded view has what its own document declares, within what the
+  application around it holds** (spec 08 §8.8.2). A view whose document
+  declares no category has none, and is decided under its own origin
+  (`PermissionScope.identity`). `BuiltInPolicy(identityOf:)` names another
+  identity. A view of the same origin has the declaration around it for what
+  it leaves out, and what it declares itself does not reach past that one. A
+  source that names no origin is read from the origin around it. What the
+  person granted the application for one path, host or command counts for the
+  view's request on it. A view of another origin does not see the channels of the
+  application around it.
+- **A declined confirmation fires `onError`** with `CANCELED`, for a document
+  of every version. No callback fired.
+- `beginInFlight`, `stopChannelsRequiring` and `declareOnPage` are gone: what
+  is under way is kept in one place and ends there.
+- **The runtime holds no user-visible string.** Tooltips, toolbar names,
+  accessibility names, status marks and default validation messages resolve
+  *widget property → `WordsPort` by key → empty* (spec 12 §12.11). With no
+  words part a control keeps its icon and function and has no text. An item
+  the document left unlabelled (a rail item, a step) has no label; `Item`
+  and `Step` are no longer invented.
+- **Error screens the runtime assembled are gone.** `errorBoundary` with no
+  `fallback` draws nothing; `errorRecovery` draws its details and retry
+  control only as the document declares them; the error dialog strategy
+  opens no dialog. The failure goes to the host's `FailureSink`.
+- A person declining a confirmation or dismissing a chooser answers code
+  `CANCELED` (spec 08 §8.2.5); it answered `USER_CANCELLED`.
+- `MCPUIRuntime.permissionManager` of
+  `src/runtime/mcp_ui_runtime.dart` throws `StateError` where the host
+  supplies its own permission part; it returned a manager nothing consulted.
+- `ClientResourceResolver` takes `files`, `storage` and `scope`, and reads
+  through them; with no part a `client://` read fails with `UNSUPPORTED`.
+- `RemoteValidator` sends through the host's `HttpPort`; with no part the
+  value is not valid.
+- State caching persists through the host's `StoragePort`; with no part it
+  is held in memory for the session.
+- `{{client.workingDirectory}}`, `userName`, `osVersion`, `pathSeparator`
+  and `env.*` read from the host's `DeviceFactsPort` and are null without
+  one.
+
+### Added
+- **Sides that follow the text direction** (spec 12 §12.8.2). An inset map
+  takes `start` and `end` next to `left` and `right`, in every `padding`,
+  `margin` and other inset slot; `positioned` and `animatedPositioned` take
+  `start` and `end` too. `WidgetFactory.insetsOf` and `parseInsets` read an
+  inset this way and `readBorderRadius` a corner radius; `edgeInsetsOf` and
+  `parseEdgeInsets` keep returning fixed sides.
+- `resizable` has all eight handles of the specification (`top`, `bottom`,
+  `start`, `end` and the four corners). An edge handle changes one
+  dimension, a corner both, and dragging any of them outwards grows the box.
+- **Declared resources** (spec 03 §3.5.6). An application or a page names
+  the MCP resources it shows in `resources`, with `subscribe` as a switch,
+  and reads them as `{{resources.<name>.value}}`, `.status`, `.subscribed`
+  and `.error`. The runtime reads each while the declaring scope is mounted,
+  follows the server's changes where the declaration subscribes, drops what
+  arrives after the scope left, and has the host end a subscription once no
+  mounted declaration holds it. `uri` may hold bindings and is followed;
+  `onUpdate` and `onError` run with `event`; the `resource` action `refresh`
+  reads a declared resource again. Nothing is written into the document's
+  state. The host supplies `RuntimeCapabilities.resources`, a `ResourcePort`
+  (`read`, `subscribe`, `unsubscribe`, `changes`, `lost`, `restored`); with
+  none a declared resource is `failed` with `UNSUPPORTED`. While the host
+  reports the subscription of a resource `lost` (its connection dropped),
+  `resources.<name>.subscribed` is `false` and the value that arrived last
+  stays drawn, so a document can tell a live value from a halted one; it is
+  `true` again when a change arrives or the connection is `restored`.
+- **One part serves the `resource` actions as well.** Where the host supplies
+  a `ResourcePort`, `subscribe`, `unsubscribe` and `read` go through it, in
+  the document's own tree and in one embedded from another origin: the
+  runtime reads, writes the value at `binding` where the action ran, and
+  shares the server's subscription with the declarations of the same
+  resource. A host that supplies none is asked through the callbacks it
+  passes (`onResourceSubscribe`, `onResourceUnsubscribe`, `onResourceRead`,
+  `registerOriginResourceWatcher`, `registerOriginResourceReader`) as before.
+  `list` is asked through `onResourceList` on either.
+- **Events pass through a document** (spec 14). A widget and a page take
+  `on`; an ancestor answers for its items with `delegate` or a selector;
+  `phase: capture`, `propagation: stop` and `stopImmediate` work; the `event`
+  action takes `bubble`; `event` holds `target`, `currentTarget`, `phase` and
+  `timestamp`. From 1.5 on a tap also runs the `onTap` of the widgets around
+  it: a button in a row with an `onTap` runs both, unless its action says
+  `propagation: stop`.
+- **The orientation.** `runtime.orientation` follows the window, a page takes
+  `onOrientationChange`, and `lockOrientation` is handed to the host through
+  `RuntimeCapabilities.orientationLock`.
+- **Offline** (spec 15). An action with `offline.queue` waits for the network,
+  with `priority`, `maxRetries`, `ttl` and the application's `sync`; a conflict
+  the server reports is settled by `conflictPolicy`; `optimistic` changes the
+  state at once and takes the change back on failure. `offlineBehavior`,
+  `offlineWrapper`, `runtime.networkStatus`, `runtime.networkType` and the
+  event `connectivityChange` follow the host's connectivity.
+- `codeEditor` folds its regions from 1.5 on, and `expandAll: false` closes
+  them on load. Line numbers stand by their lines where a line wraps.
+- `style.shader` on one run of a `richText`.
+- `animation.physics`: `spring`, `friction` and `gravity`.
+- `animation.driver`: a `gesture` (`horizontalDrag`, `verticalDrag`, `pull`,
+  `pinch`, `rotate`) or a `scroll` drives the properties of a widget.
+- `BundleUiWriteAdapter` writes a definition into the parts of a bundle.
+- A page with a declared transition goes back under a finger from the edge on
+  iOS.
+- `RuntimeCapabilities.riveBuilder`, `fileDrop`, `imageCrop`.
+- `ConnectivityState.slow`; `vpn` as a network type.
+- Word keys for the controls of `mediaPlayer`, `calendar`, `numberStepper`,
+  `numberField` and `textInput` that are drawn as an icon.
+- `fontFeatureSettings` in the type scale and in a `style`.
+- `autoUnsubscribe` on a `resource` subscription; `validation.sanitize`.
+- Host parts (`package:flutter_mcp_ui_runtime/flutter_mcp_ui_runtime.dart`):
+  `FilePort`, `HttpPort`, `SocketPort`, `ClipboardPort`, `DeviceFactsPort`,
+  `ProcessPort`, `StoragePort`, `LinkPort`, `FetchPort`, `ConnectivityPort`,
+  `PermissionPort`, `ConfirmPort`, `FailureSink`, `WordsPort`, all optional
+  members of `RuntimeCapabilities`, with `RuntimeCapabilities.copyWith`.
+- `HostRequest` — what every call carries: the action, its permission
+  category, the target, the resolved parameters, the scope (server, page,
+  declaration in effect, enclosing declarations, origin), whether a person's
+  act led to it, and a `BuildContext`.
+- `HostError(code, message)` — how a part refuses or fails; its code reaches
+  the document's `onError` unchanged. `HostError.isRefusal` marks the codes
+  after which a channel does not retry.
+- `FailureSink` receives every failure of an action, a channel or a render,
+  whether or not the document handled it, once per failure.
+- `FetchPort` — where supplied, images, vector images, fonts and remote
+  translation tables at an `http(s)` address load through it, and what it
+  refuses is not loaded directly. Without one the runtime loads them itself.
+- `ConnectivityPort` — the engine follows the host's connectivity for the
+  offline queue, sync and `{{client.network.*}}`.
+- `RuntimeCapabilities.clientActions` — a host takes a client action or a
+  channel whole.
+- `BuiltInPolicy` — the standard permission policy as a host part.
+- `package:flutter_mcp_ui_runtime/host_platform.dart` exports
+  `HostPlatform`: a host's operation parts read the platform the runtime
+  reads.
+- `MCPUIRuntime.serverId` — the identity carried to every part as
+  `HostRequest.serverId`; the standard policy keeps its decisions under it.
+- `BuiltInPolicy.pageOpened` asks for the categories the declaration marks
+  `requestTiming: "upfront"` (spec 08 §8.4.4).
+- A stored grant for a permission as a whole (an upfront grant, a
+  `permissionPrompt`) answers an action on any scope without asking again,
+  with or without a surface; a refusal stored for the scope stands against
+  it, and what the declaration does not admit stays refused.
+- `PermissionScope.dslVersion` — every request carries the DSL version the
+  document declares (the page's, else the application's), so a host that
+  behaves differently from one version on can decide by it.
+- **What needs the person's consent is never performed without it, and a
+  channel is held to the trust level, whatever version the document
+  declares.** A request with no surface passed where the declaration
+  admitted its target, `requireConfirmation` or not, and a channel started
+  without the trust check; both are closed for every version.
+- A request that needs consent is put to the host's consent callback
+  whoever started it — a tap, a lifecycle hook, a timer — and whatever
+  version the document declares; the request carries its initiation
+  (`userInitiated`) for the host to read.
+- A request with no surface of the runtime's is put to
+  `PermissionManager.requestPromptHandler` as well: the window is the
+  host's, and the host answers whether it can ask. One weighing serves a
+  request with a surface and one without, so the two cannot disagree; a
+  handler registered with `registerPromptHandler` draws on a surface and is
+  asked only where there is one.
+- **The standard policy weighs an effect however the document asks for
+  it.** A `client://file` read or write is weighed as the file action it
+  is, and the request a remote validation sends as an HTTP request; both
+  passed unweighed. A document that validates against an endpoint declares
+  `network.http` with that host. A picker or a copy control the person
+  operates on a widget (`fileInput`, `codeEditor`) is the person's own act
+  and is not weighed.
+- **The host's grant (`PermissionManager.grant`) has one meaning.** It
+  answers for the person's consent and stands in for a category the
+  declaration leaves out, with a surface or without. It does not open what
+  the trust level closes, widen what a declaration limits, or outrank a
+  refusal the person left. Without a surface it skipped the declaration
+  whole; with one it had no effect.
+- **One record of decisions per server, shared by every runtime over the
+  same store.** A policy that serves several servers weighs each request
+  with the decisions of the server it names, side by side: a question left
+  open for one server holds up no other. `PermissionManager.inServer` names
+  the server for a call the host makes itself. A revocation made through one runtime stands in every other runtime
+  of the same server at once. Actions, channels and statuses read the same
+  record.
+- **A refusal the person left stands for a channel too**, declared or not,
+  and against the host's grant. A refusal of one target stands under a
+  grant of the rest, for a channel as for an action.
+- **An answer is kept for what it was given for.** A grant given again for
+  one target after a revocation answers for that target; the rest of the
+  category stays revoked. A grant with no persistence given for a category
+  as a whole (`upfront`, `permissionPrompt`,
+  `PermissionManager.recordDecision`) holds until the session ends, so the
+  status reads `granted` and the next action is not asked again.
+- Requests under one category take turns: the person is put one question
+  at a time, and a request that waited meets the answer the one before it
+  was given. A page's `upfront` categories are asked for before the page's
+  channels start.
+- A status and an action agree: `file.write` reads `pending` while a write
+  waits for consent (a write asks unless `requireConfirmation` is `false`),
+  a refusal reads `denied` under a host grant, and
+  `PermissionManager.requestAll` does not ask for a category that reads
+  `denied`.
+- A revocation the host makes on its own — its settings screen, another
+  runtime — stops the channels of the category, as the document's
+  `permission` action does (spec 08 §8.7), whether or not the document
+  declares the category or shows its status. The runtime hears it through
+  `PermissionPort.revocations`, a stream of `PermissionRevoked` (the
+  category and the server); a host with a policy of its own supplies it,
+  empty where nothing is ever revoked. A channel started again under a new
+  grant runs on.
+- A revocation is for one server. It stands against the host's grant there,
+  and the grant goes on standing for the other servers.
+  `PermissionManager.revokeAllPermissions` revokes what the host granted as
+  well, and ends the actions running under it.
+- A revocation takes effect at once, whatever the store does: it is stored
+  for the server it was made for, before anything decided after it, and a
+  store that fails leaves none of several permissions standing. One made for
+  a single target ends what runs on that target alone.
+- `PermissionManager.grant` ends a revocation made since that manager was
+  created. One the person left before, in an earlier session or in a runtime
+  since closed, stands against it; it stood or not by whether the stored
+  decisions had been read yet. A host records the
+  person's own answer with `recordDecision`.
+- A refusal to be remembered, given for a revoked permission, is kept.
+- While the decision store cannot be read, what needs a permission is put to
+  the person, and the next request reads the store again. An answer lets
+  its request through where the store does not take it, and revoking
+  everything covers what could not be read.
+- `PermissionStorage.clearDecision`, `clearAllDecisions` and
+  `clearEveryServer` take effect in memory at once: the status is `pending`
+  again and the next request asks. An answer cleared from the store went on
+  answering until the process ended. What runs under a grant cleared this
+  way ends as under a revocation, and `revocations` signals it. A read of
+  the store waits for the clearing, so it brings nothing back.
+- A declared path holds where its links lead (spec 07 §7.3.1): a file under
+  a declared directory that is a link out of it is refused, for a client
+  action and a `client://` reference alike. The policy asks the host's
+  `FilePort.stat` for `FileStat.resolvedPath`; a host that leaves it null is
+  held to the path as written. A declared directory that is not there yet
+  is followed through the nearest one that is, the file a link leads to is
+  held to the declared extensions, and a place the person chose for
+  `client.saveFile` is theirs. A write into the workspace or the temp
+  directory does not follow a link out of it.
+- A `client://` reference is weighed, and the person asked, once. A write
+  through one is held to the declared `maxSize`. `client://temp` is the
+  host's scratch area and falls under no file category; its requests name
+  the actions `resource.temp.read` and `resource.temp.write`.
+- Stored decisions written at the same time are all kept: writes to one
+  server's record take turns.
+- Channels (spec 08 §8.6):
+  - Starting a channel that is running changes nothing; it opened a second
+    listener and delivered every message twice.
+  - A `channel.toggle` that stops ends the run under the callbacks of the
+    action that started it.
+  - A restart after an error delivers each message once, counts toward
+    `maxRestarts` until a message arrives, and is cancelled by a stop or a
+    revocation; a restart whose start fails is reported through `onError`.
+  - `onMessage`, `onConnect` and `onDisconnect` read the message envelope
+    as `event` (`{{event.payload}}`), as `onError` does; `data`,
+    `channelId` and `error` are kept.
+  - An error that ends a channel reports its disconnect, once.
+  - A start that fails carries its code to the action; an operation the
+    channel type does not have is `UNSUPPORTED`.
+  - A callback of a channel definition may be a list of actions, as every
+    action slot may.
+  - A WebSocket that closes reads `reconnecting` while it retries and
+    `disconnected` when it does not, and `onDisconnect` fires once; it
+    stayed `connected`. One that opens after its channel was stopped is
+    closed.
+  - A start asked for from an embedded view carries the view's origin, as do
+    its reconnections and restarts, and is held to what the embedding
+    application holds.
+  - A stop takes effect as it is asked for; what is awaited is the
+    transport. A socket that is slow to close, or does not, holds up no
+    other channel under a revocation, or when its page is let go.
+  - Each run has a transport of its own, so a channel stopped while it opens
+    starts again without waiting for the first. A stop from `onError`
+    outranks `restartOnError`, and `restartChannel` ends the connection it
+    replaces with its `onDisconnect`.
+  - `heartbeatTimeout` counts from the first ping nothing answered. One as
+    long as the interval never fired.
+  - A socket silent past `heartbeatTimeout` is closed. It was left open
+    beside the one that replaced it.
+  - An attempt that fails while a socket goes on trying leaves the channel
+    `reconnecting`. Each connection has one `onDisconnect`, and a channel
+    that never connected has none.
+  - A refused WebSocket reconnect reaches `onError` and leaves the channel
+    `disconnected`.
+  - `{{channels.<name>.active}}` is true while the channel is connected or
+    reconnecting; it was true for every declared channel.
+    `{{channels.<name>.lastMessage}}` and `{{channels.<name>.error}}` are
+    read. `{{channels.<name>.state}}`, `.active` and `.error` are redrawn
+    when the channel connects, disconnects or fails, with or without a
+    callback.
+  - `channel.send` reads `data`, and `payload` for it (spec 08 §8.6.3).
+- A channel definition's top-level `url` is read (spec 08 §8.6.1), and the
+  callbacks written on a `channel.start`, `channel.restart` or
+  `channel.toggle` action are called for the run it starts, after the
+  definition's (§8.6.4).
+- A page's lifecycle hooks (`onInit`, `onMount`, `onReady`, …) carry the
+  page's route, declaration and declared version in their requests; they
+  carried the application's alone.
+- The standard policy reads the stored decisions before it weighs a request
+  that came with no surface, so a revocation stored by an earlier session
+  stands against the first request of a new runtime.
+- The standard policy checks the trust level for a channel: at `basic`, a
+  `client.websocket` or a file watch does not start.
+- `PermissionManager.setServerId` with the server already in effect changes
+  nothing, and a request waiting on the stored decisions while the server is
+  named waits for that server's. A host that named the server after the
+  first request began no longer loses a stored revocation or refusal.
+- Asking for a whole category — the `upfront` categories at a page's
+  opening and a `permissionPrompt` — goes through the
+  windows the host registered (`requestPromptHandler`, then
+  `registerPromptHandler`). `PermissionManager.requestAll` takes the
+  `request` to hand over, and asks only for a category that waits for the
+  person: one that needs no consent is granted and one the page cannot have
+  (trust level, declaration) is refused, without a window.
+- A refusal the person left is held for a request with no surface as it is
+  where there is one (`PermissionManager.holdsRefusal`): a lifecycle hook's
+  request no longer goes out against a stored denial.
+- An `upfront` category is asked for once (`PermissionManager.requestUpfront`):
+  an answer that was not stored is not asked for again at the next page, and
+  a category revoked since is.
+- Error code `FAILED` (spec 08 §8.2.5): a host part that fails without
+  naming a code reaches a document that declares `1.5` as `FAILED`, for
+  client actions, `client://` reads and `openUrl`. A document of an earlier
+  version receives the message with no code, as before. The same holds for
+  a confirmation part, a permission part's `revoke` and a host that takes
+  an action whole (`clientActions`): for a `1.5` document their uncoded
+  failure is `FAILED` and reaches `onError`. A `fileInput` picker that
+  fails without a code is `FAILED` for a `1.5` document (`picker` below it).
+- The copy control of `codeEditor`: a clipboard part that throws something
+  other than `HostError` is reported to the host's `FailureSink` as `FAILED`
+  and no longer leaves the press as an unhandled error.
+  A channel whose transport fails carries the code the host named, or
+  `FAILED`, in its `onError` under the same rule. A page's channel, and
+  the page-open notice, are judged by the version the page declares.
+  `HostErrorCodes.failed`.
+- A `permissions` entry the runtime does not read (a group written as a
+  list, a category with no settings, an unknown name) is reported to the
+  host's `FailureSink` as `permissions.declaration` and logged; the document
+  opens and the entry declares nothing. Each entry is reported once. A declaration that is not an object
+  no longer stops the document from loading.
+- `PermissionManager.requestPromptHandler` — a prompt handler that is given
+  the whole `HostRequest`. `registerPromptHandler` is unchanged.
+- A word is asked of the host in the device's language where the document
+  carries no `i18n` block and the host set no locale; it was asked in `en`.
+- `NotificationRequest.host` carries the request of a `client.notification`.
+- `RenderContext.word`, `wordOrNull`, `reportFailure`.
+- `fileInput` chooses through `FilePort.pick`; the `codeEditor` copy control
+  writes through `ClipboardPort`; `openUrl` opens through `LinkPort`.
+- The conformance claim states `party: runtime` and version `1.5`.
+- `SpeechPort`, `NotificationPort` through the same gate as every part, and
+  `RuntimeCapabilities.clientChannels` — a host takes a channel whole, of a
+  type of its own too.
+- `system.microphone`: `voiceInput` of a document that declares 1.5 is
+  weighed under it.
+- `readOnlyPaths` and `protectedPaths` hold for a document that declares 1.5
+  (spec 07 §7.4.1): a state write the trust level does not admit is refused.
+- Channels: a message has the payload of its type, `events` and `pattern`
+  select what a watch reports, and a poll runs its `action` or `tool`, for a
+  document that declares 1.5 (spec 08 §8.6.2). `binding` receives the payload.
+- `codeEditor` highlights the languages the specification names and draws the
+  seven named themes.
+- `{{client.file.*}}` and `{{client.system.*}}` read what an action chose,
+  read, wrote or asked for; `{{client.theme.*}}` reads every slot of the
+  host's theme.
+
+### Changed
+- The runtime does not weigh a call before making it. Trust levels, the
+  declaration check, consent and stored decisions are applied inside the
+  standard policy, for a host whose permission part it is.
+- The page-opened notice: the host's `PermissionPort.pageOpened` is called
+  with the page's declaration in effect when a page opens.
+- Depends on `flutter_mcp_ui_core` ^0.8.0.
+
+### Fixed
+- **`ResourcePort.restored` names the server** (`Stream<ResourceServer>`;
+  `ResourceAddress.server` gives it). A connection restored to one server
+  read again and subscribed again every declaration on the screen, those of
+  other servers too, and twice when two servers came back together. Only the
+  declarations of the server that is back are read now (spec 03 §3.5.6).
+- A `resizable` drag wrote sizes such as `204.9999999999999`: the fractions
+  of each move were summed into the size. The size is whole logical pixels
+  now, in the bound value and in both events, and a kept ratio is the ratio
+  the drag began with.
+- A page's own state lasts as long as its application runs (spec 01
+  §1.6.1). The runtime keeps what each page held, by route, and a page
+  opened again starts with it: after the person went back from it, and after
+  the host took the view away with the runtime still running. `state.initial`
+  is where a page starts the first time; a runtime that ended keeps nothing.
+  `MCPPageWidget` takes the route it was opened at (`routePath`).
+- A write to `app.<name>` was not drawn until something else changed where
+  the page holds the same name: the page did not pass the application's
+  change on. It passes it on as a change of `app.<name>`.
+- What a definition shown in a `view` holds — its state and the state of its
+  pages — was lost when the view went off the screen (the host took the
+  application's view away, the page around it was left). The runtime keeps
+  it by the view's place and source, and the view shown again goes on with
+  it; `props` are those of the new mount.
+- `MCPUIRuntime.snapshotState()` gives everything the application holds as
+  plain JSON (its own state, each page's, each embedded definition's), and
+  `restoreState(snapshot)`, called after `initialize`, starts another runtime
+  from it. `stateManager.getState()` holds the application's own state only
+  for a `1.5` document, so a host that carried it to a rebuilt runtime lost
+  what the pages held.
+- A plain `dataTable` (none of `editable`, `virtualScroll`,
+  `resizableColumns`) read only `center` from `columns[].align`: `end` cells
+  stayed at the start. Both render paths read every value now, and the
+  heading stands on the same side as its cells. In the laid-out grid an
+  `end` or `center` cell of a resizable column sat 8 past its heading, and
+  in a right-to-left place dragging a column divider resized the wrong way.
+- `markdown` bullets are drawn (a dot, a ring, then a square by depth)
+  instead of written as glyphs a font may not have.
+- A `markdown` list item indented under another showed as a paragraph with
+  its marker; it is now an item one level deeper (spec 10 §10.17).
+- A `resizable` handle painted the whole area it takes drags on, which with
+  handles on every side framed the box and covered its content. It paints a
+  thin mark now: a short bar on an edge, the two outer sides of a corner.
+  The area that takes the drag is unchanged.
+- A `markdown` quote with no `textColor` painted white: it now takes the
+  text color around it, like the body.
+- **In a right-to-left place, what the specification calls `start` was the
+  left.** A left-to-right application sees no difference. Now following the
+  text direction:
+  - the `topStart` / `topEnd` / `bottomStart` / `bottomEnd` corners of a
+    `borderRadius`, in every widget that reads one (`inkWell` did not read
+    these names at all and now does; `all` fills the corners a map does not
+    name, where it used to replace them);
+  - a `dataTable` column with `align: end` in an editable or resizable
+    table, whose text followed the direction while its cell did not;
+  - the `end` handle of `resizable`, which also changed the height;
+  - the indent of `tree`, `fileExplorer`, `menu` and of a `markdown` list
+    or quote, and the gaps of `pagination`, `colorPicker` and a masonry
+    grid;
+  - where a `popover` hangs from its anchor, the accent edge of `banner`,
+    the clear button of `signature`, the status marks of `mediaPlayer`, the
+    label cells of `spreadsheet` and `gantt`;
+  - the direction a page comes in from in a horizontal `slide`,
+    `sharedAxis` or `cube` transition.
+  `left` / `right` values a document writes stay fixed sides, and drawing in
+  data coordinates (charts, plots, canvas, the bars of a timeline) does not
+  mirror.
+- `segmentedControl` reads `labelStyle` (02 §2.6.19), the text style of its
+  option labels, in all three variants. A style that names no colour leaves
+  the control's own colours for selected and unselected options.
+- **An `Alignment` is read one way in every widget.** The `Start` / `End`
+  names (`topStart`, `centerEnd`, ...) follow the text direction, as 02
+  says of the type; only `stack` and `indexedStack` did. `align`, `box`,
+  `fittedBox`, `fractionallySizedBox`, `animatedAlign`, `animatedContainer`,
+  `badge`, `iconButton`, the dialogs, `kenBurnsImage` and gradient `begin` /
+  `end` / `center` put them on the left whatever the direction, and `image`
+  did not know the names at all and centred. Left to right nothing moves;
+  right to left, `Start` is now the right. The `Left` / `Right` names stay
+  visual. An `{x, y}` pair and a binding are read everywhere too — a pair
+  was ignored outside decorations and stopped `stack` with a type error.
+  `WidgetFactory.alignmentOf` / `readAlignment` are the reader for custom
+  factories; `parseAlignment` keeps answering in visual coordinates.
+- A page's content narrower than the page stood on the left whatever the
+  text direction. It starts on the side text starts from: unchanged left
+  to right, on the right where text runs right to left. Content that fills
+  the page is not moved.
+- `segmentedControl`: a label wider than its segment broke inside the word
+  ("App / Play / er") and grew out of the control. A label stays on one line
+  and ends in an ellipsis when it cannot fit. The default variant no longer
+  pads its segments a second time, which gives the label 32 more logical
+  pixels of each segment; a control with room to spare is that much narrower.
+- A page of an application has its own state (01 §1.6.1), in a document that
+  declares 1.5 or later: it starts from its `state.initial` the first time
+  the page is opened, what it writes stays with it, and it lasts as long as
+  the application runs. A name the page does not hold is the application's; `app.<name>`
+  is the application's whatever the page holds, and `page.<name>` the page's
+  own. An unprefixed write goes to the first scope that holds the name, else
+  to the page. A tool response is merged into the state of the page the
+  action ran in, a resource subscription writes where it was made, and a
+  channel's `binding` is written in the scope that declared the channel. The
+  pages of an application shown by `view` follow the same rules. A document
+  below 1.5 keeps one state for the application and its pages
+  (`DslRule.pageState`). `PageState` is the page's scope;
+  `StateManager.application`, `read`, `write`, `getOwn`, `setOwn` and `holds`
+  are how a scope is addressed.
+- `MCPUIRuntime.writeResource(uri, binding, value)` — how a host hands over
+  what it read for a `resource` action (`read`, `list`, `subscribe`): the
+  value is written where the action ran, the state of its page where the
+  page has its own. `runtime.stateManager` is the application's state and
+  does not reach a name a page holds. A host that calls
+  `registerResourceSubscription(uri, binding)` for a subscription an action
+  made keeps the place the action ran in.
+- A document that declares 1.5 gets what a resource action wrote and nothing
+  else (`DslRule.resourcePayloadOnly`, spec 01 §1.7.5.1): a `read` answered
+  through the host's subscribe callback keeps an array whole, where it kept
+  the first item, and a change of a subscribed resource no longer adds one to
+  a state name `notificationCount`. A document below 1.5 keeps both; a
+  resource's `onUpdate` is where a 1.5 document counts.
+- A change of a subscribed resource whose text is not JSON is stored as that
+  text, as hosts that read for the runtime store it. `handleMCPNotification`
+  dropped it. Text the server names JSON (`mimeType`) that does not parse is
+  still not applied (spec 04 §4.5).
+- `destroy` lets go of every declared resource of the runtime, a page's and
+  an embedded definition's too while they are still drawn, and asks the host
+  for nothing afterwards.
+- An application that declares `channels` passes schema validation.
+- `buildUI` takes `onResourceList`, the host's answer to a `resource`
+  `list`: it had no such argument, so a host had no way to pass one.
+- A `resource` action that fails gives `event.code` (04 §4.5): `UNSUPPORTED`
+  where the host passes no handler for it, the code of the `HostError` the
+  host threw, `FAILED` for anything else thrown. It gave only a message.
+- A binding reads a computed value (`state.computed`, 03 §3.8): it resolved to
+  nothing, for the application's as for a page's.
+- `state.computed` and `state.watchers` of a page of an application, routed
+  or shown by `view`, and of a definition `view` embeds, are in effect while
+  it is mounted: they were read only for the application and for a page a
+  runtime holds alone. A computed value that reads itself resolves to null.
+- `constraints` of `box`, `container` and `animatedContainer` reads a binding,
+  for the object and for each limit in it, as `width` and `height` do. A bound
+  value was ignored. `WidgetFactory.constraintsOf` is the reader.
+- A page of an application is drawn with its `state.initial` from its first
+  frame. It was drawn once with every binding to that state empty, and a
+  widget that cannot take an empty value raised an error in that frame.
+  `StateManager.seed` and `announce` are how the page does it.
+- `animatedContainer`: a `width` or `height` that had no value and gets a
+  number, or loses it, is taken at once. Flutter raised "Cannot interpolate
+  between finite constraints and unbounded constraints" on every frame of the
+  change. A size that changes between two numbers is animated as before, and
+  the child keeps its state.
+- **A permission granted too late performs nothing** (spec 04 §4.15). A person
+  who allowed an action after its page, view or application had ended, or after
+  a `cancel`, had it performed: a command ran, a file was written or read, the
+  clipboard was read. The answer is now kept as a decision and the host's part
+  is not called. The same holds after a confirmation, for a channel being
+  started and for a capture. A question that was waiting behind another is not
+  put for what has ended. `HostRequest.isAwaited` tells a host that asks by
+  itself, and `HostRequest.requireAwaited()` ends the call for it.
+- A capture or another stream the host opened after its page had gone is
+  closed; it went on with nothing to end it.
+- A `cancel` ends every `client.*` action and a `resource` read that is
+  `cancellable`, as it ends a `tool` action (spec 04 §4.15): `onCancel` runs,
+  the result is `CANCELLED`, and an action cancelled while the person was
+  asked is not performed. It ended `client.httpRequest` and `client.exec`
+  only. The wait of every client action ends with its page.
+- A `cancel` ends a `parallel`, a `sequence` or a `batch` that is
+  `cancellable`, with what is under way in it, and runs its `onCancel` (spec 04
+  §4.15). It ended nothing. A group that was waiting when its page ended does
+  not go on to its next action.
+- An application embedded in a `view` runs the hooks of its pages before its
+  own `onUnmount` and `onDestroy` (spec 06 §6.8.3), and one whose widget the
+  host removes does the same. They ran side by side.
+- The first page of an application embedded without `route` has its initial
+  state set and runs its hooks. Read from a uri, it shares the state of its
+  application, as it does when `route` names it.
+- What takes a tap is at least 48×48 to the touch from 1.5 on. It is drawn at
+  its own size; a small one takes more room.
+- `excludeFromSemantics: false` shows a widget again in a part that is hidden.
+- A widget an animation has moved takes touches where it is drawn, also
+  outside the bounds of its parent.
+- From 1.5 on a `fileInput` keeps its value when the picker, or the crop step
+  of every image picked, is closed.
+- A runtime being destroyed whose widget is taken off meanwhile runs its hooks
+  as it does when the widget stays: the pages, then the application. What a
+  page or embedded definition started ends before its hooks in both cases, and
+  its channels stay until they are done.
+- One runtime shown by two widgets of a host at once — an application opened
+  again while its last screen slides away, a dashboard beside the application —
+  takes the callbacks, theme and brightness of the one that appeared last, and
+  of the one that stays when that is gone. A widget that left reset the
+  brightness for the other and raised an error, and both drew the
+  application's one navigator; the pages now move whole to the later one. A
+  host that draws the application at another place of its tree keeps the open
+  pages as before.
+- An application follows the localizations of its host: the back button, date
+  and time choosers and the text selection menu were in English whatever the
+  host gave. A document without an `i18n` block takes its direction from the
+  host too.
+- The volume control of `mediaPlayer`, and a `popupMenuButton` drawn as an
+  icon, take their names from the host's words.
+- `lockOrientation` is released when no page of the runtime is on screen.
+- `===` and `!==` in an expression were always false.
+- `then` / `else`, `onTimeout`, `onCancel`, `onComplete`, `onAllComplete`,
+  `onAnyError` and the change and drag handlers of several widgets dropped a
+  list of actions.
+- `rating`, `popupMenuButton` and `textFormField` fired without
+  `event.value`; `increment` and `decrement` did not take a binding.
+- A page state named like a theme token was hidden by the token.
+- A field lost what was typed when widgets above and below it were hidden.
+- A `textInput` with `debounce` did not show what its rules said.
+- `offlineFallback` follows the network where it has no `isOnline`.
+- `sync.status` is `online`, `offline`, `syncing` or `error`; it read `idle`.
+- `runtime.platform` names the operating system from 1.5 on; an earlier
+  document reads the device class.
+- `event.code` and `event.details` of a `tool` action's `onError` carry what
+  the tool named: in the body of an `isError` result, in its `error` object,
+  or in a `HostError` the host threw. Only the message was carried.
+- An `isError` result of a tool on another origin is a failure, and so is one
+  with no text. Both ran `onSuccess`.
+- `destroy()` completes within five seconds in all, whatever a hook, a tool,
+  an unsubscribe or a channel leaves unanswered. It never completed where an
+  application's `onDestroy` was not answered. An answer that comes after it
+  writes nothing and fires no callback, and a second call joins the first.
+- `destroy()` of a runtime still on screen runs `onUnmount` and `onDestroy`
+  of the pages, views and widgets it shows, before the application's.
+- A trust level set before `initialize` governs the application's `onInit`,
+  which ran under `basic`.
+- An application opened on an inner route pauses the pages under it: they
+  receive `onPause` after `onReady`, and `onResume` when the person comes
+  back. They received neither.
+- `onPause` waits for `onReady` where the page is covered while `onInit` is
+  still under way.
+- The platform's back returns to the previous page of an application drawn in
+  a host's own navigator, and on the root route is left to the host (spec 06
+  §6.6.1). On Android it closed the whole host from the root route, and left
+  the application from an inner one.
+- `onUnmount`, `onDestroy`, `onPause` and `onResume` act wherever a definition
+  is mounted (spec 01 §1.5.2). They ran while the tree was being taken down
+  or rebuilt, where a state write failed for a widget a condition removed.
+  They now begin once that is done, under the declaration the definition was
+  drawn under, and `destroy()` waits for them, five seconds at most.
+- `onUnmount` of a page document and of an application runs, when the host
+  removes the runtime's widget or destroys the runtime. It never ran. A
+  definition the host shows again runs `onMount` again.
+- A channel stopped while its transport does not close can be started again:
+  the runtime waits five seconds at most for a host's close. A start, a
+  `channel.stop` and a `channel.restart` waited for it without end.
+- A `client.websocket` of a document that declares 1.5 is tried again only
+  under `restartOnError` (spec 08 §8.6.5). It was tried again whatever the
+  document wrote; a document below 1.5 keeps that
+  (`DslRule.restartAsDeclared`).
+- An object or an array written to a file or the clipboard is JSON text (spec
+  04 §4.12.3). It was written as `{a: 1}`.
+- A path of `client`, `channels`, `permissions`, `sync` or `i18n` reads the
+  same alone, inside a sentence and inside an expression, and is drawn again
+  when it changes. The state of a channel a page declares is drawn before the
+  channel is started. `{{client.*}}` was empty in a sentence and kept for a
+  minute.
+- `client.httpRequest` and `client.exec` end at a `cancel` by id where the
+  action is `cancellable`, and with their page.
+- A parameter of the wrong type fails through `onError`; it left the action
+  as an unhandled error.
+- A byte range of `client.readFile` that cuts a character gives the text it
+  holds.
+- The result envelope's `timestamp` is in UTC.
+- A page's channels end with that page alone, start again when it is returned
+  to, and one that is slow to start holds up no other.
+- **`excludePaths` holds, for a document of every version.** What a
+  declaration leaves out is refused, wherever links lead, and a listing or a
+  watch does not hand it over. It was not read. Globs in `paths` admit what
+  they match; they admitted nothing.
+- `client.listFiles` reads `pattern` as a glob (`*.json`), which failed as a
+  regular expression. A document that declares a version before 1.5 keeps a
+  pattern that reads as a regular expression.
+- `client.saveFile` also reads the suggested name from `defaultName` and
+  `suggestedName`, `client.clipboard` reads its operation beside the type
+  and as `operation`, and `client.selectFile` hands `defaultPath` to the
+  host (`FilePickOptions.defaultPath`).
+- `{{channels.<name>.…}}` reads the channel inside a sentence and inside an
+  expression, and what was drawn from it follows its state, its messages and
+  its errors. It read nothing on a page.
+- `{{permissions.<name>.status}}` is no longer told by an answer about one
+  file or one of several hosts.
+- `onExit` and `onOpenApp` belong to the runtime they are given to: with
+  several open, each closes itself. The last one given served all.
+  `NavigationActionExecutor.setOnExitCallback` and `setOnOpenAppCallback`
+  serve the runtimes that were given none.
+- A chooser the person closed answers `CANCELED` for `client.selectFile` and
+  `client.saveFile` in a document that declares 1.5 (spec 08 §8.2.5). An
+  earlier version receives a success with no data, as before.
+- `client.saveFile` works where choosing and saving are one act (Android,
+  iOS, a browser): `FilePort.pickSaveLocation` is handed the bytes and
+  answers a `SaveLocation`, written or to be written.
+- A filter of `*` offers every file; it was handed to the host as an
+  extension. `fileInput` offers every file where `accept` holds a MIME
+  pattern beside extensions; the pattern's files were left out.
+- An answer about `client.listFiles` kept for its path is found again; the
+  person was asked at every listing.
+- A request whose link leads out of the declared paths is refused before the
+  person is asked, not after.
+
 ## [0.10.1] - 2026-12-22
 
 ### Added

@@ -19,7 +19,9 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter/services.dart' show rootBundle;
 
 import 'asset_ref.dart';
+import '../host/host_parts.dart';
 import 'asset_ref_image.dart';
+import 'host_fetched_image.dart';
 import 'file_asset_io.dart'
     if (dart.library.js_interop) 'file_asset_web.dart' as file_asset;
 
@@ -51,6 +53,8 @@ class AssetResolver {
     this.bundleReader,
     this.clientReader,
     this.originReader,
+    this.fetch,
+    this.serverId,
   });
 
   /// The forms every host can serve with no capability at all.
@@ -63,6 +67,26 @@ class AssetResolver {
   final BundleAssetReader? bundleReader;
   final ClientAssetReader? clientReader;
   final OriginAssetReader? originReader;
+
+  /// The host's fetch part. With one, every `http(s)` asset is loaded
+  /// through it and what it refuses is not loaded directly; with none, the
+  /// runtime loads `http(s)` assets itself.
+  final FetchPort? fetch;
+
+  /// Whose document the assets belong to, handed to [fetch].
+  final String? serverId;
+
+  /// This resolver loading `http(s)` assets through [fetch].
+  AssetResolver withFetch(FetchPort? fetch, {String? serverId}) =>
+      fetch == null || identical(fetch, this.fetch)
+          ? this
+          : AssetResolver(
+              bundleReader: bundleReader,
+              clientReader: clientReader,
+              originReader: originReader,
+              fetch: fetch,
+              serverId: serverId ?? this.serverId,
+            );
 
   /// The set this runtime resolves, for declaring which forms it serves.
   ///
@@ -151,7 +175,9 @@ class AssetResolver {
   ImageProvider? imageProviderFor(AssetRef ref) {
     switch (ref.form) {
       case AssetForm.network:
-        return NetworkImage(ref.uri);
+        final fetch = this.fetch;
+        if (fetch == null) return NetworkImage(ref.uri);
+        return HostFetchedImage(Uri.parse(ref.uri), fetch, serverId: serverId);
       case AssetForm.flutterAsset:
         return AssetImage(ref.uri);
       case AssetForm.data:
@@ -190,59 +216,119 @@ class AssetResolver {
     AlignmentGeometry alignment = Alignment.center,
     Color? color,
     Widget Function()? loadingBuilder,
+    Widget Function(Object? error)? errorBuilder,
   }) {
     final colorFilter =
         color == null ? null : ColorFilter.mode(color, BlendMode.srcIn);
+    // Where the caller says what stands in for a failed picture, the bytes
+    // are loaded where a failure can be seen.
+    Widget? watched(BytesLoader loader) => errorBuilder == null
+        ? null
+        : _WatchedVector(
+            key: ValueKey(ref),
+            loader: loader,
+            width: width,
+            height: height,
+            fit: fit,
+            alignment: alignment,
+            colorFilter: colorFilter,
+            loadingBuilder: loadingBuilder,
+            errorBuilder: errorBuilder);
     switch (ref.form) {
+      case AssetForm.network when fetch != null:
+        return _vectorFromBytes(ref,
+            width: width,
+            height: height,
+            fit: fit,
+            alignment: alignment,
+            colorFilter: colorFilter,
+            loadingBuilder: loadingBuilder,
+            errorBuilder: errorBuilder);
       case AssetForm.network:
-        return SvgPicture.network(ref.uri,
-            width: width,
-            height: height,
-            fit: fit,
-            alignment: alignment,
-            colorFilter: colorFilter);
-      case AssetForm.flutterAsset:
-        return SvgPicture.asset(ref.uri,
-            width: width,
-            height: height,
-            fit: fit,
-            alignment: alignment,
-            colorFilter: colorFilter);
-      case AssetForm.data:
-        final bytes = decodeDataUri(ref.uri);
-        if (bytes == null) return null;
-        return SvgPicture.memory(bytes,
-            width: width,
-            height: height,
-            fit: fit,
-            alignment: alignment,
-            colorFilter: colorFilter);
-      case AssetForm.file:
-      case AssetForm.bundle:
-      case AssetForm.client:
-      case AssetForm.origin:
-        if (!supports(ref)) return null;
-        return FutureBuilder<Uint8List?>(
-          future: bytesFor(ref),
-          builder: (context, snapshot) {
-            if (snapshot.connectionState != ConnectionState.done) {
-              return loadingBuilder?.call() ??
-                  SizedBox(width: width, height: height);
-            }
-            final bytes = snapshot.data;
-            if (bytes == null) return const SizedBox.shrink();
-            return SvgPicture.memory(bytes,
+        return watched(SvgNetworkLoader(ref.uri)) ??
+            SvgPicture.network(ref.uri,
                 width: width,
                 height: height,
                 fit: fit,
                 alignment: alignment,
                 colorFilter: colorFilter);
-          },
-        );
+      case AssetForm.flutterAsset:
+        return watched(SvgAssetLoader(ref.uri)) ??
+            SvgPicture.asset(ref.uri,
+                width: width,
+                height: height,
+                fit: fit,
+                alignment: alignment,
+                colorFilter: colorFilter);
+      case AssetForm.data:
+        final bytes = decodeDataUri(ref.uri);
+        if (bytes == null) return null;
+        return watched(SvgBytesLoader(bytes)) ??
+            SvgPicture.memory(bytes,
+                width: width,
+                height: height,
+                fit: fit,
+                alignment: alignment,
+                colorFilter: colorFilter);
+      case AssetForm.file:
+      case AssetForm.bundle:
+      case AssetForm.client:
+      case AssetForm.origin:
+        if (!supports(ref)) return null;
+        return _vectorFromBytes(ref,
+            width: width,
+            height: height,
+            fit: fit,
+            alignment: alignment,
+            colorFilter: colorFilter,
+            loadingBuilder: loadingBuilder,
+            errorBuilder: errorBuilder);
       case AssetForm.unknown:
         return null;
     }
   }
+
+  Widget _vectorFromBytes(
+    AssetRef ref, {
+    required double? width,
+    required double? height,
+    required BoxFit fit,
+    required AlignmentGeometry alignment,
+    required ColorFilter? colorFilter,
+    required Widget Function()? loadingBuilder,
+    required Widget Function(Object? error)? errorBuilder,
+  }) =>
+      FutureBuilder<Uint8List?>(
+        future: bytesFor(ref),
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return loadingBuilder?.call() ??
+                SizedBox(width: width, height: height);
+          }
+          final bytes = snapshot.data;
+          if (bytes == null) {
+            return errorBuilder?.call(snapshot.error) ??
+                const SizedBox.shrink();
+          }
+          if (errorBuilder != null) {
+            return _WatchedVector(
+                loader: SvgBytesLoader(bytes),
+                width: width,
+                height: height,
+                fit: fit,
+                alignment: alignment,
+                colorFilter: colorFilter,
+                loadingBuilder: loadingBuilder,
+                errorBuilder: errorBuilder);
+          }
+          return SvgPicture.memory(bytes,
+              width: width,
+              height: height,
+              fit: fit,
+              alignment: alignment,
+              colorFilter: colorFilter);
+        },
+      );
 
   /// Raw bytes for [ref], or `null` when unsupported or unreadable.
   Future<Uint8List?> bytesFor(AssetRef ref) async {
@@ -269,9 +355,16 @@ class AssetResolver {
             ? null
             : originReader!(ref.uri, ref.origin);
       case AssetForm.network:
+        // With no fetch part, network bytes are the ImageProvider's job;
+        // fetching one here would duplicate Flutter's cache.
+        final fetch = this.fetch;
+        if (fetch == null) return null;
+        try {
+          return await fetch.fetch(Uri.parse(ref.uri), serverId: serverId);
+        } on HostError {
+          return null;
+        }
       case AssetForm.unknown:
-        // Network bytes are the ImageProvider's job; nothing here needs them
-        // as a buffer, and fetching one would duplicate Flutter's cache.
         return null;
     }
   }
@@ -303,4 +396,72 @@ Uint8List? decodeDataUri(String uri) {
   } catch (_) {
     return null;
   }
+}
+
+/// A vector picture whose failure to load or to be read is seen: the caller
+/// draws what stands in its place.
+class _WatchedVector extends StatefulWidget {
+  const _WatchedVector({
+    super.key,
+    required this.loader,
+    required this.width,
+    required this.height,
+    required this.fit,
+    required this.alignment,
+    required this.colorFilter,
+    required this.loadingBuilder,
+    required this.errorBuilder,
+  });
+
+  final BytesLoader loader;
+  final double? width;
+  final double? height;
+  final BoxFit fit;
+  final AlignmentGeometry alignment;
+  final ColorFilter? colorFilter;
+  final Widget Function()? loadingBuilder;
+  final Widget Function(Object? error) errorBuilder;
+
+  @override
+  State<_WatchedVector> createState() => _WatchedVectorState();
+}
+
+class _WatchedVectorState extends State<_WatchedVector> {
+  late Future<ByteData> _bytes;
+
+  // A loader may throw as it is called.
+  Future<ByteData> _load() =>
+      Future.sync(() => widget.loader.loadBytes(context));
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _bytes = _load();
+  }
+
+  @override
+  void didUpdateWidget(_WatchedVector oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.loader != oldWidget.loader) {
+      _bytes = _load();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<ByteData>(
+        future: _bytes,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) return widget.errorBuilder(snapshot.error);
+          if (!snapshot.hasData) {
+            return widget.loadingBuilder?.call() ??
+                SizedBox(width: widget.width, height: widget.height);
+          }
+          return SvgPicture(widget.loader,
+              width: widget.width,
+              height: widget.height,
+              fit: widget.fit,
+              alignment: widget.alignment,
+              colorFilter: widget.colorFilter);
+        },
+      );
 }

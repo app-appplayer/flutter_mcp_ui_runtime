@@ -182,9 +182,13 @@ class PageTransitionBuilder {
     );
     final tween = Tween(begin: const Offset(1.0, 0.0), end: Offset.zero)
         .chain(CurveTween(curve: springCurve));
-    return SlideTransition(
-      position: animation.drive(tween),
-      child: child,
+    // The page comes in from the side the text ends at.
+    return Builder(
+      builder: (context) => SlideTransition(
+        position: animation.drive(tween),
+        textDirection: Directionality.maybeOf(context),
+        child: child,
+      ),
     );
   }
 
@@ -216,6 +220,7 @@ class PageTransitionBuilder {
                 stiffness: stiffness,
                 damping: damping,
               )))),
+              textDirection: Directionality.maybeOf(context),
               child: child,
             );
 

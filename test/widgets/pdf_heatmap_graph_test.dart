@@ -91,7 +91,8 @@ void main() {
         },
       });
 
-      expect(find.text('No document'), findsOneWidget);
+      expect(find.byType(Text), findsNothing,
+          reason: '12 §12.11 — what the runtime cannot do is not drawn');
       expect(stateManager.get<String>('failed'), contains('no src'),
           reason: '§6.13 — a viewer that draws an empty frame and says nothing '
               'looks like a document that is still loading');
@@ -113,8 +114,7 @@ void main() {
       // The test platform has no PDF renderer, so this is the branch a
       // desktop or mobile host without one takes — and it is checked before
       // the source is examined, since no source is displayable here.
-      expect(find.text('PDF viewing is not available on this platform'),
-          findsOneWidget);
+      expect(find.byType(Text), findsNothing);
       expect(stateManager.get<String>('failed'), contains('no PDF renderer'));
     });
   });

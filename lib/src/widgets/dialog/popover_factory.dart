@@ -135,6 +135,11 @@ class _PopoverState extends State<_Popover> {
             ? !(spaceAbove > 120 || spaceAbove >= spaceBelow)
             : spaceBelow >= spaceAbove;
 
+    // The popover hangs from the edge the text starts at.
+    final direction = Directionality.of(context);
+    final above = AlignmentDirectional.topStart.resolve(direction);
+    final under = AlignmentDirectional.bottomStart.resolve(direction);
+
     _entry = OverlayEntry(
       builder: (_) => Stack(
         children: [
@@ -148,8 +153,8 @@ class _PopoverState extends State<_Popover> {
           CompositedTransformFollower(
             link: _link,
             showWhenUnlinked: false,
-            targetAnchor: below ? Alignment.bottomLeft : Alignment.topLeft,
-            followerAnchor: below ? Alignment.topLeft : Alignment.bottomLeft,
+            targetAnchor: below ? under : above,
+            followerAnchor: below ? above : under,
             child: Material(
               elevation: 4,
               borderRadius: BorderRadius.circular(6),

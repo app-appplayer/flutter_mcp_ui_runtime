@@ -9,6 +9,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_mcp_ui_runtime/src/actions/action_handler.dart';
 import 'package:flutter_mcp_ui_runtime/src/binding/binding_engine.dart';
+import 'package:flutter_mcp_ui_runtime/src/capabilities/runtime_capabilities.dart';
 import 'package:flutter_mcp_ui_runtime/src/renderer/render_context.dart';
 import 'package:flutter_mcp_ui_runtime/src/renderer/renderer.dart';
 import 'package:flutter_mcp_ui_runtime/src/runtime/default_widgets.dart';
@@ -17,6 +18,7 @@ import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/widgets/advanced/rich_text_editor_factory.dart';
 import 'package:flutter_test/flutter_test.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 const _allControls = [
   'bold',
@@ -34,12 +36,18 @@ void main() {
   late StateManager stateManager;
   late RenderContext context;
 
+  // The host parts the context reads: the built-in English words, unless a
+  // test swaps in a host that supplies none.
+  late RuntimeCapabilities parts;
+
   setUp(() {
     stateManager = StateManager()..initialize(<String, dynamic>{});
     final registry = WidgetRegistry();
     DefaultWidgets.registerAll(registry);
     final bindingEngine = BindingEngine();
     final actionHandler = ActionHandler();
+    parts = BuiltInHostParts.all();
+    actionHandler.capabilitiesSource = () => parts;
     context = RenderContext(
       renderer: Renderer(
         widgetRegistry: registry,
@@ -334,6 +342,18 @@ void main() {
       expect(tooltips, contains('Quote'),
           reason: 'an icon-only toolbar with no tooltips is unreadable to a '
               'screen reader and to anyone unsure what the glyph means');
+      expect(tooltips, contains('Numbered list'));
+    });
+
+    testWidgets('with no words part the buttons stay and carry no tooltip',
+        (tester) async {
+      parts = RuntimeCapabilities.none;
+      await pump(tester,
+          editor(extra: {'format': 'markdown', 'toolbar': _allControls}));
+
+      expect(find.byType(Tooltip), findsNothing);
+      expect(find.byIcon(Icons.format_bold), findsOneWidget);
+      expect(find.byIcon(Icons.format_quote), findsOneWidget);
     });
   });
   // What the editor writes out is what the next screen renders and what the

@@ -59,7 +59,7 @@ class ContainerWidgetFactory extends WidgetFactory {
     // as documented. The flat form lets `box` fully absorb what the
     // legacy `constrained` widget expressed.
     BoxConstraints? boxConstraints =
-        parseConstraints(properties['constraints']);
+        constraintsOf(properties['constraints'], context);
     final flatMinW =
         readDimension(properties['minWidth'], context);
     final flatMaxW =
@@ -89,7 +89,7 @@ class ContainerWidgetFactory extends WidgetFactory {
       height: height,
       constraints: boxConstraints,
       decoration: decoration,
-      alignment: parseAlignment(properties[core.PropertyKeys.alignment]),
+      alignment: alignmentOf(properties[core.PropertyKeys.alignment], context),
       child: child,
     );
 
@@ -97,16 +97,14 @@ class ContainerWidgetFactory extends WidgetFactory {
       container = BoxDecorationResolver.wrapWithBackdrop(
         container,
         sigma: backdropSigma,
-        radius: decoration?.borderRadius is BorderRadius
-            ? decoration!.borderRadius as BorderRadius
-            : null,
+        radius: decoration?.borderRadius,
       );
     }
 
     return applyCommonWrappers(container, properties, context);
   }
 
-  EdgeInsets? _resolveEdgeInsets(dynamic value, RenderContext context) {
+  EdgeInsetsGeometry? _resolveEdgeInsets(dynamic value, RenderContext context) {
     if (value == null) return null;
 
     // Top-level responsive override (e.g. `padding: {compact: 8,
@@ -136,7 +134,7 @@ class ContainerWidgetFactory extends WidgetFactory {
         _reportUnresolvedSpacing(token);
         return null;
       }
-      return parseEdgeInsets(resolved);
+      return parseInsets(resolved);
     }
 
     // For simple values, resolve and parse.
@@ -157,7 +155,7 @@ class ContainerWidgetFactory extends WidgetFactory {
       _reportUnresolvedSpacing(resolved);
       return null;
     }
-    return parseEdgeInsets(resolved);
+    return parseInsets(resolved);
   }
 
   /// Once per distinct token: insets are read on every rebuild, and a

@@ -212,6 +212,30 @@ class BundleUiReadAdapter implements UiPort {
     List<UiError> warnings,
   ) async {
     final uiSection = bundle.ui;
+    // A section that is a definition as such, as BundleUiWriteAdapter writes
+    // it: what the manifest says of the application stands over it.
+    final whole = uiSection?.raw;
+    if (whole != null &&
+        (whole['type'] == 'application' || whole['type'] == 'page')) {
+      final definition = <String, dynamic>{
+        ...whole,
+        if (whole['type'] == 'application') ...{
+          'title': whole['title'] ?? manifest.name,
+          'id': manifest.id,
+          if (manifest.description != null) 'description': manifest.description,
+          if (meta.icon != null) 'icon': meta.icon,
+          if (meta.splash != null) 'splash': meta.splash!.toJson(),
+          if (manifest.category != null) 'category': manifest.category!.name,
+          if (meta.publisher != null) 'publisher': meta.publisher!.toJson(),
+          if (meta.timestamps != null) 'timestamps': meta.timestamps!.toJson(),
+          if (meta.screenshots?.isNotEmpty ?? false)
+            'screenshots': meta.screenshots,
+        },
+      };
+      return warnings.isEmpty
+          ? UiResult.ok(definition)
+          : UiResult.okWithWarnings(definition, warnings);
+    }
     final routes = BundlePageAdapter.toRoutes(uiSection);
 
     Map<String, dynamic>? initialState;

@@ -17,7 +17,8 @@ class ComboboxFactory extends WidgetFactory {
     final properties = extractProperties(definition);
 
     final binding = stringOf(properties['binding'], context);
-    final options = listOf(properties['options'], context) ?? const [];
+    final options = listOf(
+            properties['options'] ?? properties['items'], context) ?? const [];
     final allowCustom = context.resolve<bool?>(properties['allowCustom']) ?? true;
     final enabled = context.resolve<bool?>(properties['enabled']) ?? true;
     final label = context.resolve<String?>(properties['label']);

@@ -62,7 +62,8 @@ class BottomNavigationBarWidgetFactory extends WidgetFactory {
       }
       return const BottomNavigationBarItem(
         icon: Icon(Icons.home),
-        label: 'Item',
+        // An item the document left unlabelled has no label.
+        label: '',
       );
     }).toList();
 

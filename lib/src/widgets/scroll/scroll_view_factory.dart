@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../capability_absent.dart';
 import '../widget_factory.dart';
 import '../../renderer/render_context.dart';
 import '../../utils/mcp_logger.dart';
@@ -17,7 +18,7 @@ class ScrollViewFactory extends WidgetFactory {
 
     // Get other properties
     final reverse = boolOf(properties['reverse'], context) ?? false;
-    final padding = edgeInsetsOf(properties['padding'], context);
+    final padding = insetsOf(properties['padding'], context);
     final primary = boolOf(properties['primary'], context);
     // `physics` is canonical; `scrollPhysics` is its legacy name (§17.3.2).
     final physics = readScrollPhysics(
@@ -105,7 +106,7 @@ class ScrollViewFactory extends WidgetFactory {
     required bool reverse,
     required ScrollPhysics? physics,
     required bool? primary,
-    required EdgeInsets? padding,
+    required EdgeInsetsGeometry? padding,
   }) {
     final slivers = <Widget>[
       for (final def in defs)
@@ -183,15 +184,13 @@ class ScrollViewFactory extends WidgetFactory {
           delegate: _sliverChildren(def, context),
         );
       default:
-        // Worded with the renderer's marker so failure-watching surfaces see it.
+        // A sliver type the runtime does not know is not drawn; the failure
+        // goes to the host, which shows it or not (spec 06 §6.13.2).
         return SliverToBoxAdapter(
-          child: context.renderer.renderWidget(
-            <String, dynamic>{
-              'type': 'text',
-              'content': 'Error rendering scrollView: unknown sliver type: '
-                  '$type',
-            },
-            context,
+          child: Undrawn(
+            message: 'Error rendering scrollView: unknown sliver type: $type',
+            action: 'scrollView',
+            renderContext: context,
           ),
         );
     }

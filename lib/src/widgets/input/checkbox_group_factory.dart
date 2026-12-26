@@ -10,7 +10,8 @@ class CheckboxGroupFactory extends WidgetFactory {
 
     // Extract properties
     final label = stringOf(properties['label'], context);
-    final options = properties['options'] as List<dynamic>? ?? [];
+    final options = entriesOf(
+            properties['options'] ?? properties['items'], context) ?? [];
     final enabled = context.resolve(properties['enabled'] ?? true) as bool;
     final direction =
         readEnum(properties['direction'] ?? properties['orientation'], context) ??
@@ -80,14 +81,14 @@ class CheckboxGroupFactory extends WidgetFactory {
         }
       }
 
-      return CheckboxListTile(
+      return WidgetFactory.tapTarget(CheckboxListTile(
         title: Text(label),
         value: isChecked,
         onChanged: handler,
         dense: true,
         contentPadding: EdgeInsets.zero,
         controlAffinity: ListTileControlAffinity.leading,
-      );
+      ), context);
     }).toList();
 
     Widget checkboxGroup;

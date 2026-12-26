@@ -228,7 +228,7 @@ Map<String, dynamic> _asPage(String type, Map<String, dynamic> fragment) {
 List<_Case> _buildCases() {
   final root = _findRepoRoot();
   final dir = Directory(
-    p.join(root, 'specs', 'mcp_ui_dsl', 'spec', '1.4', 'widgets'),
+    p.join(root, 'specs', 'mcp_ui_dsl', 'spec', '1.5', 'widgets'),
   );
   if (!dir.existsSync()) return const <_Case>[];
 

@@ -25,10 +25,10 @@ class StepperWidgetFactory extends WidgetFactory {
         _parseStepperType(properties['stepperType'] ?? properties['type']) ??
             StepperType.vertical;
     final physics = readScrollPhysics(properties['physics'], context);
-    final margin = edgeInsetsOf(properties['margin'], context);
+    final margin = insetsOf(properties['margin'], context);
 
     // Extract steps
-    final stepsData = properties['steps'] as List<dynamic>? ?? [];
+    final stepsData = entriesOf(properties['steps'], context) ?? [];
     final steps =
         stepsData.map((stepData) => _buildStep(stepData, context)).toList();
 
@@ -101,7 +101,8 @@ class StepperWidgetFactory extends WidgetFactory {
     }
 
     return Step(
-      title: const Text('Step'),
+      // A step the document left untitled has no title.
+      title: const Text(''),
       content: Container(),
     );
   }

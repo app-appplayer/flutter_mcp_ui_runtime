@@ -1,8 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
+import 'package:flutter/foundation.dart' show Uint8List;
 import '../binding/binding_engine.dart';
+import '../capabilities/runtime_capabilities.dart';
+import '../host/document_scope.dart';
+import '../host/host_gate.dart';
+import '../host/live_runs.dart';
+import '../host/host_parts.dart';
 import '../renderer/render_context.dart';
 import '../utils/debounce.dart';
 import '../utils/mcp_logger.dart';
@@ -10,6 +15,16 @@ import 'validation_engine.dart' show ValidationResult;
 
 /// Base validator class
 abstract class Validator {
+  /// Answers a word of spec 12 §12.11 by key. Where null, the words of the
+  /// context the validation runs in are asked. The runtime carries no
+  /// message of its own: with no word the message is the empty string and
+  /// the value is still rejected.
+  String Function(String key)? words;
+
+  /// The word for [key]: from [words], else from [context], else empty.
+  String wordFor(String key, RenderContext? context) =>
+      words?.call(key) ?? context?.word(key) ?? '';
+
   /// Validate a value
   ValidationResult validate(dynamic value, RenderContext? context);
 
@@ -20,6 +35,7 @@ abstract class Validator {
 /// Custom validator that uses expressions for validation
 /// according to MCP UI DSL v1.0 specification
 class CustomValidator extends Validator {
+  static final MCPLogger _logger = MCPLogger('CustomValidator');
   final String expression;
   final BindingEngine bindingEngine;
   final String? message;
@@ -34,7 +50,7 @@ class CustomValidator extends Validator {
   ValidationResult validate(dynamic value, RenderContext? context) {
     if (context == null) {
       return ValidationResult.invalid(
-        message ?? 'Context required for custom validation',
+        message ?? wordFor('validation.failed', context),
       );
     }
 
@@ -57,11 +73,13 @@ class CustomValidator extends Validator {
       }
 
       return ValidationResult.invalid(
-        message ?? 'Validation failed',
+        message ?? wordFor('validation.failed', context),
       );
     } catch (e) {
+      // The cause goes to the diagnostic channel, not to the field.
+      _logger.error('Custom validation error', e);
       return ValidationResult.invalid(
-        'Validation error: ${e.toString()}',
+        message ?? wordFor('validation.failed', context),
       );
     }
   }
@@ -87,8 +105,9 @@ abstract class AsyncValidator extends Validator {
 
   @override
   ValidationResult validate(dynamic value, RenderContext? context) {
-    // Sync validation always returns pending for async validators
-    return ValidationResult.pending('Validating...');
+    // An asynchronous rule answers pending when asked synchronously. The
+    // message is the host's word for `validation.pending` (spec 12 §12.11).
+    return ValidationResult.pending(wordFor('validation.pending', context));
   }
 
   /// Validate with debouncing
@@ -98,7 +117,7 @@ abstract class AsyncValidator extends Validator {
     void Function(ValidationResult) callback,
   ) {
     // Show pending state immediately
-    callback(ValidationResult.pending('Validating...'));
+    callback(ValidationResult.pending(wordFor('validation.pending', context)));
 
     // Debounce the actual validation
     _debouncer.runAsync(() async {
@@ -106,8 +125,13 @@ abstract class AsyncValidator extends Validator {
         final result = await validateAsync(value, context);
         callback(result);
       } catch (e) {
+        // The cause goes to the diagnostic channel; the field carries the
+        // host's word for a check that could not be made.
         _logger.error('Async validation error', e);
-        callback(ValidationResult.invalid('Validation error: ${e.toString()}'));
+        context?.reportFailure('Validation error: $e',
+            action: 'validation.async', error: e);
+        callback(ValidationResult.invalid(
+            wordFor('validation.unavailable', context)));
       }
     });
   }
@@ -129,11 +153,17 @@ class RemoteValidator extends AsyncValidator {
   final String? fieldName;
   final String? message;
 
+  /// The host's HTTP part. Where null, the part of the context the
+  /// validation runs in is used; the request is the host's to make (spec 06
+  /// §6.6), and with no part the value is not validated.
+  final HttpPort? http;
+
   RemoteValidator({
     required this.endpoint,
     this.headers,
     this.fieldName,
     this.message,
+    this.http,
     super.debounceMilliseconds,
   });
 
@@ -149,21 +179,45 @@ class RemoteValidator extends AsyncValidator {
         body['value'] = value;
       }
 
-      // Make HTTP request
-      final response = await http
-          .post(
-            Uri.parse(endpoint),
-            headers: {
-              'Content-Type': 'application/json',
-              ...?headers,
-            },
-            body: jsonEncode(body),
-          )
-          .timeout(
-            const Duration(seconds: 30),
-            onTimeout: () =>
-                throw TimeoutException('Validation request timed out'),
-          );
+      // The request is made by the host.
+      final uri = Uri.parse(endpoint);
+      final gate = context?.hostGate ??
+          HostGate(() => RuntimeCapabilities.none, LiveRuns());
+      final HttpAnswer answer;
+      try {
+        answer = await gate.call(
+          HostOperation(
+            'validation.remote',
+            target: HostTarget(uri: uri),
+            params: {'url': endpoint, 'method': 'POST'},
+            scope: context?.documentScope ?? DocumentScope.none,
+            userInitiated: false,
+            surface: context?.liveBuildContext,
+            reports: true,
+          ),
+          http ?? context?.capabilities.http,
+          (http, request) => http.send(
+            request,
+            HttpExchange(
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...?headers,
+              },
+              body: Uint8List.fromList(utf8.encode(jsonEncode(body))),
+              timeout: const Duration(seconds: 30),
+            ),
+          ),
+        );
+      } on HostError catch (_) {
+        return ValidationResult.invalid(
+            message ?? wordFor('validation.unavailable', context));
+      }
+      final response = (
+        statusCode: answer.status,
+        body: utf8.decode(answer.body, allowMalformed: true),
+        reasonPhrase: answer.statusText,
+      );
 
       // Handle response
       if (response.statusCode == 200) {
@@ -181,7 +235,9 @@ class RemoteValidator extends AsyncValidator {
               return const ValidationResult(isValid: true);
             } else {
               return ValidationResult.invalid(
-                errorMessage?.toString() ?? message ?? 'Validation failed',
+                errorMessage?.toString() ??
+                    message ??
+                    wordFor('validation.failed', context),
                 details: responseData['metadata'] as Map<String, dynamic>?,
               );
             }
@@ -192,8 +248,10 @@ class RemoteValidator extends AsyncValidator {
         } catch (e) {
           // JSON parsing error
           _logger.error('Failed to parse validation response', e);
+          context?.reportFailure('Invalid validation response: $e',
+              action: 'validation.remote', error: e);
           return ValidationResult.invalid(
-              message ?? 'Invalid validation response');
+              message ?? wordFor('validation.unavailable', context));
         }
       } else if (response.statusCode == 400 || response.statusCode == 422) {
         // Validation failure
@@ -203,31 +261,38 @@ class RemoteValidator extends AsyncValidator {
               errorData['message'] ??
               response.reasonPhrase;
           return ValidationResult.invalid(
-            errorMessage?.toString() ?? message ?? 'Validation failed',
+            errorMessage?.toString() ??
+                    message ??
+                    wordFor('validation.failed', context),
           );
         } catch (e) {
           return ValidationResult.invalid(
-            message ?? 'Validation failed: ${response.reasonPhrase}',
+            message ?? wordFor('validation.failed', context),
           );
         }
       } else {
-        // Server error
+        // Server error. The status goes to the diagnostic channel, where an
+        // author reads that the endpoint is broken; the field carries the
+        // host's word for a check that could not be made.
+        context?.reportFailure(
+            'Remote validation answered ${response.statusCode}',
+            code: HostErrorCodes.network,
+            action: 'validation.remote');
         return ValidationResult.invalid(
-          message ?? 'Server error: ${response.statusCode}',
+          message ?? wordFor('validation.unavailable', context),
         );
       }
     } catch (e) {
       _logger.error('Remote validation error', e);
+      context?.reportFailure('Remote validation error: $e',
+          action: 'validation.remote', error: e);
 
       if (e is TimeoutException) {
         return ValidationResult.invalid(
-            message ?? 'Validation request timed out');
-      } else if (e is http.ClientException) {
-        return ValidationResult.invalid(
-            message ?? 'Network error during validation');
+            message ?? wordFor('validation.unavailable', context));
       } else {
         return ValidationResult.invalid(
-          message ?? 'Validation error: ${e.toString()}',
+          message ?? wordFor('validation.unavailable', context),
         );
       }
     }
@@ -263,7 +328,7 @@ class CompositeAsyncValidator extends AsyncValidator {
       final result = await validator.validateAsync(value, context);
 
       if (!result.isValid) {
-        errors.add(result.message ?? 'Validation failed');
+        errors.add(result.message ?? wordFor('validation.failed', context));
 
         if (stopOnFirstError) {
           return ValidationResult.invalid(errors.first);
@@ -275,7 +340,8 @@ class CompositeAsyncValidator extends AsyncValidator {
       return ValidationResult.valid;
     }
 
-    return ValidationResult.invalid(errors.join(', '));
+    return ValidationResult.invalid(
+        errors.where((error) => error.isNotEmpty).join(', '));
   }
 
   @override

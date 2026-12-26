@@ -314,10 +314,12 @@ void main() {
         expect(result.reason, contains('not in allowlist'));
       });
 
-      test('blocks shell metacharacters', () {
+      test('blocks shell metacharacters where argument patterns are declared',
+          () {
         final checker = PermissionChecker(PermissionsConfig(
           shell: ShellPermissionConfig(
             allowedCommands: ['echo'],
+            allowArgPatterns: [r'.*'],
           ),
         ));
 

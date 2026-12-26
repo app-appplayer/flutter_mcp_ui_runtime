@@ -85,6 +85,7 @@ void main() {
         content: const Text('body'),
         title: 'Heads up',
         type: DialogType.alert,
+        defaultActionText: 'OK',
       );
       await tester.pumpAndSettle();
 

@@ -375,7 +375,11 @@ void main() {
       await tester.pump();
 
       expect(find.text('TopLeft'), findsOneWidget);
-      expect(find.byType(Align), findsOneWidget);
+      // The page places its content with an Align of its own; the widget's
+      // is the one around the text.
+      expect(
+          find.ancestor(of: find.text('TopLeft'), matching: find.byType(Align)),
+          findsNWidgets(2));
 
       final textPos = tester.getTopLeft(find.text('TopLeft'));
       expect(textPos.dx, lessThan(50));
@@ -396,7 +400,9 @@ void main() {
       await tester.pump();
 
       expect(find.text('DefaultAlign'), findsOneWidget);
-      final align = tester.widget<Align>(find.byType(Align));
+      final align = tester.widget<Align>(find
+          .ancestor(of: find.text('DefaultAlign'), matching: find.byType(Align))
+          .first);
       expect(align.alignment, equals(Alignment.center));
     });
   });

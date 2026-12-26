@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 
 import '../../renderer/render_context.dart';
 import '../widget_factory.dart';
@@ -29,11 +30,12 @@ class RangeSliderWidgetFactory extends WidgetFactory {
     final onChangeStart = actionOf(properties['onChangeStart'], context);
     final onChangeEnd = actionOf(properties['onChangeEnd'], context);
 
-    Widget rangeSlider = RangeSlider(
-      values: RangeValues(
-        values.start.clamp(min, max).toDouble(),
-        values.end.clamp(min, max).toDouble(),
-      ),
+    final shown = RangeValues(
+      values.start.clamp(min, max).toDouble(),
+      values.end.clamp(min, max).toDouble(),
+    );
+    final slider = RangeSlider(
+      values: shown,
       min: min,
       max: max,
       divisions: divisions,
@@ -91,7 +93,19 @@ class RangeSliderWidgetFactory extends WidgetFactory {
           : null,
     );
 
-    return applyCommonWrappers(rangeSlider, properties, context);
+    return applyCommonWrappers(
+        _RangeKeys(
+          values: shown,
+          min: min,
+          max: max,
+          divisions: divisions,
+          onChanged: slider.onChanged,
+          onChangeStart: slider.onChangeStart,
+          onChangeEnd: slider.onChangeEnd,
+          child: slider,
+        ),
+        properties,
+        context);
   }
 
   RangeValues? _parseRangeValues(dynamic values) {
@@ -133,5 +147,77 @@ class RangeSliderWidgetFactory extends WidgetFactory {
     }
 
     return null;
+  }
+}
+
+/// Arrow Left and Right step the thumb that has the focus (13 §13.4.3):
+/// Flutter's range slider gives each thumb a focus stop and answers no key
+/// on it.
+class _RangeKeys extends StatefulWidget {
+  const _RangeKeys({
+    required this.values,
+    required this.min,
+    required this.max,
+    required this.divisions,
+    required this.onChanged,
+    required this.onChangeStart,
+    required this.onChangeEnd,
+    required this.child,
+  });
+
+  final RangeValues values;
+  final double min;
+  final double max;
+  final int? divisions;
+  final void Function(RangeValues values)? onChanged;
+  final void Function(RangeValues values)? onChangeStart;
+  final void Function(RangeValues values)? onChangeEnd;
+  final Widget child;
+
+  @override
+  State<_RangeKeys> createState() => _RangeKeysState();
+}
+
+class _RangeKeysState extends State<_RangeKeys> {
+  final FocusNode _around = FocusNode(
+    debugLabel: 'rangeSlider',
+    canRequestFocus: false,
+    skipTraversal: true,
+  );
+
+  @override
+  void dispose() {
+    _around.dispose();
+    super.dispose();
+  }
+
+  void _step(int steps) {
+    // The stops of the two thumbs, the start first.
+    final onStart = _around.descendants.firstOrNull?.hasFocus ?? false;
+    final RangeValues(:start, :end) = widget.values;
+    // Without divisions, as far as one press moves Flutter's own slider.
+    final by =
+        steps * (widget.max - widget.min) / (widget.divisions ?? 20);
+    final next = onStart
+        ? RangeValues((start + by).clamp(widget.min, end).toDouble(), end)
+        : RangeValues(start, (end + by).clamp(start, widget.max).toDouble());
+    if (next == widget.values) return;
+    widget.onChangeStart?.call(widget.values);
+    widget.onChanged?.call(next);
+    widget.onChangeEnd?.call(next);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final right = Directionality.of(context) == TextDirection.ltr ? 1 : -1;
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
+            _step(right),
+        const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
+            _step(-right),
+      },
+      child: Focus(focusNode: _around, child: widget.child),
+    );
   }
 }

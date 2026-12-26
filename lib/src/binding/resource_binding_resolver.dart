@@ -1,27 +1,44 @@
 /// Resource binding resolver for MCP UI DSL v1.1
 ///
-/// Resolves {{resources.*}} bindings to loaded resource data.
-/// Resources are global, read-only data loaded from MCP resource subscriptions.
+/// Resolves {{resources.*}} bindings to the resources a document declares
+/// (spec 03 §3.5.6).
 library resource_binding_resolver;
 
+import '../renderer/render_context.dart';
 import '../utils/mcp_logger.dart';
+import 'binding_source.dart';
 
 /// Resolves resource-related binding expressions
-class ResourceBindingResolver {
+class ResourceBindingResolver implements PathSource {
   final MCPLogger _logger = MCPLogger('ResourceBindingResolver');
 
   /// Cached resource data keyed by resource ID
   final Map<String, dynamic> _resourceData = {};
 
   /// Check if a binding expression is a resources binding
-  bool isResourceBinding(String expression) {
-    return expression.startsWith('{{resources.') && expression.endsWith('}}');
-  }
+  bool isResourceBinding(String expression) =>
+      BindingPath.ofBinding(expression, 'resources') != null;
 
   /// Extract the resource path from an expression
-  String? extractPath(String expression) {
-    if (!isResourceBinding(expression)) return null;
-    return expression.substring(12, expression.length - 2);
+  String? extractPath(String expression) =>
+      BindingPath.ofBinding(expression, 'resources')?.name;
+
+  /// A resource that is loaded. Any other path under `resources` is the
+  /// document's own state.
+  @override
+  bool owns(BindingPath path, RenderContext context) =>
+      path.steps.isNotEmpty &&
+      ((context.resources?.declares(path.steps.first) ?? false) ||
+          hasResource(path.steps.first));
+
+  /// A resource the document declares (03 §3.5.6) reads as its `value`,
+  /// `status`, `subscribed` and `error`.
+  @override
+  Object? read(BindingPath path, RenderContext context) {
+    final declared = context.resources;
+    return declared != null && declared.declares(path.steps.first)
+        ? declared.read(path.steps)
+        : _valueAt(path);
   }
 
   /// Update cached data for a resource
@@ -43,43 +60,12 @@ class ResourceBindingResolver {
   ///
   /// Example: `{{resources.config.data}}`, `{{resources.settings.theme}}`
   dynamic resolve(String expression) {
-    final path = extractPath(expression);
-    if (path == null) return null;
-
-    return _resolveResource(path);
+    final path = BindingPath.ofBinding(expression, 'resources');
+    return path == null ? null : _valueAt(path);
   }
 
-  /// Resolve a resource path
-  dynamic _resolveResource(String path) {
-    final parts = path.split('.');
-    if (parts.isEmpty) return null;
-
-    final resourceId = parts[0];
-
-    // If only resource ID, return the full data
-    if (parts.length == 1) {
-      return _resourceData[resourceId];
-    }
-
-    // Navigate the remaining path through the data
-    dynamic current = _resourceData[resourceId];
-    if (current == null) {
-      _logger.debug('Resource not found: $resourceId');
-      return null;
-    }
-
-    for (int i = 1; i < parts.length; i++) {
-      if (current is Map<String, dynamic>) {
-        current = current[parts[i]];
-      } else if (current is Map) {
-        current = current[parts[i]];
-      } else {
-        return null;
-      }
-    }
-
-    return current;
-  }
+  dynamic _valueAt(BindingPath path) =>
+      BindingPath.walk(_resourceData[path.steps.first], path.steps.skip(1));
 
   /// Check if a resource exists
   bool hasResource(String resourceId) {

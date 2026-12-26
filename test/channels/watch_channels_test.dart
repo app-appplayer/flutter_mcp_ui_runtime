@@ -12,7 +12,10 @@ import 'dart:io';
 import 'package:flutter_mcp_ui_runtime/src/channels/channel_types/directory_watch_channel.dart';
 import 'package:flutter_mcp_ui_runtime/src/platform/host_platform.dart';
 import 'package:flutter_mcp_ui_runtime/src/channels/channel_types/file_watch_channel.dart';
+import 'package:flutter_mcp_ui_runtime/src/host/host_parts.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../support/built_in_calls.dart';
 
 void main() {
   late Directory root;
@@ -27,16 +30,16 @@ void main() {
 
   group('FileWatchChannel', () {
     test('a file that is not there is refused by name', () async {
-      final channel = FileWatchChannel(path: '${root.path}/missing.txt');
+      final channel = fileWatchChannel(path: '${root.path}/missing.txt');
 
-      await expectLater(channel.start(), throwsA(isA<FileSystemException>()),
+      await expectLater(channel.start(), throwsA(isA<HostError>().having((e) => e.code, 'code', 'NOT_FOUND')),
           reason: 'a watch that starts on nothing reports no events, which '
               'reads exactly like a file that never changes');
       expect(channel.isActive, isFalse);
     });
 
     test('before it starts the stream is empty rather than null', () async {
-      final channel = FileWatchChannel(path: '${root.path}/a.txt');
+      final channel = fileWatchChannel(path: '${root.path}/a.txt');
 
       expect(await channel.stream.isEmpty, isTrue);
     });
@@ -44,7 +47,7 @@ void main() {
     test('a modification is reported, and stopping releases the watcher',
         () async {
       final file = File('${root.path}/a.txt')..writeAsStringSync('one');
-      final channel = FileWatchChannel(path: file.path);
+      final channel = fileWatchChannel(path: file.path);
 
       await channel.start();
       expect(channel.isActive, isTrue);
@@ -72,7 +75,7 @@ void main() {
 
     test('starting twice does not open a second watcher', () async {
       final file = File('${root.path}/a.txt')..writeAsStringSync('one');
-      final channel = FileWatchChannel(path: file.path);
+      final channel = fileWatchChannel(path: file.path);
 
       await channel.start();
       var closed = false;
@@ -91,7 +94,7 @@ void main() {
     });
 
     test('stopping a channel that never started is not an error', () async {
-      await FileWatchChannel(path: '${root.path}/a.txt').stop();
+      await fileWatchChannel(path: '${root.path}/a.txt').stop();
     });
 
     test('an event carries a shape a document can bind to', () {
@@ -119,11 +122,11 @@ void main() {
     tearDown(HostPlatform.clearOverride);
 
     test('watching a file is refused by name', () async {
-      final channel = FileWatchChannel(path: '/tmp/whatever.txt');
+      final channel = fileWatchChannel(path: '/tmp/whatever.txt');
 
       await expectLater(
         channel.start(),
-        throwsA(isA<UnsupportedError>().having(
+        throwsA(isA<HostError>().having(
             (e) => e.toString(), 'message', contains('not supported on web'))),
         reason: 'a channel that starts and never emits is indistinguishable '
             'from a file nobody is touching',
@@ -131,11 +134,11 @@ void main() {
     });
 
     test('watching a directory is refused by name', () async {
-      final channel = DirectoryWatchChannel(path: '/tmp');
+      final channel = directoryWatchChannel(path: '/tmp');
 
       await expectLater(
         channel.start(),
-        throwsA(isA<UnsupportedError>().having(
+        throwsA(isA<HostError>().having(
             (e) => e.toString(), 'message', contains('not supported on web'))),
       );
     });
@@ -143,14 +146,14 @@ void main() {
 
   group('DirectoryWatchChannel', () {
     test('a directory that is not there is refused by name', () async {
-      final channel = DirectoryWatchChannel(path: '${root.path}/missing');
+      final channel = directoryWatchChannel(path: '${root.path}/missing');
 
-      await expectLater(channel.start(), throwsA(isA<FileSystemException>()));
+      await expectLater(channel.start(), throwsA(isA<HostError>().having((e) => e.code, 'code', 'NOT_FOUND')));
       expect(channel.isActive, isFalse);
     });
 
     test('a new file in the directory is reported', () async {
-      final channel = DirectoryWatchChannel(path: root.path);
+      final channel = directoryWatchChannel(path: root.path);
       await channel.start();
 
       final events = <DirectoryWatchEvent>[];
@@ -171,18 +174,18 @@ void main() {
     }, timeout: const Timeout(Duration(seconds: 30)));
 
     test('a recursive watch is declared as such', () {
-      expect(DirectoryWatchChannel(path: root.path, recursive: true).recursive,
+      expect(directoryWatchChannel(path: root.path, recursive: true).recursive,
           isTrue);
-      expect(DirectoryWatchChannel(path: root.path).recursive, isFalse);
+      expect(directoryWatchChannel(path: root.path).recursive, isFalse);
     });
 
     test('before it starts the stream is empty rather than null', () async {
       expect(
-          await DirectoryWatchChannel(path: root.path).stream.isEmpty, isTrue);
+          await directoryWatchChannel(path: root.path).stream.isEmpty, isTrue);
     });
 
     test('starting twice does not open a second watcher', () async {
-      final channel = DirectoryWatchChannel(path: root.path);
+      final channel = directoryWatchChannel(path: root.path);
 
       await channel.start();
       var closed = false;

@@ -51,7 +51,8 @@ class TextFormFieldWidgetFactory extends WidgetFactory {
 
     // Parse validation rules
     final validationDef = properties['validation'];
-    final validationRules = ValidationEngine.parseValidation(validationDef);
+    final validationRules =
+        ValidationEngine.parseValidation(validationDef, words: context.word);
 
     // Check for custom validation expression
     final customValidation = readString(properties['customValidation'], context);
@@ -67,8 +68,10 @@ class TextFormFieldWidgetFactory extends WidgetFactory {
     }
 
     // Handle onChange action
-    final changeAction = properties['onChange'] ?? properties['change'];
-    final submitAction = properties['onSubmit'] ?? properties['submit'];
+    final changeAction =
+        actionOf(properties['onChange'] ?? properties['change'], context);
+    final submitAction =
+        actionOf(properties['onSubmit'] ?? properties['submit'], context);
 
     // Build validator
     String? Function(String?)? validator;
@@ -131,11 +134,19 @@ class TextFormFieldWidgetFactory extends WidgetFactory {
 
         // Execute action if change is specified
         if (changeAction != null) {
-          context.actionHandler.execute(changeAction, context);
+          context.actionHandler.execute(
+              changeAction,
+              context.createChildContext(variables: {
+                'event': {'value': newValue, 'type': 'change'},
+              }));
         }
       },
       onFieldSubmitted: submitAction != null
-          ? (_) => context.actionHandler.execute(submitAction, context)
+          ? (value) => context.actionHandler.execute(
+              submitAction,
+              context.createChildContext(variables: {
+                'event': {'value': value, 'type': 'submit'},
+              }))
           : null,
     );
   }
@@ -256,7 +267,8 @@ class _AsyncValidatedTextFieldState extends State<_AsyncValidatedTextField>
     final enabled = readBool(properties['enabled'], widget.context) ?? true;
 
     // Handle onChange action
-    final changeAction = properties['onChange'] ?? properties['change'];
+    final changeAction = readAction(
+        properties['onChange'] ?? properties['change'], widget.context);
     final path = readString(properties['binding'], widget.context);
 
     return AnimatedBuilder(
@@ -271,7 +283,12 @@ class _AsyncValidatedTextFieldState extends State<_AsyncValidatedTextField>
           decoration: InputDecoration(
             hintText: hint,
             labelText: label,
-            helperText: isPending ? 'Validating...' : helperText,
+            // While an asynchronous rule is checked the helper line is the
+            // host's word for `validation.pending` (spec 12 §12.11); with no
+            // word the progress mark stands alone.
+            helperText: isPending
+                ? widget.context.wordOrNull('validation.pending')
+                : helperText,
             errorText: fieldError,
             prefixIcon: prefixIcon != null
                 ? Icon(TextFormFieldWidgetFactory()._parseIcon(prefixIcon))

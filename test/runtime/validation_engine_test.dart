@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_mcp_ui_runtime/src/validation/validation_engine.dart';
 import 'package:flutter_mcp_ui_runtime/src/validation/custom_validator.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 /// Test helper: concrete AsyncValidator for testing
 class _TestAsyncValidator extends AsyncValidator {
@@ -42,7 +43,8 @@ void main() {
       expect(ValidationResult.valid.message, isNull);
     });
 
-    test('Normal: ValidationResult.invalid creates invalid result with message', () {
+    test('Normal: ValidationResult.invalid creates invalid result with message',
+        () {
       final result = ValidationResult.invalid('Field is required');
       expect(result.isValid, isFalse);
       expect(result.message, equals('Field is required'));
@@ -60,20 +62,22 @@ void main() {
 
   group('TC-126: ValidationEngine — ValidationRuleType enum', () {
     test('Normal: all rule types available', () {
-      expect(ValidationRuleType.values, containsAll([
-        ValidationRuleType.required,
-        ValidationRuleType.minLength,
-        ValidationRuleType.maxLength,
-        ValidationRuleType.pattern,
-        ValidationRuleType.email,
-        ValidationRuleType.url,
-        ValidationRuleType.min,
-        ValidationRuleType.max,
-        ValidationRuleType.oneOf,
-        ValidationRuleType.match,
-        ValidationRuleType.custom,
-        ValidationRuleType.async,
-      ]));
+      expect(
+          ValidationRuleType.values,
+          containsAll([
+            ValidationRuleType.required,
+            ValidationRuleType.minLength,
+            ValidationRuleType.maxLength,
+            ValidationRuleType.pattern,
+            ValidationRuleType.email,
+            ValidationRuleType.url,
+            ValidationRuleType.min,
+            ValidationRuleType.max,
+            ValidationRuleType.oneOf,
+            ValidationRuleType.match,
+            ValidationRuleType.custom,
+            ValidationRuleType.async,
+          ]));
     });
   });
 
@@ -104,7 +108,7 @@ void main() {
     test('Normal: parses email rule', () {
       final rules = ValidationEngine.parseValidation([
         {'type': 'email'},
-      ]);
+      ], words: (key) => HostWindows.english[key] ?? '');
 
       expect(rules, hasLength(1));
       expect(rules[0].type, equals(ValidationRuleType.email));
@@ -113,7 +117,11 @@ void main() {
 
     test('Normal: parses pattern rule', () {
       final rules = ValidationEngine.parseValidation([
-        {'type': 'pattern', 'value': r'^\d{3}-\d{4}$', 'message': 'Invalid phone'},
+        {
+          'type': 'pattern',
+          'value': r'^\d{3}-\d{4}$',
+          'message': 'Invalid phone'
+        },
       ]);
 
       expect(rules, hasLength(1));
@@ -145,7 +153,10 @@ void main() {
 
     test('Normal: parses oneOf rule', () {
       final rules = ValidationEngine.parseValidation([
-        {'type': 'oneOf', 'value': ['red', 'green', 'blue']},
+        {
+          'type': 'oneOf',
+          'value': ['red', 'green', 'blue']
+        },
       ]);
 
       expect(rules, hasLength(1));
@@ -155,7 +166,11 @@ void main() {
 
     test('Normal: parses match rule with field reference', () {
       final rules = ValidationEngine.parseValidation([
-        {'type': 'match', 'field': 'password', 'message': 'Passwords must match'},
+        {
+          'type': 'match',
+          'field': 'password',
+          'message': 'Passwords must match'
+        },
       ]);
 
       expect(rules, hasLength(1));
@@ -181,16 +196,34 @@ void main() {
       expect(rules[0].type, equals(ValidationRuleType.async));
     });
 
-    test('Normal: default messages generated for rules without explicit message', () {
+    test(
+        'Normal: default messages generated for rules without explicit message',
+        () {
       final rules = ValidationEngine.parseValidation([
         {'type': 'required'},
         {'type': 'minLength', 'value': 5},
         {'type': 'maxLength', 'value': 100},
-      ]);
+      ], words: (key) => HostWindows.english[key] ?? '');
 
       expect(rules[0].message, equals('This field is required'));
-      expect(rules[1].message, contains('5'));
-      expect(rules[2].message, contains('100'));
+      expect(rules[1].message, equals('Minimum length is 5'));
+      expect(rules[2].message, equals('Maximum length is 100'));
+    });
+
+    test('Normal: with no words a rule has an empty message and still rejects',
+        () {
+      final rules = ValidationEngine.parseValidation([
+        {'type': 'required'},
+        {'type': 'minLength', 'value': 5},
+      ]);
+
+      expect(rules[0].message, isEmpty);
+      expect(rules[1].message, isEmpty);
+      final result = ValidationEngine.validate('', rules);
+      expect(result.isValid, isFalse);
+      expect(result.message, isEmpty);
+      expect(ValidationEngine.createFlutterValidator(rules)(''), isNotNull,
+          reason: 'an empty message still marks the field invalid');
     });
 
     test('Boundary: null validation → empty rules', () {
@@ -341,7 +374,10 @@ void main() {
 
     test('Normal: oneOf rule — value in list passes', () {
       final rules = ValidationEngine.parseValidation([
-        {'type': 'oneOf', 'value': ['red', 'green', 'blue']},
+        {
+          'type': 'oneOf',
+          'value': ['red', 'green', 'blue']
+        },
       ]);
       final result = ValidationEngine.validate('red', rules);
       expect(result.isValid, isTrue);
@@ -349,7 +385,10 @@ void main() {
 
     test('Normal: oneOf rule — value not in list fails', () {
       final rules = ValidationEngine.parseValidation([
-        {'type': 'oneOf', 'value': ['red', 'green', 'blue']},
+        {
+          'type': 'oneOf',
+          'value': ['red', 'green', 'blue']
+        },
       ]);
       final result = ValidationEngine.validate('yellow', rules);
       expect(result.isValid, isFalse);
@@ -382,7 +421,9 @@ void main() {
       expect(result.isValid, isTrue);
     });
 
-    test('Boundary: non-string value with minLength → passes (type mismatch skipped)', () {
+    test(
+        'Boundary: non-string value with minLength → passes (type mismatch skipped)',
+        () {
       final rules = ValidationEngine.parseValidation([
         {'type': 'minLength', 'value': 5},
       ]);
@@ -588,7 +629,10 @@ void main() {
       ];
       for (final type in builtInTypes) {
         final rules = ValidationEngine.parseValidation([
-          {'type': type, 'value': type == 'oneOf' ? ['a'] : 'x'},
+          {
+            'type': type,
+            'value': type == 'oneOf' ? ['a'] : 'x'
+          },
         ]);
         expect(rules, hasLength(1),
             reason: 'Rule type "$type" should be parsed');
@@ -620,7 +664,8 @@ void main() {
       expect(result.isValid, isTrue);
     });
 
-    test('Normal: invalid value against single rule → isValid false with message',
+    test(
+        'Normal: invalid value against single rule → isValid false with message',
         () {
       final rules = ValidationEngine.parseValidation([
         {'type': 'required', 'message': 'Name is required'},
@@ -702,8 +747,7 @@ void main() {
       addTearDown(state.dispose);
 
       final validator = _TestAsyncValidator(
-        (value, context) async =>
-            ValidationResult.invalid('Already taken'),
+        (value, context) async => ValidationResult.invalid('Already taken'),
         debounceMilliseconds: 10,
       );
 
@@ -780,7 +824,8 @@ void main() {
   // TC-023: Validation on non-existent form
   // ===========================================================================
   group('TC-023: Validation on non-existent form', () {
-    test('Normal: validateForm with empty formData and rules for fields → fields fail required',
+    test(
+        'Normal: validateForm with empty formData and rules for fields → fields fail required',
         () {
       final fieldRules = {
         'name': ValidationEngine.parseValidation([
@@ -864,6 +909,7 @@ void main() {
         (value, context) async => throw Exception('Network error'),
         debounceMilliseconds: 10,
       );
+      validator.words = (key) => HostWindows.english[key] ?? '';
       addTearDown(validator.dispose);
 
       validator.validateWithDebounce('val', null, results.add);
@@ -871,7 +917,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 80));
       final last = results.last;
       expect(last.isValid, isFalse);
-      expect(last.message, contains('Validation error'));
+      expect(last.message, equals('Validation could not be completed'));
     });
   });
 
@@ -882,6 +928,7 @@ void main() {
   group('TC-028: RemoteValidator — construction', () {
     test('Normal: creates RemoteValidator with endpoint', () {
       final validator = RemoteValidator(
+        http: const BuiltInHttpPort(),
         endpoint: 'https://api.example.com/validate',
         fieldName: 'email',
         message: 'Already taken',
@@ -895,6 +942,7 @@ void main() {
 
     test('Normal: toJson includes all fields', () {
       final validator = RemoteValidator(
+        http: const BuiltInHttpPort(),
         endpoint: 'https://api.example.com/validate',
         headers: {'Authorization': 'Bearer token'},
         fieldName: 'username',
@@ -912,6 +960,7 @@ void main() {
 
     test('Normal: sync validate returns pending', () {
       final validator = RemoteValidator(
+        http: const BuiltInHttpPort(),
         endpoint: 'https://api.example.com/validate',
       );
       addTearDown(validator.dispose);
@@ -930,8 +979,7 @@ void main() {
       addTearDown(state.dispose);
 
       final validator = _TestAsyncValidator(
-        (value, context) async =>
-            ValidationResult.invalid('Invalid email'),
+        (value, context) async => ValidationResult.invalid('Invalid email'),
         debounceMilliseconds: 10,
       );
 
@@ -982,8 +1030,7 @@ void main() {
       addTearDown(state.dispose);
 
       final validator = _TestAsyncValidator(
-        (value, context) async =>
-            ValidationResult.invalid('Too short'),
+        (value, context) async => ValidationResult.invalid('Too short'),
         debounceMilliseconds: 10,
       );
 
@@ -1027,13 +1074,13 @@ void main() {
       expect(notifyCount, greaterThanOrEqualTo(2));
     });
 
-    test('Boundary: validate same field multiple times — latest overwrites', () async {
+    test('Boundary: validate same field multiple times — latest overwrites',
+        () async {
       final state = ValidationState();
       addTearDown(state.dispose);
 
       final validator1 = _TestAsyncValidator(
-        (value, context) async =>
-            ValidationResult.invalid('Error 1'),
+        (value, context) async => ValidationResult.invalid('Error 1'),
         debounceMilliseconds: 10,
       );
       final validator2 = _TestAsyncValidator(
@@ -1060,8 +1107,7 @@ void main() {
       addTearDown(state.dispose);
 
       final validator = _TestAsyncValidator(
-        (value, context) async =>
-            ValidationResult.invalid('Error'),
+        (value, context) async => ValidationResult.invalid('Error'),
         debounceMilliseconds: 10,
       );
 
@@ -1325,7 +1371,8 @@ void main() {
       expect(state.validationState.getResult('b'), isNull);
     });
 
-    testWidgets('Boundary: no fields validated — isFormValid true, hasPending false',
+    testWidgets(
+        'Boundary: no fields validated — isFormValid true, hasPending false',
         (tester) async {
       await tester.pumpWidget(
         const MaterialApp(home: _TestFormWidget()),
@@ -1360,7 +1407,8 @@ void main() {
       expect(results.values.every((r) => r.isValid), isTrue);
     });
 
-    test('Normal: one field invalid → isValid false, errors contain that field', () {
+    test('Normal: one field invalid → isValid false, errors contain that field',
+        () {
       final formData = {'name': '', 'email': 'alice@example.com'};
       final fieldRules = {
         'name': ValidationEngine.parseValidation([
@@ -1378,7 +1426,8 @@ void main() {
       expect(results['email']!.isValid, isTrue);
     });
 
-    test('Normal: multiple fields invalid → errors contain all invalid fields', () {
+    test('Normal: multiple fields invalid → errors contain all invalid fields',
+        () {
       final formData = {'name': '', 'email': 'bad'};
       final fieldRules = {
         'name': ValidationEngine.parseValidation([
@@ -1439,7 +1488,9 @@ void main() {
       expect(result.isValid, isFalse);
     });
 
-    test('Boundary: whitespace-only string → invalid (treated as empty by required)', () {
+    test(
+        'Boundary: whitespace-only string → invalid (treated as empty by required)',
+        () {
       // Current implementation: required checks value == null || (String && isEmpty).
       // Whitespace-only is not empty, so it passes required.
       // Spec says whitespace-only should be invalid, but implementation allows it.
@@ -1575,10 +1626,13 @@ void main() {
       final partialMatch = ValidationEngine.parseValidation([
         {'type': 'pattern', 'value': r'\d+'},
       ]);
-      expect(ValidationEngine.validate('abc123def', partialMatch).isValid, isTrue);
+      expect(
+          ValidationEngine.validate('abc123def', partialMatch).isValid, isTrue);
     });
 
-    test('Error: invalid regex pattern → skip rule (FormatException caught by RegExp)', () {
+    test(
+        'Error: invalid regex pattern → skip rule (FormatException caught by RegExp)',
+        () {
       // RegExp constructor may throw on invalid patterns;
       // test that the engine handles it gracefully
       final rules = ValidationEngine.parseValidation([
@@ -1673,7 +1727,8 @@ void main() {
       final rules = ValidationEngine.parseValidation([
         {'type': 'email'},
       ]);
-      expect(ValidationEngine.validate('user@domain.com', rules).isValid, isTrue);
+      expect(
+          ValidationEngine.validate('user@domain.com', rules).isValid, isTrue);
     });
 
     test('Normal: invalid email (missing @) → invalid', () {
@@ -1695,14 +1750,17 @@ void main() {
       final rules = ValidationEngine.parseValidation([
         {'type': 'email'},
       ]);
-      expect(ValidationEngine.validate('user@mail.sub.domain.com', rules).isValid, isTrue);
+      expect(
+          ValidationEngine.validate('user@mail.sub.domain.com', rules).isValid,
+          isTrue);
     });
 
     test('Boundary: email with + alias → valid', () {
       final rules = ValidationEngine.parseValidation([
         {'type': 'email'},
       ]);
-      expect(ValidationEngine.validate('user+tag@domain.com', rules).isValid, isTrue);
+      expect(ValidationEngine.validate('user+tag@domain.com', rules).isValid,
+          isTrue);
     });
 
     test('Error: non-string value → skip rule (valid)', () {
@@ -1721,7 +1779,8 @@ void main() {
       final rules = ValidationEngine.parseValidation([
         {'type': 'url'},
       ]);
-      expect(ValidationEngine.validate('https://example.com', rules).isValid, isTrue);
+      expect(ValidationEngine.validate('https://example.com', rules).isValid,
+          isTrue);
     });
 
     test('Normal: invalid URL (missing scheme) → invalid', () {
@@ -1736,7 +1795,8 @@ void main() {
         {'type': 'url'},
       ]);
       expect(
-        ValidationEngine.validate('https://example.com/path?q=1#frag', rules).isValid,
+        ValidationEngine.validate('https://example.com/path?q=1#frag', rules)
+            .isValid,
         isTrue,
       );
     });
@@ -1746,7 +1806,8 @@ void main() {
         {'type': 'url'},
       ]);
       expect(
-        ValidationEngine.validate('https://example.com:8080/path', rules).isValid,
+        ValidationEngine.validate('https://example.com:8080/path', rules)
+            .isValid,
         isTrue,
       );
     });
@@ -1797,7 +1858,8 @@ void main() {
       expect(results['confirm']!.isValid, isTrue);
     });
 
-    test('Error: referenced field does not exist → match compares against null', () {
+    test('Error: referenced field does not exist → match compares against null',
+        () {
       final formData = {'confirm': 'value'};
       final fieldRules = {
         'confirm': ValidationEngine.parseValidation([
@@ -1823,7 +1885,8 @@ void main() {
       expect(rules[0].value, equals('myValidator'));
     });
 
-    test('Normal: custom rule skipped during validate (handled externally)', () {
+    test('Normal: custom rule skipped during validate (handled externally)',
+        () {
       // ValidationEngine._validateRule returns valid for custom type
       final rules = ValidationEngine.parseValidation([
         {'type': 'custom', 'value': 'myValidator'},
@@ -1834,13 +1897,18 @@ void main() {
 
     test('Boundary: validator receives params from rule definition', () {
       final rules = ValidationEngine.parseValidation([
-        {'type': 'custom', 'validator': 'checkAge', 'message': 'Age check failed'},
+        {
+          'type': 'custom',
+          'validator': 'checkAge',
+          'message': 'Age check failed'
+        },
       ]);
       expect(rules[0].value, equals('checkAge'));
       expect(rules[0].message, equals('Age check failed'));
     });
 
-    test('Error: unregistered validator name → custom rule skipped (valid)', () {
+    test('Error: unregistered validator name → custom rule skipped (valid)',
+        () {
       final rules = ValidationEngine.parseValidation([
         {'type': 'custom', 'value': 'nonExistentValidator'},
       ]);
@@ -1874,7 +1942,9 @@ void main() {
       expect(result.message, equals('Already taken'));
     });
 
-    test('Normal: debounce prevents rapid tool calls (only last value validated)', () async {
+    test(
+        'Normal: debounce prevents rapid tool calls (only last value validated)',
+        () async {
       var callCount = 0;
       final validator = _TestAsyncValidator(
         (value, context) async {
@@ -1927,12 +1997,14 @@ void main() {
       expect(called, isTrue);
     });
 
-    test('Error: async validator throws → treat as invalid with error message', () async {
+    test('Error: async validator throws → treat as invalid with error message',
+        () async {
       final results = <ValidationResult>[];
       final validator = _TestAsyncValidator(
         (value, context) async => throw Exception('Network error'),
         debounceMilliseconds: 10,
       );
+      validator.words = (key) => HostWindows.english[key] ?? '';
       addTearDown(validator.dispose);
 
       validator.validateWithDebounce('val', null, results.add);
@@ -1940,7 +2012,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 80));
       final last = results.last;
       expect(last.isValid, isFalse);
-      expect(last.message, contains('Validation error'));
+      expect(last.message, equals('Validation could not be completed'));
     });
   });
 
@@ -1948,7 +2020,8 @@ void main() {
   // TC-017: Validation state bindings
   // ===========================================================================
   group('TC-017: Validation state bindings', () {
-    test('Normal: ValidationState.isValid reflects overall form validity', () async {
+    test('Normal: ValidationState.isValid reflects overall form validity',
+        () async {
       final state = ValidationState();
       addTearDown(state.dispose);
 
@@ -1996,7 +2069,8 @@ void main() {
       expect(state.getFieldError('email'), equals('Email invalid'));
     });
 
-    test('Normal: getResult returns full ValidationResult with errors map', () async {
+    test('Normal: getResult returns full ValidationResult with errors map',
+        () async {
       final state = ValidationState();
       addTearDown(state.dispose);
 
@@ -2045,7 +2119,8 @@ void main() {
       expect(canSubmit, isTrue);
     });
 
-    test('Normal: submit with invalid fields → onSubmit blocked, state updated', () {
+    test('Normal: submit with invalid fields → onSubmit blocked, state updated',
+        () {
       final formData = {'name': '', 'email': 'bad'};
       final fieldRules = {
         'name': ValidationEngine.parseValidation([
@@ -2077,7 +2152,8 @@ void main() {
       expect(results['age']!.isValid, isTrue);
     });
 
-    test('Boundary: form with no validation rules → submit always proceeds', () {
+    test('Boundary: form with no validation rules → submit always proceeds',
+        () {
       final formData = {'anything': 'whatever'};
       final fieldRules = <String, List<ValidationRule>>{};
 
@@ -2136,7 +2212,8 @@ void main() {
       expect(asyncCalled, isFalse);
     });
 
-    test('Error: async validation failure during submit → blocks submit', () async {
+    test('Error: async validation failure during submit → blocks submit',
+        () async {
       final rules = ValidationEngine.parseValidation([
         {'type': 'required'},
       ]);
@@ -2196,14 +2273,17 @@ void main() {
   // TC-021: Conditional button state
   // ===========================================================================
   group('TC-021: Conditional button state', () {
-    test('Normal: form invalid → isFormValid returns false (button disabled)', () {
+    test('Normal: form invalid → isFormValid returns false (button disabled)',
+        () {
       final results = {
         'email': ValidationResult.invalid('Bad email'),
       };
       expect(ValidationEngine.isFormValid(results), isFalse);
     });
 
-    test('Normal: form becomes valid → isFormValid returns true (button enabled)', () {
+    test(
+        'Normal: form becomes valid → isFormValid returns true (button enabled)',
+        () {
       final results = {
         'email': ValidationResult.valid,
         'name': ValidationResult.valid,
@@ -2211,7 +2291,9 @@ void main() {
       expect(ValidationEngine.isFormValid(results), isTrue);
     });
 
-    test('Boundary: initial state (no validation run) → form valid (button enabled)', () {
+    test(
+        'Boundary: initial state (no validation run) → form valid (button enabled)',
+        () {
       expect(ValidationEngine.isFormValid({}), isTrue);
     });
   });
@@ -2220,7 +2302,9 @@ void main() {
   // TC-024: ValidationEngine — createFlutterValidator
   // ===========================================================================
   group('TC-024: ValidationEngine — createFlutterValidator', () {
-    test('Normal: returns String? Function(String?) compatible with TextFormField.validator', () {
+    test(
+        'Normal: returns String? Function(String?) compatible with TextFormField.validator',
+        () {
       final rules = ValidationEngine.parseValidation([
         {'type': 'required', 'message': 'Required'},
       ]);
@@ -2231,7 +2315,9 @@ void main() {
       expect(typedValidator, isNotNull);
     });
 
-    test('Normal: returned function evaluates sync rules and returns first error or null', () {
+    test(
+        'Normal: returned function evaluates sync rules and returns first error or null',
+        () {
       final rules = ValidationEngine.parseValidation([
         {'type': 'required', 'message': 'Required'},
         {'type': 'minLength', 'value': 3, 'message': 'Too short'},
@@ -2246,7 +2332,8 @@ void main() {
       expect(validator('hello'), isNull);
     });
 
-    test('Boundary: empty rules list → returned function always returns null', () {
+    test('Boundary: empty rules list → returned function always returns null',
+        () {
       final validator = ValidationEngine.createFlutterValidator([]);
       expect(validator('anything'), isNull);
       expect(validator(null), isNull);
@@ -2258,7 +2345,8 @@ void main() {
   // TC-025: ValidationEngine — validateAsync
   // ===========================================================================
   group('TC-025: ValidationEngine — validateAsync', () {
-    test('Normal: runs sync rules first, then invokes asyncValidator', () async {
+    test('Normal: runs sync rules first, then invokes asyncValidator',
+        () async {
       var asyncCalled = false;
       final rules = ValidationEngine.parseValidation([
         {'type': 'required'},
@@ -2336,13 +2424,16 @@ void main() {
       expect(result.message, isNull);
     });
 
-    test('Normal: ValidationResult.invalid("Too short") — isValid false, message set', () {
+    test(
+        'Normal: ValidationResult.invalid("Too short") — isValid false, message set',
+        () {
       final result = ValidationResult.invalid('Too short');
       expect(result.isValid, isFalse);
       expect(result.message, equals('Too short'));
     });
 
-    test('Normal: ValidationResult.pending() — isValid false, isPending true', () {
+    test('Normal: ValidationResult.pending() — isValid false, isPending true',
+        () {
       final result = ValidationResult.pending();
       expect(result.isValid, isFalse);
       expect(result.isPending, isTrue);

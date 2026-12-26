@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart' show PropertyKeys;
 import '../../models/ui_definition.dart' show LifecycleDefinition;
+import '../capability_absent.dart';
 import '../lifecycle_host.dart';
 import '../widget_factory.dart';
 import '../../renderer/render_context.dart';
@@ -27,14 +28,15 @@ class UseTemplateFactory extends WidgetFactory {
     final resolved = templateRegistry.resolve(definition);
 
     if (resolved == null) {
+      // A `use` that names no resolvable template draws nothing; the host's
+      // failure part is told which one (spec 12 §12.11).
       final templateName = definition[PropertyKeys.template] ?? 'unknown';
-      return Builder(
-        builder: (bctx) => Center(
-          child: Text(
-            'Template not found: $templateName',
-            style: TextStyle(color: Theme.of(bctx).colorScheme.error),
-          ),
-        ),
+      return Undrawn(
+        message: 'Template not found: $templateName',
+        action: 'use',
+        renderContext: context,
+        width: 0,
+        height: 0,
       );
     }
 

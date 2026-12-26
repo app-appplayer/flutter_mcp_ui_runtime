@@ -15,7 +15,8 @@ class MultiSelectFactory extends WidgetFactory {
     final properties = extractProperties(definition);
 
     final binding = stringOf(properties['binding'], context);
-    final options = listOf(properties['options'], context) ?? const [];
+    final options = listOf(
+            properties['options'] ?? properties['items'], context) ?? const [];
     final placeholder = context.resolve<String?>(properties['placeholder']);
     final label = context.resolve<String?>(properties['label']);
     final enabled = context.resolve<bool?>(properties['enabled']) ?? true;
@@ -53,6 +54,8 @@ class MultiSelectFactory extends WidgetFactory {
       selected: selected,
       onChanged: commit,
       searchable: context.resolve<bool?>(properties['searchable']) ?? false,
+      selectAllLabel: context.word('multiSelect.selectAll'),
+      clearLabel: context.word('multiSelect.clear'),
     );
   }
 
@@ -99,7 +102,14 @@ class _MultiSelectField extends StatefulWidget {
     this.label,
     this.placeholder,
     this.maxSelections,
+    this.selectAllLabel = '',
+    this.clearLabel = '',
   });
+
+  /// The words on the select-all and clear controls, as the host's words part
+  /// gives them (spec 12 §12.11); empty where it gives none.
+  final String selectAllLabel;
+  final String clearLabel;
 
   final List<_MultiSelectOption> options;
   final List<dynamic> selected;
@@ -164,7 +174,8 @@ class _MultiSelectFieldState extends State<_MultiSelectField> {
                     ),
                 ],
               )
-            : Text('${widget.selected.length} selected');
+            // The count alone: the runtime adds no word to it.
+            : Text('${widget.selected.length}');
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -207,12 +218,12 @@ class _MultiSelectFieldState extends State<_MultiSelectField> {
                             widget.options.map((o) => o.value).toList(),
                           )
                       : null,
-                  child: const Text('Select all'),
+                  child: Text(widget.selectAllLabel),
                 ),
                 TextButton(
                   onPressed:
                       widget.enabled ? () => widget.onChanged(const []) : null,
-                  child: const Text('Clear'),
+                  child: Text(widget.clearLabel),
                 ),
               ],
             ),

@@ -1,45 +1,81 @@
-// `voiceInput` — the whole of what happens once capture is running.
+// `voiceInput` — a capture from the request to its end.
 //
-// The platform split resolves to a no-op stub anywhere but a browser, so off
-// the web the widget could only ever take its "not available" branch. What
-// sits below that branch is not browser code: the transcript reaching its
-// binding, the events a document listens for, the indicator that tells a user
-// the microphone is live, and the maximum duration that turns it off again. A
-// microphone with no visible state, or one that keeps running past the
-// ceiling the document set, is the failure that matters most here — nobody
-// can see it happening.
+// The capture is the host's; what the runtime owns is the transcript
+// reaching its binding, the events a document listens for, the indicator
+// that tells a user the microphone is live, and the maximum duration that
+// turns it off again. A microphone with no visible state, or one that keeps
+// running past the ceiling the document set, is the failure that matters
+// most here — nobody can see it happening.
+
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_mcp_ui_runtime/src/actions/action_handler.dart';
 import 'package:flutter_mcp_ui_runtime/src/binding/binding_engine.dart';
+import 'package:flutter_mcp_ui_runtime/src/capabilities/runtime_capabilities.dart';
 import 'package:flutter_mcp_ui_runtime/src/renderer/render_context.dart';
 import 'package:flutter_mcp_ui_runtime/src/renderer/renderer.dart';
 import 'package:flutter_mcp_ui_runtime/src/runtime/default_widgets.dart';
 import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
 import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
-import 'package:flutter_mcp_ui_runtime/src/widgets/input/platform/speech.dart';
-import 'package:flutter_mcp_ui_runtime/src/widgets/input/voice_input_factory.dart';
+import 'package:flutter_mcp_ui_runtime/src/host/host_parts.dart';
 import 'package:flutter_test/flutter_test.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
-/// A capture session the test drives, standing in for the browser's.
-class _FakeSession implements SpeechSession {
+/// A capture the test drives.
+class _FakeSession {
+  final StreamController<SpeechUpdate> updates =
+      StreamController<SpeechUpdate>();
   bool stopped = false;
 
+  HostStream<SpeechUpdate> get stream =>
+      HostStream<SpeechUpdate>(updates.stream, () async => stopped = true);
+}
+
+/// A host's speech part.
+class _FakeSpeech implements SpeechPort {
+  final List<_FakeSession> sessions = [];
+  final List<HostRequest> requests = [];
+  SpeechOptions? options;
+
+  /// What [listen] waits for: the person's answer about the microphone.
+  Future<void>? grant;
+  Object? refusal;
+
   @override
-  void stop() => stopped = true;
+  Future<HostStream<SpeechUpdate>> listen(
+      HostRequest request, SpeechOptions options) async {
+    requests.add(request);
+    this.options = options;
+    if (grant case final grant?) await grant;
+    if (refusal case final refusal?) throw refusal;
+    final session = _FakeSession();
+    sessions.add(session);
+    return session.stream;
+  }
+}
+
+class _Failures implements FailureSink {
+  final List<HostFailure> told = [];
+
+  @override
+  void report(HostFailure failure) => told.add(failure);
 }
 
 void main() {
   late StateManager stateManager;
   late RenderContext context;
 
-  // The last session handed out, and the callbacks it was started with.
-  _FakeSession? session;
-  late void Function(String, bool) emitResult;
-  late void Function(String) emitError;
-  late void Function() emitEnd;
-  late Map<String, Object?> startedWith;
+  // The host parts the context reads: the built-in English words, unless a
+  // test swaps in a host that supplies none.
+  late RuntimeCapabilities parts;
+
+  late _FakeSpeech speech;
+  late _Failures failures;
+
+  _FakeSession? session() =>
+      speech.sessions.isEmpty ? null : speech.sessions.last;
 
   setUp(() {
     stateManager = StateManager()..initialize(<String, dynamic>{});
@@ -47,6 +83,10 @@ void main() {
     DefaultWidgets.registerAll(registry);
     final bindingEngine = BindingEngine();
     final actionHandler = ActionHandler();
+    speech = _FakeSpeech();
+    failures = _Failures();
+    parts = BuiltInHostParts.all().copyWith(speech: speech, failures: failures);
+    actionHandler.capabilitiesSource = () => parts;
     context = RenderContext(
       renderer: Renderer(
         widgetRegistry: registry,
@@ -59,33 +99,6 @@ void main() {
       actionHandler: actionHandler,
       themeManager: ThemeManager.instance,
     );
-
-    session = null;
-    startedWith = <String, Object?>{};
-    debugSpeechSupported = true;
-    debugStartSpeech = ({
-      required String? language,
-      required bool continuous,
-      required bool interimResults,
-      required void Function(String, bool) onResult,
-      required void Function(String) onError,
-      required void Function() onEnd,
-    }) {
-      startedWith = <String, Object?>{
-        'language': language,
-        'continuous': continuous,
-        'interimResults': interimResults,
-      };
-      emitResult = onResult;
-      emitError = onError;
-      emitEnd = onEnd;
-      return session = _FakeSession();
-    };
-  });
-
-  tearDown(() {
-    debugSpeechSupported = null;
-    debugStartSpeech = null;
   });
 
   Future<void> pump(WidgetTester tester, Map<String, dynamic> definition) async {
@@ -117,46 +130,90 @@ void main() {
   Future<void> tapMic(WidgetTester tester) async {
     await tester.tap(find.byIcon(Icons.mic));
     await tester.pump();
+    await tester.pump();
   }
 
-  group('with no speech on this platform', () {
+  Future<void> say(WidgetTester tester, String text, {bool isFinal = false}) {
+    session()!.updates.add(SpeechUpdate(text: text, isFinal: isFinal));
+    return tester.pump();
+  }
+
+  group('with no capture to be had', () {
     testWidgets('the control says so rather than doing nothing',
         (tester) async {
-      debugSpeechSupported = false;
+      parts = RuntimeCapabilities(failures: failures);
       await pump(tester, input(extra: <String, dynamic>{
-        'onError': set('error', '{{event.message}}'),
+        'onStart': set('started', true),
+        'onError': set('error', '{{event.code}}: {{event.message}}'),
       }));
 
       await tapMic(tester);
 
-      expect(stateManager.get<String>('error'), isNotNull,
-          reason: 'a microphone button that renders and does nothing is worse '
-              'than one that reports it cannot run');
-      expect(find.text('Listening'), findsNothing);
+      expect(stateManager.get<String>('error'), startsWith('UNSUPPORTED: '));
+      expect(stateManager.get('started'), isNull);
+      expect(find.byIcon(Icons.mic), findsOneWidget);
+      expect(failures.told.single.code, 'UNSUPPORTED');
+      expect(failures.told.single.action, 'voiceInput');
+      expect(failures.told.single.handledByDocument, isTrue);
     });
 
-    testWidgets('a session that will not start is reported too',
-        (tester) async {
-      debugStartSpeech = ({
-        required String? language,
-        required bool continuous,
-        required bool interimResults,
-        required void Function(String, bool) onResult,
-        required void Function(String) onError,
-        required void Function() onEnd,
-      }) =>
-          null;
+    testWidgets('a refused microphone arrives at onError', (tester) async {
+      speech.refusal = const HostError.denied('no microphone');
       await pump(tester, input(extra: <String, dynamic>{
-        'onError': set('error', '{{event.message}}'),
+        'onStart': set('started', true),
+        'onError': set('error', '{{event.code}}: {{event.message}}'),
       }));
 
       await tapMic(tester);
 
-      expect(stateManager.get<String>('error'), contains('could not start'));
+      expect(stateManager.get<String>('error'),
+          'PERMISSION_DENIED: no microphone');
+      expect(stateManager.get('started'), isNull);
       expect(find.text('Listening'), findsNothing,
           reason: 'showing a live-capture indicator over a session that never '
               'opened tells the user the room is being recorded when it is '
               'not');
+      expect(tester.widget<IconButton>(find.byType(IconButton)).onPressed,
+          isNotNull,
+          reason: 'it can be asked for again');
+    });
+  });
+
+  group('while the grant is asked for', () {
+    testWidgets('nothing says the microphone is live', (tester) async {
+      final answer = Completer<void>();
+      speech.grant = answer.future;
+      await pump(tester,
+          input(extra: <String, dynamic>{'onStart': set('started', true)}));
+      await tapMic(tester);
+
+      expect(find.text('Listening'), findsNothing);
+      expect(stateManager.get('started'), isNull);
+      expect(tester.widget<IconButton>(find.byType(IconButton)).onPressed,
+          isNull);
+
+      answer.complete();
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Listening'), findsOneWidget);
+      expect(stateManager.get('started'), isTrue);
+    });
+
+    testWidgets('a page left meanwhile leaves no microphone on',
+        (tester) async {
+      final answer = Completer<void>();
+      speech.grant = answer.future;
+      await pump(tester,
+          input(extra: <String, dynamic>{'onStart': set('started', true)}));
+      await tapMic(tester);
+      await tester.pumpWidget(const SizedBox());
+
+      answer.complete();
+      await tester.pump();
+      await tester.pump();
+      expect(session()!.stopped, isTrue);
+      expect(stateManager.get('started'), isNull);
+      expect(tester.takeException(), isNull);
     });
   });
 
@@ -171,13 +228,13 @@ void main() {
 
       await tapMic(tester);
 
-      expect(startedWith, <String, Object?>{
-        'language': 'ko-KR',
-        'continuous': true,
-        'interimResults': true,
-      }, reason: 'a dictation field opened in the wrong language transcribes '
+      final options = speech.options!;
+      expect((options.language, options.continuous, options.interimResults),
+          ('ko-KR', true, true), reason: 'a dictation field opened in the wrong language transcribes '
           'nonsense, and one opened without interim results shows nothing '
           'until the speaker stops');
+      expect(speech.requests.single.action, 'voiceInput');
+      expect(speech.requests.single.userInitiated, isTrue);
     });
 
     testWidgets('the user is told the microphone is live', (tester) async {
@@ -210,6 +267,18 @@ void main() {
               'the label stays even when the waveform is hidden');
     });
 
+    testWidgets('with no words part the live state shows without words',
+        (tester) async {
+      parts = RuntimeCapabilities(speech: speech);
+      await pump(tester, input());
+
+      await tapMic(tester);
+
+      expect(find.text('Listening'), findsNothing);
+      expect(find.byIcon(Icons.stop), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    });
+
     testWidgets('a transcript lands at its binding, and is reported',
         (tester) async {
       await pump(tester, input(extra: <String, dynamic>{
@@ -217,16 +286,14 @@ void main() {
       }));
       await tapMic(tester);
 
-      emitResult('hello th', false);
-      await tester.pump();
+      await say(tester, 'hello th');
       expect(stateManager.get<String>('transcript'), 'hello th',
           reason: 'an interim transcript is what makes dictation feel live; '
               'holding it back until the speaker stops is the same as having '
               'no interim results at all');
       expect(stateManager.get('lastFinal'), isFalse);
 
-      emitResult('hello there', true);
-      await tester.pump();
+      await say(tester, 'hello there', isFinal: true);
       expect(stateManager.get<String>('transcript'), 'hello there');
       expect(stateManager.get('lastFinal'), isTrue);
     });
@@ -239,8 +306,7 @@ void main() {
       });
       await tapMic(tester);
 
-      emitResult('hello', true);
-      await tester.pump();
+      await say(tester, 'hello', isFinal: true);
 
       expect(stateManager.get<String>('heard'), 'hello');
     });
@@ -253,7 +319,7 @@ void main() {
       await tester.tap(find.byIcon(Icons.stop));
       await tester.pump();
 
-      expect(session!.stopped, isTrue,
+      expect(session()!.stopped, isTrue,
           reason: 'a stop that only changes the icon leaves the microphone '
               'open for the life of the page');
       expect(find.text('Listening'), findsNothing);
@@ -267,7 +333,8 @@ void main() {
       }));
       await tapMic(tester);
 
-      emitEnd();
+      unawaited(session()!.updates.close());
+      await tester.pump();
       await tester.pump();
 
       expect(stateManager.get('ended'), isTrue);
@@ -283,7 +350,9 @@ void main() {
       }));
       await tapMic(tester);
 
-      emitError('no-speech');
+      session()!.updates.addError(
+          const HostError(HostErrorCodes.failed, 'no-speech'));
+      await tester.pump();
       await tester.pump();
 
       expect(stateManager.get<String>('error'), 'no-speech');
@@ -299,9 +368,71 @@ void main() {
 
       await tester.pump(const Duration(seconds: 6));
 
-      expect(session!.stopped, isTrue,
+      expect(session()!.stopped, isTrue,
           reason: 'a microphone with no ceiling is a microphone left on');
       expect(find.text('Listening'), findsNothing);
+    });
+
+    testWidgets('a ceiling belongs to the capture it was set for',
+        (tester) async {
+      await pump(tester, input(extra: <String, dynamic>{'maxDuration': 5}));
+      await tapMic(tester);
+      await tester.pump(const Duration(seconds: 4));
+      await tester.tap(find.byIcon(Icons.stop));
+      await tester.pumpAndSettle();
+
+      await tapMic(tester);
+      await tester.pump(const Duration(seconds: 2));
+      expect(session()!.stopped, isFalse,
+          reason: 'the first ceiling has passed and is not the second one\'s');
+      expect(speech.sessions, hasLength(2));
+
+      await tester.pump(const Duration(seconds: 4));
+      expect(session()!.stopped, isTrue);
+    });
+
+    testWidgets('what was heard before the stop still arrives, and one end',
+        (tester) async {
+      await pump(tester, input(extra: <String, dynamic>{
+        'onEnd': {'type': 'state', 'action': 'increment', 'binding': 'ends'},
+      }));
+      await tapMic(tester);
+
+      session()!.updates.add(const SpeechUpdate(text: 'last', isFinal: true));
+      await tester.tap(find.byIcon(Icons.stop));
+      await tester.pumpAndSettle();
+
+      expect(stateManager.get<String>('transcript'), 'last');
+      expect(stateManager.get('ends'), 1);
+    });
+
+    testWidgets('leaving the page turns the microphone off without a word',
+        (tester) async {
+      await pump(tester,
+          input(extra: <String, dynamic>{'onEnd': set('ended', true)}));
+      await tapMic(tester);
+
+      await tester.pumpWidget(const SizedBox());
+      session()!.updates.add(const SpeechUpdate(text: 'late'));
+      await tester.pump();
+
+      expect(session()!.stopped, isTrue);
+      expect(stateManager.get('transcript'), isNull);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('the level the host measures is drawn', (tester) async {
+      await pump(tester, input());
+      await tapMic(tester);
+      double? level() => tester
+          .widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator))
+          .value;
+      expect(level(), isNull);
+
+      session()!.updates.add(const SpeechUpdate(level: 0.4));
+      await tester.pump();
+      expect(level(), 0.4);
+      expect(stateManager.get('transcript'), isNull);
     });
 
     testWidgets('a disabled control cannot be started at all', (tester) async {

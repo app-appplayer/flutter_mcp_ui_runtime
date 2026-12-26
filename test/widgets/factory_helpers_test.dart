@@ -113,20 +113,29 @@ void main() {
       })! as RoundedRectangleBorder;
 
       expect(
-          logical.borderRadius,
+          logical.borderRadius.resolve(TextDirection.ltr),
           const BorderRadius.only(
             topLeft: Radius.circular(4),
             bottomRight: Radius.circular(8),
           ));
+      expect(
+          logical.borderRadius.resolve(TextDirection.rtl),
+          const BorderRadius.only(
+            topRight: Radius.circular(4),
+            bottomLeft: Radius.circular(8),
+          ),
+          reason: 'the logical names follow the text direction');
 
       final physical = probe.parseThemeShapeMap({
         'topLeft': 4,
         'bottomRight': 8,
       })! as RoundedRectangleBorder;
 
-      expect(physical.borderRadius, logical.borderRadius,
-          reason: 'the logical names are the RTL-aware spelling of the same '
-              'corners; a theme written either way has to produce one shape');
+      expect(physical.borderRadius, logical.borderRadius.resolve(TextDirection.ltr),
+          reason: 'left to right, the logical names are the same corners as '
+              'the fixed ones; a theme written either way produces one shape');
+      expect(physical.borderRadius.resolve(TextDirection.rtl), physical.borderRadius,
+          reason: 'the fixed names stay where they are');
     });
 
     test('an unknown token, or an empty shape map, is no shape', () {

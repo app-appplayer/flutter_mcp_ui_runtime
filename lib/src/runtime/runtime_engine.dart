@@ -1,10 +1,19 @@
+import 'dart:async';
+
+import 'host_surfaces.dart';
 import '../i18n/i18n_manager.dart';
 import '../assets/asset_resolver.dart';
 import '../capabilities/media_registry.dart';
 import '../capabilities/runtime_capabilities.dart';
+import '../host/host_closing.dart';
+import '../host/document_scope.dart';
+import '../host/failure_reporter.dart';
+import '../host/host_gate.dart';
+import '../host/host_parts.dart';
+import '../host/live_runs.dart';
 import 'dart:convert';
 import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart' as core
-    show MCPUIDSLVersion;
+    show DslRule, MCPUIDSLVersion, PermissionDeclarationProblem;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import '../renderer/render_context.dart';
@@ -16,7 +25,6 @@ import 'widget_registry.dart';
 import 'default_widgets.dart';
 import '../binding/binding_engine.dart';
 import '../actions/action_handler.dart';
-import '../actions/dispatch_origin.dart';
 import '../state/state_manager.dart';
 import '../entry/entry_context.dart';
 import '../entry/entry_session.dart';
@@ -24,6 +32,7 @@ import '../services/navigation_service.dart';
 import '../services/dialog_service.dart';
 import '../services/notification_service.dart';
 import '../notifications/notification_manager.dart';
+import '../models/state_protection.dart';
 import '../models/ui_definition.dart';
 import '../models/app_metadata.dart';
 import '../routing/route_manager.dart';
@@ -32,10 +41,13 @@ import '../theme/theme_manager.dart';
 import '../utils/mcp_logger.dart';
 import '../state/computed_manager.dart';
 import '../channels/channel_manager.dart';
+import '../channels/channel_wiring.dart';
 import '../templates/template_registry.dart';
 import '../responsive/responsive_resolver.dart';
 import '../events/event_system.dart';
 import '../offline/sync_manager.dart';
+import '../offline/action_queue.dart';
+import '../resources/resource_set.dart';
 import '../offline/connectivity_manager.dart';
 import '../offline/offline_queue.dart';
 import '../plugins/plugin_system.dart';
@@ -82,7 +94,7 @@ class RuntimeEngine with ChangeNotifier {
   late final NotificationManager _notificationManager;
   late final CacheManager _cacheManager;
   late final BackgroundServiceManager _backgroundServiceManager;
-  late final ChannelManager _channelManager;
+  final ChannelManager _channelManager = ChannelManager();
   late final TemplateRegistry _templateRegistry;
 
   // v1.1 services
@@ -91,6 +103,7 @@ class RuntimeEngine with ChangeNotifier {
   late final ConnectivityManager _connectivityManager;
   late final OfflineQueue _offlineQueue;
   late final SyncManager _syncManager;
+  late final ActionQueue _actionQueue;
   late final PluginManager _pluginManager;
   late final AnimationService _animationService;
 
@@ -159,6 +172,9 @@ class RuntimeEngine with ChangeNotifier {
   ConnectivityManager get connectivityManager => _connectivityManager;
   OfflineQueue get offlineQueue => _offlineQueue;
   SyncManager get syncManager => _syncManager;
+
+  /// The actions of the documents that wait for the network (15 §15.2).
+  ActionQueue get actionQueue => _actionQueue;
   PluginManager get pluginManager => _pluginManager;
   AnimationService get animationService => _animationService;
 
@@ -201,6 +217,76 @@ class RuntimeEngine with ChangeNotifier {
 
   // Resource subscription tracking
   final Map<String, String> _resourceSubscriptions = {}; // URI -> binding
+
+  /// Where a resource action ran, by its `uri` and `binding`, when that is
+  /// not the application's state: what the host reads for it is written
+  /// there (04 §4.5).
+  final Map<(String, String), StateManager> _resourcePlaces = {};
+
+  /// Notes that the resource action on [uri] with [binding] ran in [state].
+  void noteResourcePlace(String uri, String binding, StateManager state) {
+    _resourcePlaces
+        .removeWhere((_, place) => place is PageState && place.isGone);
+    if (identical(state, _stateManager)) {
+      _resourcePlaces.remove((uri, binding));
+    } else {
+      _resourcePlaces[(uri, binding)] = state;
+    }
+  }
+
+  /// Writes what the host read of [uri] at [binding], in the place the
+  /// action that asked for it ran in; a page that was unmounted since takes
+  /// nothing.
+  void writeResource(String uri, String binding, Object? value) =>
+      (_resourcePlaces[(uri, binding)] ?? _stateManager)
+          .write(binding, value, source: 'subscription');
+
+  /// The DSL version of the place each subscription was made in.
+  final Map<String, String?> _resourceVersions = {};
+
+  /// Notes the DSL version of the document that subscribed to [uri].
+  void noteResourceVersion(String uri, String? dslVersion) =>
+      _resourceVersions[uri] = dslVersion;
+
+  /// For a document below the version of `resourcePayloadOnly`
+  /// (01 §1.7.5.1): a change of a subscribed resource adds one to
+  /// `notificationCount` where state holds an integer of that name.
+  void countResourceChange(String uri, [String? dslVersion]) {
+    final version = dslVersion ??
+        (_resourceVersions.containsKey(uri)
+            ? _resourceVersions[uri]
+            : _actionHandler.documentScope.dslVersion);
+    if (core.DslRule.resourcePayloadOnly.holds(version)) return;
+    final count = _stateManager.get<dynamic>('notificationCount');
+    if (count is int) {
+      _stateManager.set('notificationCount', count + 1,
+          source: 'subscription');
+    }
+  }
+
+  static const Object _notApplied = Object();
+
+  /// What text content stands for (04 §4.5): the value its JSON holds where
+  /// it parses, else the text itself. Text the server names JSON that does
+  /// not parse is [_notApplied].
+  static Object? _textContent(Object? text, Object? mimeType) {
+    if (text is! String) return text;
+    try {
+      return jsonDecode(text);
+    } on FormatException {
+      return _namesJson(mimeType) ? _notApplied : text;
+    }
+  }
+
+  static bool _namesJson(Object? mimeType) {
+    if (mimeType is! String) return false;
+    final type = mimeType.split(';').first.trim().toLowerCase();
+    return type == 'application/json' || type.endsWith('+json');
+  }
+
+  StateManager _stateOf(String uri) =>
+      _resourcePlaces[(uri, _resourceSubscriptions[uri] ?? '')] ??
+      _stateManager;
 
   // Getters
   bool get isInitialized => _isInitialized;
@@ -245,7 +331,158 @@ class RuntimeEngine with ChangeNotifier {
   /// [assetResolver] is. The default is [RuntimeCapabilities.none] — a runtime
   /// that performs none of them and says so, which is conformant; drawing a
   /// facsimile instead is not.
-  RuntimeCapabilities capabilities = RuntimeCapabilities.none;
+  RuntimeCapabilities get capabilities => _capabilities;
+  set capabilities(RuntimeCapabilities value) {
+    _capabilities = value;
+    _followRevocations();
+    _followDeviceFacts();
+    if (_isInitialized) _followConnectivity();
+    if (value.resources != null) _actionHandler.resources?.portSupplied();
+  }
+
+  Listenable? _followedFacts;
+
+  /// Follows the changes the host's device facts report, so that what a
+  /// document shows of `client.*` (08 §8.5) is what the host holds now.
+  void _followDeviceFacts() {
+    final changes = _capabilities.deviceFacts?.changes;
+    if (identical(changes, _followedFacts)) return;
+    final resolver = _bindingEngine.clientBindingResolver;
+    _followedFacts?.removeListener(resolver.hostChanged);
+    _followedFacts = changes;
+    changes?.addListener(resolver.hostChanged);
+    resolver.hostChanged();
+  }
+
+  void _unfollowDeviceFacts() {
+    _followedFacts
+        ?.removeListener(_bindingEngine.clientBindingResolver.hostChanged);
+    _followedFacts = null;
+    _bindingEngine.clientBindingResolver.forgetResults();
+  }
+
+  RuntimeCapabilities _capabilities = RuntimeCapabilities.none;
+
+  PermissionPort? _revocationsOf;
+  StreamSubscription<PermissionRevoked>? _revocations;
+
+  /// Follows the revocations of the host's permission part from the moment
+  /// the part is set, whether or not the document ever reads a status.
+  void _followRevocations() {
+    final port = _capabilities.permissions;
+    if (identical(port, _revocationsOf)) return;
+    _revocations?.cancel();
+    _revocationsOf = port;
+    _revocations = port?.revocations.listen(_onPermissionRevoked);
+  }
+
+  /// Not waited for: a teardown happens in the turn it is asked for.
+  void _unfollowRevocations() {
+    unawaited(_revocations?.cancel());
+    _revocations = null;
+    _revocationsOf = null;
+  }
+
+  /// Ends what runs under a revoked permission (08 §8.7). The
+  /// signal is the host's, whoever revoked — the document's own action, the
+  /// host's settings screen, another runtime of the same server — and it
+  /// holds whether or not this document declares the category. A grant
+  /// given afterwards for one target stops nothing.
+  void _onPermissionRevoked(PermissionRevoked revoked) =>
+      _actionHandler.runs.endRevoked(revoked);
+
+  bool _channelsWait = false;
+
+  /// Starts the document's own channels that start on their own, once. A
+  /// host with a permission part hears of the page they start on first, so
+  /// what the declaration asks for up front is asked before they need it
+  /// (08 §8.4.4).
+  void startDeclaredChannels() {
+    if (!_channelsWait) return;
+    _channelsWait = false;
+    _channelManager
+        .startDeclared(_parsedUIDefinition?.channels?.keys ?? const []);
+  }
+
+  /// Connectivity as `(status, type)` words for `{{client.network.*}}`: the
+  /// host's connectivity part where there is one, else what the host
+  /// reported to [connectivityManager]; null where nothing is known.
+  /// Tells the host a page opened, with the declaration in effect on it
+  /// (spec 06 §6.6.3), so a host that asks up front has its moment. The
+  /// runtime does nothing with the declaration itself.
+  void notifyPageOpened(DocumentScope page, BuildContext context) {
+    capabilities.permissions?.pageOpened(HostGate.requestOf(HostOperation(
+      'page.open',
+      scope: page,
+      surface: context,
+      userInitiated: false,
+      awaited: _actionHandler.runs.awaitedIn(page),
+    )));
+  }
+
+  ValueListenable<ConnectivityState>? _followedConnectivity;
+
+  /// Follows the host's connectivity part, where there is one, so the
+  /// offline queue and sync see what the host sees (spec 15 §15.1).
+  void _followConnectivity() {
+    final state = capabilities.connectivity?.state;
+    if (identical(state, _followedConnectivity)) return;
+    _followedConnectivity?.removeListener(_onHostConnectivity);
+    _followedConnectivity = state;
+    if (state == null) return;
+    state.addListener(_onHostConnectivity);
+    _onHostConnectivity();
+  }
+
+  void _onHostConnectivity() {
+    final state = _followedConnectivity?.value;
+    if (state == null) return;
+    _connectivityManager.updateStatus(
+      !state.online
+          ? NetworkStatus.offline
+          : state.slow
+              ? NetworkStatus.slow
+              : NetworkStatus.online,
+      type: switch (state.networkType) {
+        'wifi' => NetworkType.wifi,
+        'cellular' => NetworkType.cellular,
+        'ethernet' => NetworkType.ethernet,
+        'vpn' => NetworkType.vpn,
+        'none' => NetworkType.none,
+        _ => null,
+      },
+    );
+  }
+
+  /// The connectivity last told to the documents.
+  (String, String)? _toldConnectivity;
+
+  void _onConnectivity() {
+    _bindingEngine.clientBindingResolver.hostChanged();
+    _actionQueue.networkChanged();
+    final before = _toldConnectivity;
+    final now = _connectivityWords();
+    _toldConnectivity = now;
+    // The first report is where it stands, not a change.
+    if (before == null || now == null || before == now) return;
+    _actionHandler.events.announce(
+        'connectivityChange', {'status': now.$1, 'type': now.$2});
+  }
+
+  (String, String)? _connectivityWords() {
+    final port = capabilities.connectivity;
+    if (port != null) {
+      final state = port.state.value;
+      return (
+        !state.online ? 'offline' : (state.slow ? 'slow' : 'online'),
+        state.networkType ?? (state.online ? 'unknown' : 'none'),
+      );
+    }
+    return switch (_connectivityManager.status) {
+      NetworkStatus.unknown => null,
+      final status => (status.name, _connectivityManager.type.name),
+    };
+  }
 
   /// Mounted media players, addressed by the `id` their document gave them
   /// for media actions. Lives on the engine because a media action runs from the action
@@ -270,14 +507,19 @@ class RuntimeEngine with ChangeNotifier {
   }
 
   // Register a resource subscription
-  void registerResourceSubscription(String uri, String binding) {
+  void registerResourceSubscription(String uri, String binding,
+      {StateManager? state}) {
     _resourceSubscriptions[uri] = binding;
+    // A host that registers what an action already registered names no
+    // place, and the action's stands.
+    if (state != null) noteResourcePlace(uri, binding, state);
     _logger.debug('Registered subscription: $uri -> $binding');
   }
 
   // Unregister a resource subscription
   void unregisterResourceSubscription(String uri) {
     final binding = _resourceSubscriptions.remove(uri);
+    if (binding != null) _resourcePlaces.remove((uri, binding));
     if (binding != null) {
       _logger.debug('Unregistered subscription: $uri -> $binding');
     }
@@ -311,7 +553,7 @@ class RuntimeEngine with ChangeNotifier {
 
       if (content != null) {
         _logger.debug('Updating state: $binding = $content');
-        _stateManager.set(binding, content, source: 'subscription');
+        _stateOf(uri).write(binding, content, source: 'subscription');
         _logger.debug('State updated via StateManager listener');
       } else {
         _logger.warning('No content in notification data');
@@ -352,6 +594,8 @@ class RuntimeEngine with ChangeNotifier {
 
       // Adopt the entry before anything reads it: the route manager below
       // takes its launch route from here, and bindings resolve against it.
+      _followConnectivity();
+      _followDeviceFacts();
       _launchRoute = launchRoute;
       if (entry != null) _entrySession.adoptEntry(entry);
       if (identity != null) _entrySession.adoptIdentity(identity);
@@ -391,6 +635,7 @@ class RuntimeEngine with ChangeNotifier {
       if (enableDebugMode) {
         _logger.error('Initialization failed', error, stackTrace);
       }
+      reportRejected(definition, error, stackTrace);
       rethrow;
     }
   }
@@ -424,6 +669,10 @@ class RuntimeEngine with ChangeNotifier {
   ) async {
     // Parse UI definition
     _parsedUIDefinition = UIDefinition.fromJson(definition);
+    _actionHandler.dslVersion = _parsedUIDefinition!.dslVersion;
+    _actionHandler.clientHandler.stateProtection =
+        StateProtection.of(definition['security']);
+    reportDeclarationProblems(_parsedUIDefinition!.permissionProblems);
 
     // A declared `version` that is not a DSL version is reported, never
     // rejected (spec §1.7.1 · §1.7.5); the document opens as `1.0`.
@@ -540,23 +789,27 @@ class RuntimeEngine with ChangeNotifier {
     // manager reference, so the wire-up is a one-time infrastructure step
     // rather than a feature-gated concern.
     _actionHandler.setChannelManager(_channelManager);
+    _bindingEngine.channelBindingResolver.setChannelManager(_channelManager);
+    _channelManager.onChanged = () => _bindingEngine.changed('channels');
 
-    _channelManager.startRefusal = (config, page, surface) =>
-        _actionHandler.permissionManager?.admitChannel(config,
-            page: page, surface: surface is BuildContext ? surface : null);
+    // A channel that reaches outside the runtime starts through a host part
+    // (06 §6.6.3).
+    _channelManager.capabilitiesSource = () => capabilities;
 
-    // `{{permissions.<name>.status}}` reads the manager in use; it is looked
-    // up on each read because a declaration replaces the manager.
-    _bindingEngine.permissionBindingResolver
-      ..initialize(_parsedUIDefinition!.permissions)
-      ..statusSource = (permission, page) =>
-          _actionHandler.permissionManager?.statusOf(permission, page: page);
+    // `{{permissions.<name>.status}}` is the host's word (08 §8.4.5): the
+    // runtime hands the host the declaration in effect and reads the status
+    // back. With no permission part the status is `unavailable`.
+    _bindingEngine.permissionBindingResolver.statusSource =
+        (permission, scope) =>
+            _actionHandler.permissionPort?.statusOf(permission, scope) ??
+            'unavailable';
 
     // A status that changes outside a state write — a grant given in a
     // prompt, a decision read back from the store — redraws what shows it.
     _actionHandler.permissionStatusRevision
       ..removeListener(_onPermissionStatusChanged)
       ..addListener(_onPermissionStatusChanged);
+    _followRevocations();
 
     // v1.1: Wire permissions config to ActionHandler for client actions
     if (_parsedUIDefinition!.permissions != null) {
@@ -568,90 +821,14 @@ class RuntimeEngine with ChangeNotifier {
       );
     }
 
-    // v1.1: Wire channel event handlers unconditionally. Channels may be
-    // declared at application root (parsed into _parsedUIDefinition.channels
-    // and registered here) or at page scope (registered by PageStateScope
-    // when the page mounts). Either way, config is looked up through the
-    // ChannelManager registry so both scopes dispatch `onData` / `onError`
-    // uniformly.
-    _channelManager.onData = (channelId, data) {
-      final channelConfig = _channelManager.getConfig(channelId);
-      if (channelConfig == null) return;
+    // Channels may be declared on the application or on a page; both are
+    // looked up in the manager, so both report the same way.
+    wireChannels(_channelManager, () => _renderer.createRootContext(null));
 
-      if (channelConfig.statePath != null) {
-        _stateManager.set(channelConfig.statePath!, data);
-      }
-
-      if (channelConfig.onData != null) {
-        final rootContext =
-            _renderer.createRootContext(null).createChildContext(variables: {
-          'data': data,
-          'channelId': channelId,
-        });
-        DispatchOrigin.run(DispatchOrigin.runtime,
-            () => _actionHandler.execute(channelConfig.onData!, rootContext));
-      }
-    };
-
-    _channelManager.onError = (channelId, error) {
-      _logger.error('Channel "$channelId" error: $error');
-      final channelConfig = _channelManager.getConfig(channelId);
-      if (channelConfig?.onError != null) {
-        final rootContext =
-            _renderer.createRootContext(null).createChildContext(variables: {
-          'error': error.toString(),
-          'channelId': channelId,
-          'event': <String, dynamic>{
-            'channel': channelId,
-            'message': error is ChannelRefused
-                ? error.message
-                : error is UnsupportedError
-                    ? error.message ?? '$error'
-                    : '$error',
-            // What this host cannot do is told apart from what failed.
-            if (error is ChannelRefused)
-              'code': error.code
-            else if (error is UnsupportedError)
-              'code': 'UNSUPPORTED',
-          },
-        });
-        DispatchOrigin.run(DispatchOrigin.runtime,
-            () => _actionHandler.execute(channelConfig!.onError!, rootContext));
-      }
-    };
-
-    // onConnect / onDisconnect — fired when the channel
-    // transitions to `connected` / `disconnected`. ChannelManager owns
-    // the state machine; the engine routes through to the per-channel
-    // callbacks declared on ChannelDefinition.
-    _channelManager.onConnect = (channelId) {
-      final channelConfig = _channelManager.getConfig(channelId);
-      if (channelConfig?.onConnect != null) {
-        final rootContext = _renderer
-            .createRootContext(null)
-            .createChildContext(variables: {'channelId': channelId});
-        DispatchOrigin.run(
-            DispatchOrigin.runtime,
-            () =>
-                _actionHandler.execute(channelConfig!.onConnect!, rootContext));
-      }
-    };
-    _channelManager.onDisconnect = (channelId) {
-      final channelConfig = _channelManager.getConfig(channelId);
-      if (channelConfig?.onDisconnect != null) {
-        final rootContext = _renderer
-            .createRootContext(null)
-            .createChildContext(variables: {'channelId': channelId});
-        DispatchOrigin.run(
-            DispatchOrigin.runtime,
-            () => _actionHandler.execute(
-                channelConfig!.onDisconnect!, rootContext));
-      }
-    };
-
-    if (_parsedUIDefinition!.channels != null) {
-      await _channelManager.initializeChannels(_parsedUIDefinition!.channels);
-    }
+    // They are there from here on. They start once the state they read is
+    // seeded and the host has heard of the page ([startDeclaredChannels]).
+    _channelManager.declareChannels(_parsedUIDefinition!.channels);
+    _channelsWait = true;
 
     // Set up lifecycle manager with action handler and render context
     final rootContext = _renderer.createRootContext(null);
@@ -732,6 +909,9 @@ class RuntimeEngine with ChangeNotifier {
         }
       }
 
+      _actionQueue.config =
+          SyncConfig.fromJson(_parsedUIDefinition!.properties['sync']);
+
       // Set runtime config for lifecycle compatibility
       _runtimeConfig = {
         'lifecycle': _applicationDefinition!.lifecycleDefinition != null
@@ -780,6 +960,9 @@ class RuntimeEngine with ChangeNotifier {
         'services': runtimeServices,
       };
     }
+
+    // A host with no permission part hears of no page.
+    if (capabilities.permissions == null) startDeclaredChannels();
 
     // Execute lifecycle hooks
     final lifecycle = _parsedUIDefinition!.type == UIDefinitionType.application
@@ -908,7 +1091,7 @@ class RuntimeEngine with ChangeNotifier {
     if (binding != null) {
       final value = data['value'];
       _logger.debug('Updating binding $binding with value: $value');
-      _stateManager.set(binding, value, source: 'subscription');
+      _stateOf(uri).write(binding, value, source: 'subscription');
     }
   }
 
@@ -967,27 +1150,19 @@ class RuntimeEngine with ChangeNotifier {
         if (contentData.containsKey('text')) {
           final text = contentData['text'] as String?;
           if (text != null) {
-            try {
-              final parsedData = jsonDecode(text);
-              _logger.debug('Parsed text content: $parsedData');
-              _logger.debug('Updating state: $binding = $parsedData');
-              _stateManager.set(binding, parsedData, source: 'subscription');
-            } catch (e) {
-              _logger.error('Failed to parse text content: $e');
+            final payload = _textContent(text, contentData['mimeType']);
+            if (!identical(payload, _notApplied)) {
+              _logger.debug('Updating state: $binding = $payload');
+              _stateOf(uri).write(binding, payload, source: 'subscription');
             }
           }
         } else {
           // Direct content (no text wrapper) — store as-is.
           _logger.debug('Updating state: $binding = $contentData');
-          _stateManager.set(binding, contentData, source: 'subscription');
+          _stateOf(uri).write(binding, contentData, source: 'subscription');
         }
 
-        // Update notification count if it exists in state
-        final currentCount = _stateManager.get('notificationCount');
-        if (currentCount != null && currentCount is int) {
-          _stateManager.set('notificationCount', currentCount + 1,
-              source: 'subscription');
-        }
+        countResourceChange(uri);
 
         notifyListeners();
       }
@@ -998,17 +1173,12 @@ class RuntimeEngine with ChangeNotifier {
       if (resourceReader != null) {
         try {
           final resourceContent = await resourceReader(uri);
-          final data = jsonDecode(resourceContent);
+          final data = _textContent(resourceContent, null);
 
           _logger.debug('Updating state: $binding = $data');
-          _stateManager.set(binding, data, source: 'subscription');
+          _stateOf(uri).write(binding, data, source: 'subscription');
 
-          // Update notification count if it exists in state
-          final currentCount = _stateManager.get('notificationCount');
-          if (currentCount != null && currentCount is int) {
-            _stateManager.set('notificationCount', currentCount + 1,
-                source: 'subscription');
-          }
+          countResourceChange(uri);
 
           notifyListeners();
         } catch (e) {
@@ -1092,6 +1262,11 @@ class RuntimeEngine with ChangeNotifier {
 
     _isReady = true;
 
+    // A page document is its own page, and no other opens after it.
+    if (_parsedUIDefinition?.type == UIDefinitionType.page) {
+      startDeclaredChannels();
+    }
+
     if (enableDebugMode) {
       _logger.info('Marked as ready');
     }
@@ -1107,6 +1282,7 @@ class RuntimeEngine with ChangeNotifier {
     // The order is onInit → onMount → onReady. onInit ran at initialize;
     // onMount used to be skipped entirely on this path, so an application that
     // declared it saw the hook silently ignored.
+    _isMounted = true;
     if (lifecycle != null && lifecycle.onMount != null) {
       await _lifecycleManager.executeLifecycleHooks(
         LifecycleEvent.mount,
@@ -1163,16 +1339,177 @@ class RuntimeEngine with ChangeNotifier {
     }
   }
 
-  /// Destroys the runtime and cleans up resources
-  void _onPermissionStatusChanged() {
+  /// Whether `onMount` of the definition ran with no `onUnmount` after it.
+  bool _isMounted = false;
+
+  /// The widgets of the host that show the definition.
+  int _shownBy = 0;
+
+  /// The host's widgets that show this runtime.
+  late final HostSurfaces surfaces = HostSurfaces(
+      themeManager: () => _themeManager, isAlive: () => _isInitialized);
+
+  /// What each page that is not on the screen held, by route. A page's state lasts as long as its application runs (01
+  /// §1.6.1): what a page holds is the result of what was done on it, so a
+  /// page opened again has it, however it went off the screen.
+  final Map<String, Map<String, dynamic>> _pageStateKept = {};
+
+  /// Whether the application runs: it was opened and is not being ended.
+  bool get isRunning => _isInitialized && _destroying == null;
+
+  /// Keeps [state] for the page at [route] until it is opened again.
+  void keepPageState(String route, Map<String, dynamic> state) =>
+      _pageStateKept[route] = state;
+
+  /// Whether what the page at [route] held is still waiting for the page.
+  bool keepsPageState(String route) => _pageStateKept.containsKey(route);
+
+  /// What the page at [route] held when it went off the screen; it is
+  /// handed over once.
+  Map<String, dynamic>? takePageState(String route) =>
+      _pageStateKept.remove(route);
+
+  /// What each definition shown in a `view` that is not on the screen held,
+  /// by the view's place: its state and the state of its pages. It lasts as
+  /// long as the application that shows it (01 §1.6.1).
+  final Map<String, Map<String, dynamic>> _viewStateKept = {};
+
+  /// Keeps what the definition shown by the view at [place] held.
+  void keepViewState(String place, Map<String, dynamic> held) =>
+      _viewStateKept[place] = held;
+
+  /// Whether what the view at [place] held is still waiting for the view.
+  bool keepsViewState(String place) => _viewStateKept.containsKey(place);
+
+  /// What the view at [place] held when it went off the screen; it is handed
+  /// over once.
+  Map<String, dynamic>? takeViewState(String place) =>
+      _viewStateKept.remove(place);
+
+  /// The pages and views on the screen, each handing in what it holds now.
+  final Set<void Function()> _handIns = {};
+
+  /// [handIn] keeps what a page or a view on the screen holds, when asked.
+  void addStateHolder(void Function() handIn) => _handIns.add(handIn);
+
+  void removeStateHolder(void Function() handIn) => _handIns.remove(handIn);
+
+  /// Everything the application holds now: its own state, the state of each
+  /// of its pages by route, and what each definition shown in a `view`
+  /// holds. A host that opens the application on another runtime hands it to
+  /// [restoreState] there, and the application goes on with what it held.
+  Map<String, dynamic> snapshotState() {
+    for (final handIn in _handIns.toList()) {
+      handIn();
+    }
+    return _copy({
+      'app': _stateManager.getState(),
+      'pages': _pageStateKept,
+      'views': _viewStateKept,
+    }) as Map<String, dynamic>;
+  }
+
+  /// Starts the application from what [snapshot] holds ([snapshotState]):
+  /// called after [initialize], before the application is shown.
+  void restoreState(Map<String, dynamic> snapshot) {
+    final held = _copy(snapshot) as Map<String, dynamic>;
+    final app = held['app'];
+    if (app is Map<String, dynamic>) _stateManager.setState(app);
+    for (final (key, into) in [
+      ('pages', _pageStateKept),
+      ('views', _viewStateKept),
+    ]) {
+      final from = held[key];
+      if (from is! Map<String, dynamic>) continue;
+      from.forEach((name, value) {
+        if (value is Map<String, dynamic>) into[name] = value;
+      });
+    }
+  }
+
+  /// A copy that shares no map or list with [value].
+  static dynamic _copy(dynamic value) => switch (value) {
+        final Map<dynamic, dynamic> map => <String, dynamic>{
+            for (final entry in map.entries) '${entry.key}': _copy(entry.value),
+          },
+        final List<dynamic> list => [for (final item in list) _copy(item)],
+        _ => value,
+      };
+
+  /// A widget of the host shows the definition. Its first `onMount` is
+  /// [markReady]'s; one that was removed and is shown again is mounted again.
+  void definitionShown() {
+    _shownBy++;
+    if (!_isReady || _isMounted || _destroying != null) return;
+    _isMounted = true;
+    _actionHandler.runs.leaving(Future.microtask(() => _runDefinitionHooks(
+        LifecycleEvent.mount, _definitionLifecycle()?.onMount)));
+  }
+
+  /// A widget of the host that showed the definition is gone. With the last
+  /// of them the definition is out of the tree (01 §1.5.1); it lives on until
+  /// [destroy].
+  ///
+  /// Its hook comes after those of the pages that went with it (06 §6.8.3).
+  /// Shown again while they run, the definition was never out of the tree.
+  void definitionLeft() {
+    _shownBy--;
+    // A runtime being destroyed unmounts the definition itself, after the
+    // pages (06 §6.8).
+    if (_shownBy > 0 || !_isMounted || _destroying != null) return;
+    final runs = _actionHandler.runs;
+    final pages = runs.left;
+    if (pages == null) {
+      _isMounted = false;
+      runs.leaving(Future.microtask(_unmountDefinition));
+      return;
+    }
+    runs.leaving(hostClosed(pages).then((_) async {
+      if (_shownBy > 0 || !_isMounted || _destroying != null) return;
+      _isMounted = false;
+      await _unmountDefinition();
+    }));
+  }
+
+  Future<void> _unmountDefinition() => LiveRuns.whileEnding(() =>
+      _runDefinitionHooks(
+          LifecycleEvent.unmount, _definitionLifecycle()?.onUnmount));
+
+  Future<void> _runDefinitionHooks(
+      LifecycleEvent event, List<Map<String, dynamic>>? hooks) async {
+    if (hooks == null || !_isInitialized) return;
+    await _lifecycleManager.executeLifecycleHooks(event, hooks);
+  }
+
+  void _onPermissionStatusChanged() => _bindingEngine.changed('permissions');
+
+  /// Draws the document again: something it read from the host, a channel or
+  /// the runtime itself has changed.
+  void _draw() {
     if (!_isInitialized) return;
-    // A cached widget was built from the status as it was.
+    // A cached widget was built from the value as it was.
     _renderer.clearCache();
     _stateManager.touch();
   }
 
-  Future<void> destroy() async {
-    if (!_isInitialized) return;
+  /// Destroys the runtime and cleans up resources.
+  ///
+  /// Everything still shown is unmounted first. What a hook or the host is
+  /// asked for on the way is waited for, five seconds in all at most; an
+  /// answer that comes later is dropped.
+  Future<void> destroy() =>
+      _destroying ??= _destroy().whenComplete(() => _destroying = null);
+
+  Future<void>? _destroying;
+
+  Future<void> _destroy() async {
+    _unfollowDeviceFacts();
+    // Followed from the moment the part is set, so let go whether or not a
+    // document was ever opened.
+    if (!_isInitialized) {
+      _unfollowRevocations();
+      return;
+    }
 
     _actionHandler.permissionStatusRevision
         .removeListener(_onPermissionStatusChanged);
@@ -1181,43 +1518,20 @@ class RuntimeEngine with ChangeNotifier {
       _logger.info('Destroying...');
     }
 
-    // Unsubscribe from all active resource subscriptions before destroying
-    if (_resourceSubscriptions.isNotEmpty && _onResourceUnsubscribe != null) {
-      _logger.debug(
-          'Unsubscribing from ${_resourceSubscriptions.length} active resources');
-      final urisToUnsubscribe = List<String>.from(_resourceSubscriptions.keys);
-
-      for (final uri in urisToUnsubscribe) {
-        try {
-          _logger.debug('Unsubscribing from resource: $uri');
-          await _onResourceUnsubscribe!(uri);
-        } catch (e) {
-          _logger.warning('Failed to unsubscribe from $uri: $e');
-        }
-      }
-
-      // Clear all subscriptions after unsubscribing
-      _resourceSubscriptions.clear();
-      _logger.debug('All resource subscriptions cleared');
+    final time = ReleaseTime();
+    try {
+      await _releaseWithin(time);
+    } finally {
+      time.end();
     }
-
-    // Execute onDestroy lifecycle hooks
-    if (_runtimeConfig?['lifecycle']?['onDestroy'] != null) {
-      await _lifecycleManager.executeLifecycleHooks(
-        LifecycleEvent.destroy,
-        _runtimeConfig!['lifecycle']['onDestroy'] as List<dynamic>,
-      );
-    }
-
-    // Cleanup services
-    await _channelManager.dispose();
-    await _backgroundServiceManager.dispose();
-    await _serviceRegistry.dispose();
-    await _notificationManager.dispose();
     _lifecycleManager.dispose();
 
     // Cleanup v1.1 services
+    _renderer.lockOrientation(null);
+    _actionQueue.release();
     _syncManager.dispose();
+    _followedConnectivity?.removeListener(_onHostConnectivity);
+    _followedConnectivity = null;
     _connectivityManager.dispose();
     _eventBus.dispose();
     _animationService.dispose();
@@ -1237,6 +1551,8 @@ class RuntimeEngine with ChangeNotifier {
     _isReady = false;
     _runtimeConfig = null;
     _uiDefinition = null;
+    _pageStateKept.clear();
+    _viewStateKept.clear();
     _appMetadataNotifier.value = null;
 
     if (enableDebugMode) {
@@ -1244,6 +1560,57 @@ class RuntimeEngine with ChangeNotifier {
     }
 
     notifyListeners();
+  }
+
+  Future<void> _releaseWithin(ReleaseTime time) async {
+    // What leaves the tree finishes its hooks first, and what is still shown
+    // is unmounted before it is destroyed (01 §1.5.2): the pages and views,
+    // then the definition they belong to.
+    final runs = _actionHandler.runs..unmountAll();
+    for (var left = runs.left; left != null && !time.isOver;) {
+      await time.wait(left);
+      // One hook may have removed what has hooks of its own.
+      left = runs.left;
+    }
+    if (_isMounted) {
+      _isMounted = false;
+      await time.wait(_unmountDefinition());
+    }
+
+    // Unsubscribe from all active resource subscriptions before destroying
+    final unsubscribe = _onResourceUnsubscribe;
+    if (_resourceSubscriptions.isNotEmpty && unsubscribe != null) {
+      final uris = List<String>.from(_resourceSubscriptions.keys);
+      _resourceSubscriptions.clear();
+      _logger.debug('Unsubscribing from ${uris.length} active resources');
+      await time.wait(Future.wait(uris.map((uri) async {
+        try {
+          await unsubscribe(uri);
+        } catch (e) {
+          _logger.warning('Failed to unsubscribe from $uri: $e');
+        }
+      })));
+    }
+
+    // Execute onDestroy lifecycle hooks
+    final onDestroy = _runtimeConfig?['lifecycle']?['onDestroy'];
+    if (onDestroy != null) {
+      await time.wait(_lifecycleManager.executeLifecycleHooks(
+          LifecycleEvent.destroy, onDestroy as List<dynamic>));
+    }
+
+    // Cleanup services
+    // A revocation counts for as long as the channels run.
+    final channels = _channelManager.dispose();
+    _actionHandler.resourceSets.endAll();
+    _actionHandler.releaseHeldResources();
+    _unfollowRevocations();
+    // Nothing acts from here on, and no answer is taken any more.
+    runs.release();
+    await time.wait(channels);
+    await time.wait(_backgroundServiceManager.dispose());
+    await time.wait(_serviceRegistry.dispose());
+    await time.wait(_notificationManager.dispose());
   }
 
   /// Registers core runtime services
@@ -1270,8 +1637,55 @@ class RuntimeEngine with ChangeNotifier {
       NotificationService(
         notificationManager: _notificationManager,
         enableDebugMode: enableDebugMode,
-      ),
+      )..words = _hostWord,
     );
+  }
+
+  /// Tells the host that [definition] was not opened (06 §6.9), beside the
+  /// error its caller gets.
+  void reportRejected(Map<String, dynamic> definition, Object error,
+      [StackTrace? stackTrace]) {
+    FailureReporter(() => capabilities).report(
+      DocumentScope.application(
+        serverId: _actionHandler.serverId,
+        dslVersion: core.MCPUIDSLVersion.resolve(definition['version']),
+      ),
+      'The definition was rejected: $error',
+      code: HostErrorCodes.invalidParams,
+      action: 'definition.load',
+      error: error,
+      stackTrace: stackTrace,
+    );
+  }
+
+  final Set<core.PermissionDeclarationProblem> _reportedDeclarationProblems =
+      Set.identity();
+
+  /// Tells the host what a `permissions` declaration carries that is not
+  /// read. The entry declares nothing and its actions are refused as
+  /// undeclared; this is where the author learns why. Nothing is drawn.
+  void reportDeclarationProblems(
+      List<core.PermissionDeclarationProblem> problems,
+      {DocumentScope? scope}) {
+    for (final problem in problems) {
+      // Once for a declaration: a page reports when it opens, and it opens
+      // more than once.
+      if (!_reportedDeclarationProblems.add(problem)) continue;
+      _logger.warning('$problem');
+      FailureReporter(() => capabilities).report(
+        scope ?? _actionHandler.documentScope,
+        '$problem',
+        code: HostErrorCodes.invalidParams,
+        action: 'permissions.declaration',
+      );
+    }
+  }
+
+  /// The host's word for [key] in the active locale (spec 12 §12.11), or
+  /// null where the host wired no words part or has no word for it. For the
+  /// parts of the runtime that have no render context to ask.
+  String? _hostWord(String key) {
+    return capabilities.words?.word(key, _i18nManager.wordsLocale);
   }
 
   /// State recovered from the cache, applied once the definition has been
@@ -1388,129 +1802,31 @@ class RuntimeEngine with ChangeNotifier {
     };
   }
 
-  /// Initialize computed properties
-  void _initializeComputedProperties(Map<String, dynamic> computed) {
-    for (final entry in computed.entries) {
-      final key = entry.key;
-      final raw = entry.value;
+  void _initializeComputedProperties(Map<String, dynamic> computed) =>
+      _computedManager.declareComputed({'computed': computed});
 
-      // A computed value is written as the expression itself
-      // (`"total": "{{a + b}}"`); the older services block wrapped it in
-      // `{expression, dependencies}`. Both are read, and dependencies are
-      // detected from the expression when they are not listed — which is what
-      // the DSL promises ("Dependencies are detected automatically").
-      final String? expression = raw is String
-          ? raw
-          : (raw is Map ? raw['expression'] as String? : null);
-      final declared = raw is Map ? (raw['dependencies'] as List?) : null;
-      final dependencies = declared?.cast<String>() ??
-          (expression == null
-              ? const <String>[]
-              : bindingEngine.extractDependencies(expression).toList());
-
-      if (expression != null) {
-        _computedManager.registerComputed(
-          key,
-          ComputedConfig(
-            expression: expression,
-            dependencies: dependencies,
-          ),
-        );
-      }
-    }
-  }
-
-  /// Wire `state.computed` and `state.watchers` from a page or
-  /// application definition.
-  ///
-  /// Both sections were implemented and reachable only from a runtime
-  /// `services.state` block, so a document that declared them the way the spec
-  /// writes them got nothing: a computed value that never appeared and a
-  /// watcher that never fired, with no error either way.
+  /// Wire `state.computed` and `state.watchers` of the application, or of
+  /// the page a runtime holds alone. A page of an application wires its own
+  /// where it is mounted.
   void _initializeDeclaredStateExtras(Map<String, dynamic>? stateBlock) {
-    if (stateBlock == null) return;
-
-    final computed = stateBlock['computed'];
-    if (computed is Map<String, dynamic>) {
-      _initializeComputedProperties(computed);
-    }
-
-    final watchers = stateBlock['watchers'];
-    if (watchers is List) {
-      _initializeWatchers(watchers);
-    }
+    _computedManager
+      ..declareComputed(stateBlock)
+      ..declareWatchers(stateBlock,
+          contextOf: () => renderer.createRootContext(null));
+    // The definition's declared resources are read for as long as the
+    // runtime holds it (03 §3.5.6).
+    _actionHandler.resources?.dispose();
+    _actionHandler.resources = ResourceSet(
+      _parsedUIDefinition?.resources,
+      contextOf: () => renderer.createRootContext(null),
+      serverId: _actionHandler.serverId,
+      within: _actionHandler.resourceSets,
+    )..mount();
   }
 
-  /// Initialize watchers
-  /// Accepts both DSL spec keys (watch/condition/actions) and implementation keys (path/handler/immediate/deep)
-  void _initializeWatchers(List<dynamic> watchers) {
-    for (final watcherDef in watchers) {
-      if (watcherDef is Map<String, dynamic>) {
-        // Accept both DSL spec keys and implementation keys
-        final path =
-            watcherDef['watch'] as String? ?? watcherDef['path'] as String?;
-        // Support both List and Map for actions (P6 backward compatibility)
-        final rawActions = watcherDef['actions'] ?? watcherDef['handler'];
-        final List<Map<String, dynamic>> actionsList;
-        if (rawActions is List) {
-          actionsList = rawActions.whereType<Map<String, dynamic>>().toList();
-        } else if (rawActions is Map<String, dynamic>) {
-          actionsList = [rawActions];
-        } else {
-          actionsList = [];
-        }
-        final condition = watcherDef['condition'] as String?;
-        final immediate = watcherDef['immediate'] as bool? ?? false;
-        final deep = watcherDef['deep'] as bool? ?? false;
-
-        if (path != null && actionsList.isNotEmpty) {
-          _computedManager.registerWatcher(
-            path,
-            WatcherConfig(
-              handler: (value, oldValue) {
-                // Build context with current value and old value
-                final watchContext =
-                    renderer.createRootContext(null).createChildContext(
-                  variables: {
-                    'value': value,
-                    'oldValue': oldValue,
-                  },
-                );
-
-                // Evaluate condition expression if provided
-                if (condition != null) {
-                  final conditionResult =
-                      _bindingEngine.resolve<dynamic>(condition, watchContext);
-                  if (!_isTruthy(conditionResult)) {
-                    return;
-                  }
-                }
-
-                // Execute each action in the list
-                for (final action in actionsList) {
-                  DispatchOrigin.run(DispatchOrigin.binding,
-                      () => _actionHandler.execute(action, watchContext));
-                }
-              },
-              immediate: immediate,
-              deep: deep,
-            ),
-          );
-        }
-      }
-    }
-  }
-
-  /// Check if a value is truthy (non-null, non-false, non-zero, non-empty)
-  bool _isTruthy(dynamic value) {
-    if (value == null) return false;
-    if (value is bool) return value;
-    if (value is num) return value != 0;
-    if (value is String) return value.isNotEmpty;
-    if (value is List) return value.isNotEmpty;
-    if (value is Map) return value.isNotEmpty;
-    return true;
-  }
+  void _initializeWatchers(List<dynamic> watchers) =>
+      _computedManager.declareWatchers({'watchers': watchers},
+          contextOf: () => renderer.createRootContext(null));
 
   /// Initialize core components that need to be available immediately
   void _initializeCoreComponents() {
@@ -1525,36 +1841,50 @@ class RuntimeEngine with ChangeNotifier {
 
     _widgetRegistry = WidgetRegistry();
     _bindingEngine = BindingEngine();
-    _actionHandler = ActionHandler()..navigatorKey = navigatorKey;
+    _actionHandler = ActionHandler()
+      ..navigatorKey = navigatorKey
+      ..capabilitiesSource = () => capabilities;
     _stateManager = StateManager();
     _entrySession = EntrySession(stateManager: _stateManager);
     _themeManager = ThemeManager.scoped()
       // Font files resolve like every other AssetRef, through the resolver
       // the host wires (read at load time, so a later assignment counts).
-      ..fontAssetSource = () => assetResolver;
+      ..fontAssetSource = (() => assetResolver.withFetch(capabilities.fetch,
+          serverId: _actionHandler.serverId));
     _computedManager = ComputedManager(
       stateManager: _stateManager,
       bindingEngine: _bindingEngine,
       themeManager: _themeManager,
     );
 
-    _channelManager = ChannelManager();
+    // Device facts and connectivity are the host's (spec 06 §6.6): read
+    // through its parts at resolve time, so a later assignment counts.
+    _bindingEngine.clientBindingResolver
+      ..hostFact =
+          ((name, scope) => capabilities.deviceFacts?.fact(name, scope))
+      ..hostConnectivity = _connectivityWords;
+    _bindingEngine.addDrawer(_draw);
+
+    _i18nManager.fetchSource = () => capabilities.fetch;
+
     _templateRegistry = TemplateRegistry();
 
     // v1.1 services
     _responsiveResolver = ResponsiveResolver();
     _eventBus = EventBus();
-    _connectivityManager = ConnectivityManager();
+    _connectivityManager = ConnectivityManager()
+      ..onUpdated = _onConnectivity;
+    _actionHandler.offline = _actionQueue = ActionQueue(
+      isOffline: () => _connectivityWords()?.$1 == 'offline',
+      onChanged: () => _bindingEngine.changed('sync'),
+    );
     _offlineQueue = OfflineQueue();
     _syncManager = SyncManager(_offlineQueue, _connectivityManager);
-    // `{{sync.*}}` (offline sync status, read-only) is intercepted by
-    // `SyncBindingResolver` BEFORE the binding engine's own path handling, and
-    // that resolver holds its own SyncManager reference. Nothing ever set it,
-    // so every sync binding answered null and the engine-backed fallback
-    // further down was unreachable: an offline badge bound to
-    // `{{sync.pendingCount}}` rendered empty, which reads as "nothing
-    // pending" — the opposite of what it was there to say.
-    _bindingEngine.syncBindingResolver.setSyncManager(_syncManager);
+    // `{{sync.*}}`: the offline sync status, read-only.
+    _bindingEngine.syncBindingResolver
+      ..queue = _actionQueue
+      ..setSyncManager(_syncManager
+      ..onChanged = () => _bindingEngine.changed('sync'));
     _pluginManager = PluginManager.instance;
     _animationService = AnimationService();
 
@@ -1567,7 +1897,7 @@ class RuntimeEngine with ChangeNotifier {
 
     _cacheManager = CacheManager(
       enableDebugMode: enableDebugMode,
-    );
+    )..storageSource = () => capabilities.storage;
 
     _backgroundServiceManager = BackgroundServiceManager(
       enableDebugMode: enableDebugMode,

@@ -1,8 +1,19 @@
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart'
     show AnimationActionDefinition;
 
 import '../actions/action_result.dart';
 import '../utils/mcp_logger.dart';
+import 'animation_track.dart';
+
+/// A widget on screen that animations run on.
+abstract interface class AnimatedTarget {
+  /// Whether [property] can be driven on this widget.
+  bool canDrive(String property);
+
+  /// Starts [tracks]; [onComplete] runs once all of them have ended.
+  void play(List<AnimationTrack> tracks, {void Function()? onComplete});
+}
 
 /// Centralized animation management service for MCP UI Runtime.
 ///
@@ -19,6 +30,27 @@ class AnimationService {
   final Map<String, void Function(String action, int? duration, String? curve)>
       _controllers = {};
 
+  final Map<String, List<AnimatedTarget>> _targets = {};
+
+  final Map<String, ValueNotifier<double>> _scrolls = {};
+
+  /// How far the widget named [id], or the first scroll view in it, has
+  /// scrolled.
+  ValueNotifier<double> scrollOf(String id) =>
+      _scrolls[id] ??= ValueNotifier<double>(0);
+
+  /// The widget on screen named [id]; the one that came last where a page
+  /// covers another with the same name.
+  AnimatedTarget? targetOf(String id) => _targets[id]?.last;
+
+  void addTarget(String id, AnimatedTarget target) =>
+      (_targets[id] ??= []).add(target);
+
+  void removeTarget(String id, AnimatedTarget target) {
+    final named = _targets[id]?..remove(target);
+    if (named != null && named.isEmpty) _targets.remove(id);
+  }
+
   /// Execute an animation action definition.
   ///
   /// Dispatches the animation command to the registered controller for
@@ -26,7 +58,8 @@ class AnimationService {
   /// stored for later pickup via state.
   Future<ActionResult> execute(AnimationActionDefinition definition) async {
     final target = definition.target;
-    final action = definition.action;
+    // A command to the animation the target declares itself.
+    final action = definition.action ?? 'play';
 
     if (target.isEmpty) {
       return ActionResult.error('Target is required for animation action');
@@ -36,7 +69,8 @@ class AnimationService {
 
     final controller = _controllers[target];
     if (controller != null) {
-      controller(action, definition.duration, definition.curve);
+      final curve = definition.curve;
+      controller(action, definition.duration, curve is String ? curve : null);
       _activeAnimations[target] = action;
       return ActionResult.success(
         data: {'target': target, 'action': action},
@@ -93,6 +127,8 @@ class AnimationService {
 
   /// Dispose all tracked animations.
   void dispose() {
+    _targets.clear();
+    _scrolls.clear();
     _controllers.clear();
     _activeAnimations.clear();
   }

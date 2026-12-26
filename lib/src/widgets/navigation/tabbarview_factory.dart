@@ -2,6 +2,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import '../widget_factory.dart';
 import '../../renderer/render_context.dart';
+import 'selected_tab.dart';
 
 /// Factory for tab bar view widget
 class TabBarViewWidgetFactory extends WidgetFactory {
@@ -10,16 +11,11 @@ class TabBarViewWidgetFactory extends WidgetFactory {
     final properties = extractProperties(definition);
     final children = definition['children'] as List<dynamic>? ?? [];
 
-    // `selectedIndex` selects the initial active page.
-    final selectedIndex = (properties['selectedIndex'] is int)
-        ? properties['selectedIndex'] as int
-        : 0;
-
-    return DefaultTabController(
-      length: children.isEmpty ? 1 : children.length,
-      initialIndex:
-          selectedIndex.clamp(0, children.isEmpty ? 0 : children.length - 1),
-      child: TabBarView(
+    return SelectedTab(
+      length: children.length,
+      index: intOf(properties['selectedIndex'], context) ?? 0,
+      builder: (_, controller) => TabBarView(
+        controller: controller,
         physics: readScrollPhysics(properties['physics'], context),
         dragStartBehavior:
             _resolveDragStartBehavior(properties['dragStartBehavior']),

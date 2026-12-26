@@ -72,7 +72,8 @@ class TrendWidgetFactory extends WidgetFactory {
       final sw = plotNum(raw['strokeWidth']);
       final pr = plotNum(raw['pointRadius']);
       series.add(TrendSeriesSpec(
-        label: label == null ? 'Series ${series.length + 1}' : '$label',
+        // A series the document left unnamed has no label (spec 12 §12.11).
+        label: label == null ? '' : '$label',
         hasValue: raw.containsKey('value') && raw['value'] != null,
         value: raw['value'],
         time: plotTime(raw['time']),
@@ -228,6 +229,9 @@ class TrendWidgetFactory extends WidgetFactory {
       writeSummary: summaryTo == null || summaryTo.isEmpty
           ? null
           : (summary) => context.setState(summaryTo, summary),
+      liveLabel: context.word('trend.live'),
+      staleLabel: context.word('gauge.stale'),
+      words: context.word,
     );
     return applyCommonWrappers(view, p, context);
   }
@@ -563,7 +567,23 @@ class TrendView extends StatefulWidget {
     required this.clock,
     this.onLimit,
     this.writeSummary,
+    this.liveLabel = '',
+    this.staleLabel = '',
+    this.words,
   });
+
+  /// The mark on a series whose reading is stale, as the host's words part
+  /// gives it for `gauge.stale` (spec 12 §12.11); empty where it gives none,
+  /// and the series is then dimmed without a mark.
+  final String staleLabel;
+
+  /// Answers the words of the plot summary by key (spec 12 §12.11); null
+  /// where the host gives none.
+  final String Function(String key)? words;
+
+  /// The words on the return-to-live control, as the host's words part gives
+  /// them for `trend.live` (spec 12 §12.11); empty where it gives none.
+  final String liveLabel;
 
   final TrendSpec spec;
   final DateTime Function() clock;
@@ -1185,7 +1205,10 @@ class TrendViewState extends State<TrendView> {
     ];
     _scheduleSummary({'series': entries});
     final semantics = plotSemanticsText(
-        null, entries, left.format.withDecimals(_firstDecimals()));
+        null,
+        entries,
+        left.format.withDecimals(_firstDecimals()),
+        widget.words ?? (_) => '');
 
     final scaler =
         MediaQuery.maybeTextScalerOf(context) ?? TextScaler.noScaling;
@@ -1208,6 +1231,7 @@ class TrendViewState extends State<TrendView> {
       cursors: List.of(_cursors),
       fontSize: scaler.scale(spec.labelSize),
       box: _box,
+      staleLabel: widget.staleLabel,
     );
 
     Widget plot = CustomPaint(
@@ -1244,7 +1268,7 @@ class TrendViewState extends State<TrendView> {
         top: (box?.top ?? 0) + 4,
         child: Semantics(
           button: true,
-          label: 'Live',
+          label: widget.liveLabel.isEmpty ? null : widget.liveLabel,
           child: GestureDetector(
             onTap: _goLive,
             child: Container(
@@ -1254,7 +1278,7 @@ class TrendViewState extends State<TrendView> {
                 borderRadius: BorderRadius.circular(10),
               ),
               child: Text(
-                'Live',
+                widget.liveLabel,
                 style: TextStyle(
                   fontSize: spec.labelSize,
                   color: const Color(0xFFFFFFFF),
@@ -1321,7 +1345,7 @@ class TrendViewState extends State<TrendView> {
     if (views.isEmpty) return null;
     final items = <Widget>[];
     for (final v in views) {
-      final parts = <String>[v.spec.label];
+      final parts = <String>[if (v.spec.label.isNotEmpty) v.spec.label];
       if (!v.spec.reference) {
         for (final key in spec.legendValues) {
           if (key == 'last') {
@@ -1334,7 +1358,9 @@ class TrendViewState extends State<TrendView> {
                 : '$key ${v.format.readout(stats.value(key))}$unit');
           }
         }
-        if (v.stale) parts.add('stale');
+        if (v.stale && widget.staleLabel.isNotEmpty) {
+          parts.add(widget.staleLabel);
+        }
       }
       final valueColor =
           v.level == AlarmLevel.normal ? style.color : spec.colors.of(v.level);
@@ -1372,7 +1398,7 @@ class TrendViewState extends State<TrendView> {
       lines.add(_timeText(t, now));
       for (final v in views) {
         final i = v.state.buffer.nearest(t);
-        lines.add('${v.spec.label} ${_valueText(v, i)}');
+        lines.add('${v.spec.label} ${_valueText(v, i)}'.trimLeft());
       }
     } else {
       final a = _cursors[0];
@@ -1392,7 +1418,7 @@ class TrendViewState extends State<TrendView> {
           final unit = v.unit == null ? '' : ' ${v.unit}';
           dv = '${v.format.readout(buf.v(ib) - buf.v(ia))}$unit';
         }
-        lines.add('${v.spec.label} Δv $dv');
+        lines.add('${v.spec.label} Δv $dv'.trimLeft());
       }
     }
     return Container(
@@ -1518,7 +1544,11 @@ class _TrendPainter extends CustomPainter {
     required this.cursors,
     required this.fontSize,
     required this.box,
+    required this.staleLabel,
   });
+
+  /// The mark painted beside a stale reading; empty paints none.
+  final String staleLabel;
 
   final TrendSpec spec;
   final List<_SeriesView> views;
@@ -2031,8 +2061,8 @@ class _TrendPainter extends CustomPainter {
             ..style = uncertain ? PaintingStyle.stroke : PaintingStyle.fill
             ..strokeWidth = 1.5);
     }
-    if (v.stale) {
-      final p = style.layout('stale', color: spec.labelColor);
+    if (v.stale && staleLabel.isNotEmpty) {
+      final p = style.layout(staleLabel, color: spec.labelColor);
       var lx = x + 5;
       if (lx + p.width > plot.right) lx = x - 5 - p.width;
       var ly = yc - p.height - 2;

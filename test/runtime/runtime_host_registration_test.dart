@@ -9,6 +9,7 @@
 
 import 'package:flutter_mcp_ui_runtime/flutter_mcp_ui_runtime.dart';
 import 'package:flutter_test/flutter_test.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 void main() {
   late MCPUIRuntime runtime;
@@ -18,7 +19,8 @@ void main() {
         'content': {'type': 'text', 'content': 'hello'},
       };
 
-  setUp(() => runtime = MCPUIRuntime());
+  setUp(() => runtime = MCPUIRuntime()
+    ..engine.capabilities = BuiltInHostParts.all());
   tearDown(() => runtime.destroy());
 
   group('before initialize, every registration is refused', () {
@@ -42,16 +44,21 @@ void main() {
         throwsStateError,
       );
       expect(
-        () => runtime.registerStreamSource('mcp', (uri, params) => const Stream.empty()),
-        throwsStateError,
-      );
-      expect(
         () => runtime.registerPermissionHandler((_) {}),
         throwsStateError,
       );
       expect(
         () => runtime.registerClientActionHandler('custom', (_) async {}),
         throwsStateError,
+      );
+    });
+
+    test('except a stream source, which a channel that starts on its own '
+        'needs by then', () {
+      expect(
+        () => runtime.registerStreamSource(
+            'mcp', (uri, params) => const Stream.empty()),
+        returnsNormally,
       );
     });
 

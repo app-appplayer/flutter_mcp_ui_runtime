@@ -110,15 +110,15 @@ void main() {
         (tester) async {
       const names = <String, Curve>{
         'linear': Curves.linear,
-        'standard': Curves.fastOutSlowIn,
-        'standardAccelerate': Curves.easeIn,
-        'standardDecelerate': Curves.easeOut,
+        'standard': Easing.standard,
+        'standardAccelerate': Easing.standardAccelerate,
+        'standardDecelerate': Easing.standardDecelerate,
         'easeIn': Curves.easeIn,
         'easeOut': Curves.easeOut,
         'easeInOut': Curves.easeInOut,
         'emphasized': Curves.easeInOutCubicEmphasized,
-        'emphasizedAccelerate': Curves.easeInCubic,
-        'emphasizedDecelerate': Curves.easeOutCubic,
+        'emphasizedAccelerate': Easing.emphasizedAccelerate,
+        'emphasizedDecelerate': Easing.emphasizedDecelerate,
         'bounceIn': Curves.bounceIn,
         'bounceOut': Curves.bounceOut,
       };

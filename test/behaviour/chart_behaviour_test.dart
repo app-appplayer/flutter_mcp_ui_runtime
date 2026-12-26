@@ -18,6 +18,7 @@ import 'package:flutter_mcp_ui_runtime/src/widgets/advanced/chart_factory.dart'
     show chartLabelFor;
 
 import 'painted_probe.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 void main() {
   // One runtime per render, not per test: several tests render the same chart
@@ -37,6 +38,7 @@ void main() {
     Map<String, dynamic> chart, {
     Map<String, dynamic>? initialState,
     Size size = const Size(400, 300),
+    bool words = false,
   }) async {
     // A fresh key per render. Reusing one meant the second render in a test
     // read the first boundary's discarded layer and came back blank — every
@@ -45,6 +47,7 @@ void main() {
     final key = ValueKey('painted-probe-${seq++}');
     final runtime = MCPUIRuntime();
     live.add(runtime);
+    if (words) runtime.engine.capabilities = BuiltInHostParts.all();
     final definition = <String, dynamic>{'type': 'page', 'content': chart};
     if (initialState != null) {
       definition['runtime'] = {
@@ -526,8 +529,18 @@ void main() {
   group('a chart with nothing to draw says so', () {
     testWidgets('empty data draws the empty state, not a blank panel',
         (tester) async {
-      await render(tester, chart({'data': <dynamic>[]}));
+      // The empty-state text is the host's word for `chart.empty`
+      // (12 §12.11).
+      await render(tester, chart({'data': <dynamic>[]}), words: true);
       expect(find.text('No chart data'), findsOneWidget);
+    });
+
+    testWidgets('with no words part empty data draws the empty frame alone',
+        (tester) async {
+      await render(tester, chart({'data': <dynamic>[]}));
+      expect(find.text('No chart data'), findsNothing);
+      expect(find.byType(Text), findsNothing,
+          reason: 'the runtime carries no words of its own');
     });
 
     testWidgets('a gap in a live feed costs that point, not the chart',

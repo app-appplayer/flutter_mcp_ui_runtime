@@ -16,6 +16,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_mcp_ui_runtime/src/actions/action_handler.dart';
 import 'package:flutter_mcp_ui_runtime/src/actions/action_result.dart';
 import 'package:flutter_mcp_ui_runtime/src/binding/binding_engine.dart';
+import 'package:flutter_mcp_ui_runtime/src/capabilities/runtime_capabilities.dart';
 import 'package:flutter_mcp_ui_runtime/src/renderer/render_context.dart';
 import 'package:flutter_mcp_ui_runtime/src/services/dialog_service.dart';
 import 'package:flutter_mcp_ui_runtime/src/renderer/renderer.dart';
@@ -24,6 +25,7 @@ import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
 import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 void main() {
   late ActionHandler actionHandler;
@@ -32,7 +34,10 @@ void main() {
   late RenderContext context;
 
   setUp(() {
-    actionHandler = ActionHandler();
+    // The word on a dialog control the document did not label is the host's
+    // (spec 12 §12.11); these tests run with the stock English words.
+    final parts = RuntimeCapabilities.none.copyWith(words: const HostWindows());
+    actionHandler = ActionHandler()..capabilitiesSource = () => parts;
     stateManager = StateManager()..initialize(<String, dynamic>{});
     bindingEngine = BindingEngine();
     final themeManager = ThemeManager.instance..reset();

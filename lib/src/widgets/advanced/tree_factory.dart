@@ -38,8 +38,8 @@ class TreeWidgetFactory extends WidgetFactory {
     // `itemPadding`: EdgeInsets applied inside every row so the
     // vertical component drives row height. Falls back to the design-doc
     // default of 4px vertical + 8px right.
-    final itemPadding = edgeInsetsOf(properties['itemPadding'], context) ??
-        const EdgeInsets.only(top: 4, bottom: 4, right: 8);
+    final itemPadding = insetsOf(properties['itemPadding'], context) ??
+        const EdgeInsetsDirectional.only(top: 4, bottom: 4, end: 8);
     final expandable = context.resolve<bool>(properties['expandable'] ?? true);
     final itemTemplate = properties['itemTemplate'] as Map<String, dynamic>?;
 
@@ -65,15 +65,21 @@ class TreeWidgetFactory extends WidgetFactory {
     final onCollapse = actionOf(properties['onCollapse'], context);
 
     if (data.isEmpty) {
+      // A tree with no data keeps its size. What it says is the host's word
+      // for `tree.empty` (spec 12 §12.11); with no word the box is empty.
+      final emptyWord = context.word('tree.empty');
       return applyCommonWrappers(
         Container(
           width: width,
           height: height,
           alignment: Alignment.center,
-          child: Text(
-            'No tree data',
-            style: TextStyle(color: onSurfaceColor.withValues(alpha: 0.6)),
-          ),
+          child: emptyWord.isEmpty
+              ? null
+              : Text(
+                  emptyWord,
+                  style:
+                      TextStyle(color: onSurfaceColor.withValues(alpha: 0.6)),
+                ),
         ),
         properties,
         context,
@@ -146,7 +152,7 @@ class _TreeView extends StatefulWidget {
   final bool showLines;
   final bool selectable;
   final double indentation;
-  final EdgeInsets itemPadding;
+  final EdgeInsetsGeometry itemPadding;
   final Map<String, dynamic>? itemTemplate;
   final Color lineColor;
   final Color selectedColor;
@@ -389,7 +395,8 @@ class _TreeViewState extends State<_TreeView> {
         // subtree under it. Only leaves were wrapped, so a group could not
         // be dragged and nothing could be dropped *into* one: the one case
         // the tree documents, reparenting, was unreachable.
-        rowWrapper: (row) => _draggableRow(node, row),
+        rowWrapper: (row) => _draggableRow(
+            node, WidgetFactory.tapTarget(row, widget.context)),
         onExpansionChanged: (expanded) {
           final action = expanded ? widget.onExpand : widget.onCollapse;
           if (action != null) {
@@ -432,21 +439,21 @@ class _TreeViewState extends State<_TreeView> {
         children: [
           _draggableRow(
               node,
-              InkWell(
+              WidgetFactory.tapTarget(InkWell(
                 onTap: () => _tapNode(id, node),
                 child: Padding(
-                  padding: EdgeInsets.only(
-                    left: widget.indentation * widget.depth + 16,
+                  padding: EdgeInsetsDirectional.only(
+                    start: widget.indentation * widget.depth + 16,
                     top: 8,
                     bottom: 8,
-                    right: 16,
+                    end: 16,
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       if (icon != null)
                         Padding(
-                          padding: const EdgeInsets.only(right: 8),
+                          padding: const EdgeInsetsDirectional.only(end: 8),
                           child: Icon(icon,
                               size: 20,
                               color: Theme.of(context)
@@ -458,7 +465,7 @@ class _TreeViewState extends State<_TreeView> {
                     ],
                   ),
                 ),
-              )),
+              ), widget.context)),
           _TreeView(
             nodes: children,
             expandAll: widget.expandAll,
@@ -489,7 +496,7 @@ class _TreeViewState extends State<_TreeView> {
       // so labels line up exactly under expandable rows.
       return _draggableRow(
           node,
-          InkWell(
+          WidgetFactory.tapTarget(InkWell(
             onTap: () => _tapNode(id, node),
             child: Container(
               decoration: isSelected
@@ -498,13 +505,8 @@ class _TreeViewState extends State<_TreeView> {
                       borderRadius: BorderRadius.circular(4),
                     )
                   : null,
-              padding: EdgeInsets.only(
-                left:
-                    widget.indentation * widget.depth + widget.itemPadding.left,
-                right: widget.itemPadding.right,
-                top: widget.itemPadding.top,
-                bottom: widget.itemPadding.bottom,
-              ),
+              padding: EdgeInsetsDirectional.only(start: widget.indentation * widget.depth)
+                  .add(widget.itemPadding),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -513,7 +515,7 @@ class _TreeViewState extends State<_TreeView> {
                   const SizedBox(width: 20),
                   if (icon != null)
                     Padding(
-                      padding: const EdgeInsets.only(right: 6),
+                      padding: const EdgeInsetsDirectional.only(end: 6),
                       child: Icon(icon,
                           size: 18,
                           color: Theme.of(context)
@@ -525,7 +527,7 @@ class _TreeViewState extends State<_TreeView> {
                 ],
               ),
             ),
-          ));
+          ), widget.context));
     }
   }
 
@@ -558,7 +560,7 @@ class _ExpandableNode extends StatefulWidget {
 
   final bool initiallyExpanded;
   final double indentationLeft;
-  final EdgeInsets itemPadding;
+  final EdgeInsetsGeometry itemPadding;
   final IconData? leadingIcon;
   final Widget label;
   final bool selectable;
@@ -588,12 +590,7 @@ class _ExpandableNodeState extends State<_ExpandableNode> {
         widget.onSelect?.call();
       },
       child: Container(
-        padding: EdgeInsets.only(
-          left: widget.indentationLeft + widget.itemPadding.left,
-          right: widget.itemPadding.right,
-          top: widget.itemPadding.top,
-          bottom: widget.itemPadding.bottom,
-        ),
+        padding: EdgeInsetsDirectional.only(start: widget.indentationLeft).add(widget.itemPadding),
         decoration: widget.selected
             ? BoxDecoration(
                 color: widget.selectedColor,
@@ -616,7 +613,7 @@ class _ExpandableNodeState extends State<_ExpandableNode> {
             ),
             if (widget.leadingIcon != null)
               Padding(
-                padding: const EdgeInsets.only(right: 6),
+                padding: const EdgeInsetsDirectional.only(end: 6),
                 child: Icon(widget.leadingIcon,
                     size: 18,
                     color: Theme.of(context)

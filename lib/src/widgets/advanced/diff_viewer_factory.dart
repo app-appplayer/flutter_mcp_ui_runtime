@@ -1,7 +1,11 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../renderer/render_context.dart';
 import '../widget_factory.dart';
+import 'code_editor_factory.dart' show editorPalette;
+import 'code_highlighter.dart';
 
 /// Factory for `diffViewer`.
 ///
@@ -21,21 +25,36 @@ class DiffViewerFactory extends WidgetFactory {
         context.resolve<bool?>(properties['showLineNumbers']) ?? true;
     final contextLines =
         context.resolve<num?>(properties['contextLines'])?.toInt();
-    // Read and carried so the widget declares what it was given. Token
-    // colouring is not implemented here; the value reaches the rendering as a
-    // semantics label so a document that sets it is not silently ignored.
     final language = context.resolve<String?>(properties['language']);
+    final emphasized = {
+      for (final line in listOf(properties['highlightLines'], context) ??
+          const [])
+        if (intOf(line, context) case final int number) number,
+    };
 
     final rows = _diff(oldText.split('\n'), newText.split('\n'));
     final visible =
         contextLines == null ? rows : _withContext(rows, contextLines);
 
+    // The name is the host's word for `a11y.diff` (spec 12 §12.11), with the
+    // language beside it; with no word the language alone names the diff,
+    // and with neither there is no label.
+    final name = context.word('a11y.diff');
+    final label = name.isEmpty
+        ? language
+        : (language == null ? name : '$name ($language)');
+
     return Semantics(
-      label: language == null ? 'Diff' : 'Diff ($language)',
-      child: SingleChildScrollView(
-      child: split
-          ? _SplitView(rows: visible, showLineNumbers: showLineNumbers)
-          : _UnifiedView(rows: visible, showLineNumbers: showLineNumbers),
+      label: label,
+      child: _Coloured(
+        oldLines: _LineRuns(oldText, language),
+        newLines: _LineRuns(newText, language),
+        emphasized: emphasized,
+        child: SingleChildScrollView(
+          child: split
+              ? _SplitView(rows: visible, showLineNumbers: showLineNumbers)
+              : _UnifiedView(rows: visible, showLineNumbers: showLineNumbers),
+        ),
       ),
     );
   }
@@ -116,6 +135,102 @@ class DiffViewerFactory extends WidgetFactory {
   }
 }
 
+/// The highlighted runs of one side, line by line. The side is scanned as one
+/// text, so a comment over several lines is one on each of them.
+class _LineRuns {
+  _LineRuns(String text, String? language) {
+    if (language == null) return;
+    final runs = highlightCode(text, language);
+    if (runs.isEmpty) return;
+    var start = 0;
+    var first = 0;
+    for (final line in text.split('\n')) {
+      final end = start + line.length;
+      while (first < runs.length && runs[first].end <= start) {
+        first++;
+      }
+      _lines.add([
+        for (var i = first; i < runs.length && runs[i].start < end; i++)
+          (
+            start: math.max(0, runs[i].start - start),
+            end: math.min(line.length, runs[i].end - start),
+            token: runs[i].token,
+          ),
+      ]);
+      start = end + 1;
+    }
+  }
+
+  final List<List<CodeRun>> _lines = [];
+
+  List<CodeRun> of(int line) =>
+      line <= _lines.length ? _lines[line - 1] : const [];
+}
+
+/// Hands the rows the colours of their text and the lines to stand out.
+class _Coloured extends InheritedWidget {
+  const _Coloured({
+    required this.oldLines,
+    required this.newLines,
+    required this.emphasized,
+    required super.child,
+  });
+
+  final _LineRuns oldLines;
+  final _LineRuns newLines;
+  final Set<int> emphasized;
+
+  static _Coloured of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_Coloured>()!;
+
+  bool emphasizes(_Row row) => emphasized.contains(row.newLine);
+
+  /// The text of [row], coloured for the theme it is on.
+  Widget text(BuildContext context, _Row row) {
+    const style = TextStyle(fontFamily: 'monospace');
+    final runs = row.newLine != null
+        ? newLines.of(row.newLine!)
+        : row.oldLine != null
+            ? oldLines.of(row.oldLine!)
+            : const <CodeRun>[];
+    if (runs.isEmpty) return Text(row.text, style: style);
+    final colors = editorPalette(
+            Theme.of(context).brightness == Brightness.dark
+                ? 'vsDark'
+                : 'vsLight')!
+        .tokens;
+    var at = 0;
+    return Text.rich(
+      TextSpan(children: [
+        for (final run in runs) ...[
+          if (run.start > at) TextSpan(text: row.text.substring(at, run.start)),
+          TextSpan(
+            text: row.text.substring(run.start, at = run.end),
+            style: TextStyle(color: colors[run.token]),
+          ),
+        ],
+        if (at < row.text.length) TextSpan(text: row.text.substring(at)),
+      ]),
+      style: style,
+    );
+  }
+
+  /// The mark of a line to stand out: a bar at its edge over a tint.
+  BoxDecoration decoration(BuildContext context, _Row row, {bool shown = true}) {
+    final background = shown ? _background(context, row.kind) : null;
+    if (!shown || !emphasizes(row)) return BoxDecoration(color: background);
+    final accent = Theme.of(context).colorScheme.primary;
+    return BoxDecoration(
+      color: Color.alphaBlend(accent.withValues(alpha: 0.18),
+          background ?? Colors.transparent),
+      border: BorderDirectional(start: BorderSide(color: accent, width: 3)),
+    );
+  }
+
+  @override
+  bool updateShouldNotify(_Coloured old) => true;
+}
+
 enum _Kind { same, added, removed, elision }
 
 @immutable
@@ -153,7 +268,7 @@ class _UnifiedView extends StatelessWidget {
       children: [
         for (final row in rows)
           Container(
-            color: _background(context, row.kind),
+            decoration: _Coloured.of(context).decoration(context, row),
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
             child: Row(
               children: [
@@ -175,10 +290,7 @@ class _UnifiedView extends StatelessWidget {
                   style: const TextStyle(fontFamily: 'monospace'),
                 ),
                 Expanded(
-                  child: Text(
-                    row.text,
-                    style: const TextStyle(fontFamily: 'monospace'),
-                  ),
+                  child: _Coloured.of(context).text(context, row),
                 ),
               ],
             ),
@@ -201,7 +313,8 @@ class _SplitView extends StatelessWidget {
           row.kind == _Kind.elision ||
           (left ? row.kind == _Kind.removed : row.kind == _Kind.added);
       return Container(
-        color: show ? _background(context, row.kind) : null,
+        decoration: _Coloured.of(context)
+            .decoration(context, row, shown: show && !(left && row.newLine != null)),
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
         child: Row(
           children: [
@@ -215,10 +328,9 @@ class _SplitView extends StatelessWidget {
                 ),
               ),
             Expanded(
-              child: Text(
-                show ? row.text : '',
-                style: const TextStyle(fontFamily: 'monospace'),
-              ),
+              child: show
+                  ? _Coloured.of(context).text(context, row)
+                  : const Text('', style: TextStyle(fontFamily: 'monospace')),
             ),
           ],
         ),

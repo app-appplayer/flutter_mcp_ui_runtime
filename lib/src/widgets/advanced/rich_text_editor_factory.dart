@@ -46,6 +46,12 @@ class RichTextEditorFactory extends WidgetFactory {
       maxLength: maxLength,
       enabled: enabled,
       toolbar: toolbar,
+      // The toolbar names are the host's words (spec 12 §12.11); a control
+      // with none keeps its icon and carries no tooltip.
+      words: {
+        for (final name in _toolbarWordKeys)
+          name: context.wordOrNull('richText.$name'),
+      },
       onChanged: (value) {
         final clean = sanitizeRichText(value, markdown: format == 'markdown');
         if (binding != null) context.setValue(binding, clean);
@@ -133,6 +139,19 @@ bool _safeUrl(String url) {
       !lower.startsWith('file:');
 }
 
+/// The `richText.*` word keys of spec 12 §12.11, one per toolbar control.
+const _toolbarWordKeys = [
+  'bold',
+  'italic',
+  'underline',
+  'code',
+  'link',
+  'heading',
+  'bulletedList',
+  'numberedList',
+  'quote',
+];
+
 class _RichTextEditor extends StatefulWidget {
   const _RichTextEditor({
     required this.initialValue,
@@ -140,10 +159,15 @@ class _RichTextEditor extends StatefulWidget {
     required this.minHeight,
     required this.enabled,
     required this.toolbar,
+    required this.words,
     required this.onChanged,
     this.placeholder,
     this.maxLength,
   });
+
+  /// Toolbar names by word key, resolved by the factory; absent or null where
+  /// the host supplies none.
+  final Map<String, String?> words;
 
   final String initialValue;
   final bool markdown;
@@ -207,55 +231,55 @@ class _RichTextEditorState extends State<_RichTextEditor> {
       if (widget.toolbar.contains('bold'))
         _ToolButton(
           icon: Icons.format_bold,
-          tooltip: 'Bold',
+          tooltip: widget.words['bold'],
           onTap: () => _wrap(md ? '**' : '<strong>', md ? '**' : '</strong>'),
         ),
       if (widget.toolbar.contains('italic'))
         _ToolButton(
           icon: Icons.format_italic,
-          tooltip: 'Italic',
+          tooltip: widget.words['italic'],
           onTap: () => _wrap(md ? '_' : '<em>', md ? '_' : '</em>'),
         ),
       if (widget.toolbar.contains('underline') && !md)
         _ToolButton(
           icon: Icons.format_underlined,
-          tooltip: 'Underline',
+          tooltip: widget.words['underline'],
           onTap: () => _wrap('<u>', '</u>'),
         ),
       if (widget.toolbar.contains('code'))
         _ToolButton(
           icon: Icons.code,
-          tooltip: 'Code',
+          tooltip: widget.words['code'],
           onTap: () => _wrap(md ? '`' : '<code>', md ? '`' : '</code>'),
         ),
       if (widget.toolbar.contains('link'))
         _ToolButton(
           icon: Icons.link,
-          tooltip: 'Link',
+          tooltip: widget.words['link'],
           onTap: () => _wrap(md ? '[' : '<a href="">', md ? '](https://)' : '</a>'),
         ),
       if (widget.toolbar.contains('heading'))
         _ToolButton(
           icon: Icons.title,
-          tooltip: 'Heading',
+          tooltip: widget.words['heading'],
           onTap: () => md ? _prefixLine('## ') : _wrap('<h2>', '</h2>'),
         ),
       if (widget.toolbar.contains('bulletList'))
         _ToolButton(
           icon: Icons.format_list_bulleted,
-          tooltip: 'Bulleted list',
+          tooltip: widget.words['bulletedList'],
           onTap: () => md ? _prefixLine('- ') : _wrap('<ul><li>', '</li></ul>'),
         ),
       if (widget.toolbar.contains('orderedList'))
         _ToolButton(
           icon: Icons.format_list_numbered,
-          tooltip: 'Numbered list',
+          tooltip: widget.words['numberedList'],
           onTap: () => md ? _prefixLine('1. ') : _wrap('<ol><li>', '</li></ol>'),
         ),
       if (widget.toolbar.contains('quote'))
         _ToolButton(
           icon: Icons.format_quote,
-          tooltip: 'Quote',
+          tooltip: widget.words['quote'],
           onTap: () =>
               md ? _prefixLine('> ') : _wrap('<blockquote>', '</blockquote>'),
         ),
@@ -298,7 +322,7 @@ class _ToolButton extends StatelessWidget {
   });
 
   final IconData icon;
-  final String tooltip;
+  final String? tooltip;
   final VoidCallback onTap;
 
   @override

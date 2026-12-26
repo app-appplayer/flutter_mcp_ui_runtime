@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../state/state_manager.dart';
 import '../binding/binding_engine.dart';
 import '../actions/action_handler.dart';
+import '../actions/dispatch_origin.dart';
 import '../renderer/render_context.dart';
 import '../renderer/renderer.dart';
 import '../theme/theme_manager.dart';
@@ -67,12 +68,27 @@ class ManagedComputedProperty {
     _isDirty = true;
   }
 
+  bool _computing = false;
+
   void _recompute() {
-    // Create a simple context for evaluation
-    final context =
-        SimpleComputedContext(stateManager, themeManager: themeManager);
-    _cachedValue = bindingEngine.resolve(expression, context);
-    _isDirty = false;
+    // A value that reads itself, directly or through another, is null
+    // (03 §3.8).
+    if (_computing) {
+      MCPLogger('ComputedManager')
+          .warning('computed "$key" depends on itself; it resolves to null');
+      _cachedValue = null;
+      return;
+    }
+    _computing = true;
+    try {
+      // Create a simple context for evaluation
+      final context =
+          SimpleComputedContext(stateManager, themeManager: themeManager);
+      _cachedValue = bindingEngine.resolve(expression, context);
+      _isDirty = false;
+    } finally {
+      _computing = false;
+    }
   }
 }
 
@@ -152,7 +168,7 @@ class Watcher {
 }
 
 /// Manager for computed properties and watchers
-class ComputedManager {
+class ComputedManager implements ComputedSource {
   final Map<String, ManagedComputedProperty> _computedProperties = {};
   final Map<String, List<Watcher>> _watchers = {};
   final StateManager _stateManager;
@@ -171,9 +187,93 @@ class ComputedManager {
     ThemeManager? themeManager,
   })  : _stateManager = stateManager,
         _bindingEngine = bindingEngine,
-        _themeManager = themeManager;
+        _themeManager = themeManager {
+    // A binding reads a computed value where it reads state (03 §3.8).
+    stateManager.attachComputed(this);
+  }
 
   final ThemeManager? _themeManager;
+
+  @override
+  bool hasComputed(String name) => _computedProperties.containsKey(name);
+
+  @override
+  dynamic computed(String name) => _computedProperties[name]?.value;
+
+  /// Registers the `computed` values of a `state` block (03 §3.8). A value
+  /// is the expression itself; the older services block wrapped it in
+  /// `{expression, dependencies}`.
+  void declareComputed(Object? stateBlock) {
+    final computed = stateBlock is Map ? stateBlock['computed'] : null;
+    if (computed is! Map) return;
+    computed.forEach((key, raw) {
+      final expression = raw is String
+          ? raw
+          : (raw is Map ? raw['expression'] as String? : null);
+      if (expression == null) return;
+      final declared = raw is Map ? raw['dependencies'] as List? : null;
+      registerComputed(
+        '$key',
+        ComputedConfig(
+          expression: expression,
+          dependencies: declared?.cast<String>() ??
+              _bindingEngine.extractDependencies(expression).toList(),
+        ),
+      );
+    });
+  }
+
+  /// Registers the `watchers` of a `state` block (03 §3.9). [contextOf]
+  /// gives the context their condition is read and their actions run in.
+  void declareWatchers(
+    Object? stateBlock, {
+    required RenderContext Function() contextOf,
+  }) {
+    final watchers = stateBlock is Map ? stateBlock['watchers'] : null;
+    if (watchers is! List) return;
+    for (final declared in watchers) {
+      if (declared is! Map) continue;
+      final path = (declared['watch'] ?? declared['path']) as String?;
+      final written = declared['actions'] ?? declared['handler'];
+      final actions = [
+        if (written is List)
+          ...written.whereType<Map>()
+        else if (written is Map)
+          written,
+      ].map(Map<String, dynamic>.from).toList();
+      if (path == null || actions.isEmpty) continue;
+      final condition = declared['condition'] as String?;
+      registerWatcher(
+        path,
+        WatcherConfig(
+          handler: (value, oldValue) {
+            final context = contextOf().createChildContext(
+                variables: {'value': value, 'oldValue': oldValue});
+            if (condition != null &&
+                !_truthy(_bindingEngine.resolve<dynamic>(condition, context))) {
+              return;
+            }
+            for (final action in actions) {
+              DispatchOrigin.run(DispatchOrigin.binding,
+                  () => context.actionHandler.execute(action, context));
+            }
+          },
+          immediate: declared['immediate'] as bool? ?? false,
+          deep: declared['deep'] as bool? ?? false,
+        ),
+      );
+    }
+  }
+
+  static bool _truthy(dynamic value) => switch (value) {
+        null => false,
+        final bool flag => flag,
+        final num number => number != 0,
+        final String text => text.isNotEmpty,
+        final List list => list.isNotEmpty,
+        final Map map => map.isNotEmpty,
+        _ => true,
+      };
 
   /// Register a computed property
   void registerComputed(String key, ComputedConfig config) {
@@ -188,16 +288,15 @@ class ComputedManager {
 
     _computedProperties[key] = computed;
 
-    // Listen to dependencies
-    for (final _ in config.dependencies) {
-      void listener() {
-        computed.invalidate();
-        _notifyWatchers(key);
-      }
-
-      _stateListeners.add(listener);
-      _stateManager.addListener(listener);
+    // Any change of what the scope reads may be a dependency's: one that
+    // was not detected in the expression must not leave the value stale.
+    void listener() {
+      computed.invalidate();
+      _notifyWatchers(key);
     }
+
+    _stateListeners.add(listener);
+    _stateManager.addListener(listener);
 
     _logger.debug(
         'Registered computed property: $key with dependencies: ${config.dependencies}');
@@ -269,6 +368,7 @@ class ComputedManager {
 
   /// Dispose of all resources
   void dispose() {
+    _stateManager.detachComputed(this);
     for (final listener in _stateListeners) {
       _stateManager.removeListener(listener);
     }

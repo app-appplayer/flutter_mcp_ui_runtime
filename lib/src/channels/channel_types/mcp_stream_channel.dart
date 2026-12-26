@@ -15,7 +15,9 @@ library mcp_stream_channel;
 
 import 'dart:async';
 
+import '../../host/host_closing.dart';
 import '../channel_manager.dart';
+import '../channel_output.dart';
 
 /// Resolves a stream-source [uri] (with subscribe [params]) to a live stream,
 /// or `null` when no source is registered for the uri's scheme.
@@ -36,7 +38,7 @@ class McpStreamChannel implements Channel {
   /// Opens the underlying source stream for [uri]/[params].
   final StreamSourceResolver open;
 
-  StreamController<dynamic>? _controller;
+  ChannelOutput? _output;
   StreamSubscription<dynamic>? _sourceSub;
   bool _isActive = false;
 
@@ -55,10 +57,11 @@ class McpStreamChannel implements Channel {
       throw StateError('No stream source registered for uri: $uri');
     }
 
-    _controller = StreamController<dynamic>.broadcast();
+    final output = _output = ChannelOutput();
     _sourceSub = source.listen(
-      (data) => _controller?.add(data),
-      onError: (Object e) => _controller?.addError(e),
+      output.add,
+      onError: output.addError,
+      onDone: output.finish,
     );
 
     _isActive = true;
@@ -67,14 +70,19 @@ class McpStreamChannel implements Channel {
   @override
   Future<void> stop() async {
     _isActive = false;
-    await _sourceSub?.cancel();
+    final source = _sourceSub;
+    final output = _output;
     _sourceSub = null;
-    await _controller?.close();
-    _controller = null;
+    _output = null;
+    try {
+      if (source != null) await hostClosed(source.cancel());
+    } finally {
+      await output?.close();
+    }
   }
 
   @override
-  Stream<dynamic> get stream => _controller?.stream ?? const Stream.empty();
+  Stream<dynamic> get stream => _output?.stream ?? const Stream.empty();
 
   @override
   bool get isActive => _isActive;

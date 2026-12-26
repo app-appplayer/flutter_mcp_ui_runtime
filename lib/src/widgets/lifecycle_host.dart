@@ -65,11 +65,24 @@ class _LifecycleHostState extends State<LifecycleHost> {
   late final LifecycleRunner _runner = LifecycleRunner(
     lifecycle: widget.hooks,
     label: widget.label,
-    execute: (action, hook) => widget.context.actionHandler.execute(
-      action,
-      widget.context,
-    ),
+    runs: widget.context.actionHandler.runs,
+    execute: (action, hook) =>
+        widget.context.actionHandler.execute(action, _context),
   );
+
+  /// What the hooks run in. Its scope is read while the widget is in the
+  /// tree: `onUnmount` runs when it no longer is, under the declaration it
+  /// was drawn under.
+  late RenderContext _context;
+
+  void _hold() =>
+      _context = widget.context.withScope(widget.context.documentScope);
+
+  @override
+  void didUpdateWidget(LifecycleHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _hold();
+  }
 
   @override
   void initState() {
@@ -77,7 +90,10 @@ class _LifecycleHostState extends State<LifecycleHost> {
     // After the first frame: a hook that writes state must not do so during
     // build.
     scheduleMicrotask(() {
-      if (mounted) unawaited(_runner.mount());
+      if (!mounted) return;
+      unawaited(_runner.mount());
+      // Drawn in a page that is covered already.
+      if (_pageActive?.value == false) unawaited(_runner.pause());
     });
   }
 
@@ -86,6 +102,7 @@ class _LifecycleHostState extends State<LifecycleHost> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _hold();
     // Follow the page. A paused page stays mounted, so a widget that started
     // a timer or a subscription in `onMount` would otherwise keep running
     // while nobody is looking at it — and would never hear the `onResume`
@@ -106,7 +123,7 @@ class _LifecycleHostState extends State<LifecycleHost> {
     _pageActive?.removeListener(_onPageActivityChanged);
     // Running `onUnmount` is required for template instances, and a
     // widget that acquired something on mount has no other place to release it.
-    unawaited(_runner.unmount());
+    widget.context.actionHandler.runs.leaving(_runner.unmount());
     super.dispose();
   }
 

@@ -7,7 +7,7 @@ class TableWidgetFactory extends WidgetFactory {
   @override
   Widget build(Map<String, dynamic> definition, RenderContext context) {
     final properties = extractProperties(definition);
-    final declaredRows = definition['rows'] as List<dynamic>? ?? [];
+    final declaredRows = entriesOf(definition['rows'], context) ?? [];
 
     // `Table` throws when a row carries no children. Rows that cannot be laid
     // out — `{}`, or the column-keyed shape that belongs to `dataTable` — are

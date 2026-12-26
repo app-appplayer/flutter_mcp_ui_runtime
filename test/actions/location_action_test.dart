@@ -25,6 +25,7 @@ import 'package:flutter_mcp_ui_runtime/src/runtime/runtime_engine.dart';
 import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
 import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 class _RecordingPort implements LocationPort {
   _RecordingPort(this._answer);
@@ -70,8 +71,11 @@ void main() {
     state = StateManager();
     state.initialize({'want': 'fine', 'where': '', 'msg': ''});
     final binding = BindingEngine();
-    actions = ActionHandler();
     engine = RuntimeEngine(enableDebugMode: false);
+    // The stock parts under the built-in policy, as a host that changes
+    // nothing wires them.
+    engine.capabilities = BuiltInHostParts.all();
+    actions = ActionHandler()..capabilitiesSource = () => engine.capabilities;
     await engine.initialize(definition: {
       'type': 'page',
       'content': {'type': 'box'},
@@ -233,7 +237,8 @@ void main() {
     test('an untrusted document is refused before the port is reached',
         () async {
       final port = _RecordingPort((_) => _fix());
-      engine.capabilities = RuntimeCapabilities(location: port);
+      engine.capabilities =
+          BuiltInHostParts.all(base: RuntimeCapabilities(location: port));
       actions.setPermissionsConfig(PermissionsConfig());
       actions.permissionManager!.trustLevel = TrustLevel.untrusted;
 
@@ -405,7 +410,8 @@ void main() {
     test('untrusted stays untrusted when the configuration is replaced',
         () async {
       final port = _RecordingPort((_) => _fix());
-      engine.capabilities = RuntimeCapabilities(location: port);
+      engine.capabilities =
+          BuiltInHostParts.all(base: RuntimeCapabilities(location: port));
       actions.permissionManager!.trustLevel = TrustLevel.untrusted;
 
       // A document re-read with its own permissions block is not a new grant.

@@ -15,6 +15,7 @@ class ActionResult {
   final String? errorCode;
   final Map<String, dynamic>? errorDetails;
   final dynamic data;
+  /// When the action ended, in UTC: the envelope carries it with its zone.
   final DateTime timestamp;
 
   ActionResult._({
@@ -24,7 +25,7 @@ class ActionResult {
     this.errorDetails,
     this.data,
     DateTime? timestamp,
-  }) : timestamp = timestamp ?? DateTime.now();
+  }) : timestamp = (timestamp ?? DateTime.now()).toUtc();
 
   /// Create a successful result
   factory ActionResult.success({dynamic data}) {

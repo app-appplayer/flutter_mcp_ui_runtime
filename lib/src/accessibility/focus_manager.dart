@@ -380,19 +380,23 @@ abstract final class TouchTargetSize {
 
 /// Skip to content widget for accessibility
 class SkipToContent extends StatelessWidget {
-  final String label;
+  /// The name assistive technology reads. The caller supplies the host's
+  /// word for `a11y.skipToContent` (spec 12 §12.11); the runtime carries no
+  /// word of its own, and with none the control is an unnamed button.
+  final String? label;
   final VoidCallback onSkip;
 
   const SkipToContent({
     super.key,
-    this.label = 'Skip to main content',
+    this.label,
     required this.onSkip,
   });
 
   @override
   Widget build(BuildContext context) {
+    final label = this.label ?? '';
     return Semantics(
-      label: label,
+      label: label.isEmpty ? null : label,
       button: true,
       child: GestureDetector(
         onTap: onSkip,

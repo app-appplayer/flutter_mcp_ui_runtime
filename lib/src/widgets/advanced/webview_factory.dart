@@ -9,6 +9,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../../host/host_parts.dart';
 import '../../renderer/render_context.dart';
 import '../capability_absent.dart';
 import '../widget_factory.dart';
@@ -174,7 +175,8 @@ class _WebViewWidgetState extends State<_WebViewWidget> {
         _isLoading = false;
         _errorMessage = 'Either url or html content is required';
       });
-      afterFrame(() => _notifyError(_errorMessage!));
+      afterFrame(() => _notifyError(_errorMessage!,
+          code: HostErrorCodes.invalidParams));
       return;
     }
 
@@ -225,7 +227,11 @@ class _WebViewWidgetState extends State<_WebViewWidget> {
   }
 
 
-  void _notifyError(String error) {
+  void _notifyError(String error, {String code = HostErrorCodes.unsupported}) {
+    widget.context.reportFailure(error,
+        code: code,
+        action: 'webView',
+        handledByDocument: widget.onError != null);
     if (widget.onError != null) {
       final eventContext = widget.context.createChildContext(
         variables: {
@@ -264,6 +270,7 @@ class _WebViewWidgetState extends State<_WebViewWidget> {
         child: _HtmlPreview(
           html: widget.html!,
           enableJavaScript: widget.enableJavaScript,
+          inlineContentLabel: widget.context.word('webView.inlineContent'),
         ),
       );
     }
@@ -279,9 +286,15 @@ class _HtmlPreview extends StatelessWidget {
   final String html;
   final bool enableJavaScript;
 
+  /// The address bar's words for inline HTML, as the host's words part gives
+  /// them for `webView.inlineContent` (spec 12 §12.11); empty where it gives
+  /// none, and no text is drawn.
+  final String inlineContentLabel;
+
   const _HtmlPreview({
     required this.html,
     required this.enableJavaScript,
+    this.inlineContentLabel = '',
   });
 
   @override
@@ -302,21 +315,16 @@ class _HtmlPreview extends StatelessWidget {
             child: Row(
               children: [
                 const Icon(Icons.code, size: 16, color: Colors.blue),
-                const SizedBox(width: 8),
-                const Text(
-                  'HTML Content',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    color: Colors.blue,
+                if (inlineContentLabel.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  Text(
+                    inlineContentLabel,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: Colors.blue,
+                    ),
                   ),
-                ),
-                const Spacer(),
-                if (!enableJavaScript)
-                  const Chip(
-                    label: Text('JS Disabled'),
-                    labelStyle: TextStyle(fontSize: 10),
-                    padding: EdgeInsets.zero,
-                  ),
+                ],
               ],
             ),
           ),

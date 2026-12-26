@@ -122,7 +122,8 @@ void main() {
 
   group('cancel', () {
     test('it ends the running action it targets', () async {
-      final flight = actionHandler.beginInFlight('upload', cancellable: true);
+      final flight = actionHandler.runs
+          .add(actionHandler.documentScope, id: 'upload', cancellable: true);
       final result = await run(<String, dynamic>{
         'type': 'cancel',
         'target': 'upload',
@@ -145,7 +146,8 @@ void main() {
         () async {
       actionHandler.registerExecutor(
           'boom', _ThrowingExecutor(StateError('cleanup failed')));
-      final flight = actionHandler.beginInFlight('upload', cancellable: true);
+      final flight = actionHandler.runs
+          .add(actionHandler.documentScope, id: 'upload', cancellable: true);
 
       final result = await run(<String, dynamic>{
         'type': 'cancel',

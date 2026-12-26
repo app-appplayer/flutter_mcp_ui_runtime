@@ -22,7 +22,7 @@ class PopupMenuButtonWidgetFactory extends WidgetFactory {
     // Extract properties
     final tooltip = context.resolve<String?>(properties['tooltip']);
     final padding =
-        edgeInsetsOf(properties['padding'], context) ?? const EdgeInsets.all(8.0);
+        insetsOf(properties['padding'], context) ?? const EdgeInsets.all(8.0);
     final splashRadius = dimensionOf(properties['splashRadius'], context);
     final iconSize = dimensionOf(properties['iconSize'], context);
     final offset = _parseOffset(properties['offset']);
@@ -52,7 +52,7 @@ class PopupMenuButtonWidgetFactory extends WidgetFactory {
     final effectiveShape = dslShape ?? tokens.shape;
 
     // Extract items
-    final itemsData = properties['items'] as List<dynamic>? ?? [];
+    final itemsData = entriesOf(properties['items'], context) ?? [];
     final items =
         itemsData.map((item) => _buildPopupMenuItem(item, context, tokens)).toList();
 
@@ -82,11 +82,11 @@ class PopupMenuButtonWidgetFactory extends WidgetFactory {
       itemBuilder: (BuildContext ctx) => items,
       onSelected: onSelected != null
           ? (value) {
-              final eventData = Map<String, dynamic>.from(onSelected);
-              if (eventData['value'] == '{{event.value}}') {
-                eventData['value'] = value;
-              }
-              context.actionHandler.execute(eventData, context);
+              context.actionHandler.execute(
+                  onSelected,
+                  context.createChildContext(variables: {
+                    'event': {'value': value, 'type': 'select'},
+                  }));
             }
           : null,
       onOpened: onOpened != null
@@ -99,7 +99,11 @@ class PopupMenuButtonWidgetFactory extends WidgetFactory {
               context.actionHandler.execute(onCanceled, context);
             }
           : null,
-      tooltip: tooltip,
+      // With its own content the button is read by that.
+      tooltip: tooltip ??
+          (childrenDef != null && childrenDef.isNotEmpty
+              ? null
+              : context.wordOrNull('a11y.menu')),
       elevation: tokens.elevation,
       padding: padding,
       menuPadding: tokens.menuPadding,
@@ -131,17 +135,20 @@ class PopupMenuButtonWidgetFactory extends WidgetFactory {
       final enabled = itemData['enabled'] as bool? ?? true;
       final height = itemData['height']?.toDouble() ?? minHeight;
       final padding =
-          parseEdgeInsets(itemData['padding']) ?? tokens.itemPadding;
+          parseInsets(itemData['padding']) ?? tokens.itemPadding;
       final dslTextStyle = _parseTextStyle(itemData['textStyle'], context);
       final label =
           context.resolve(itemData['text'])?.toString() ??
               context.resolve(itemData['label'])?.toString() ??
               value;
 
-      final Widget child = itemData['child'] != null
+      final Widget content = itemData['child'] != null
           ? context.renderer
               .renderWidget(itemData['child'] as Map<String, dynamic>, context)
           : Text(label);
+      // A menu item takes fixed sides only: padding that follows the text
+      // direction goes around the content instead.
+      final Widget child = padding is EdgeInsets ? content : Padding(padding: padding, child: content);
 
       // Default item label = fontSize 13 (compact); DSL `textStyle`
       // wins when given (already a spec-allowed item field).
@@ -149,7 +156,7 @@ class PopupMenuButtonWidgetFactory extends WidgetFactory {
         value: value,
         enabled: enabled,
         height: height,
-        padding: padding,
+        padding: padding is EdgeInsets ? padding : EdgeInsets.zero,
         textStyle: dslTextStyle ?? const TextStyle(fontSize: 13),
         child: child,
       );

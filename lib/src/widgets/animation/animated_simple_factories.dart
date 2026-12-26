@@ -6,40 +6,8 @@
 import 'package:flutter/material.dart';
 
 import '../../renderer/render_context.dart';
+import '../../utils/dsl_curve.dart';
 import '../widget_factory.dart';
-
-/// Resolve the `AnimationCurve` enum to a Flutter [Curve].
-Curve _resolveCurve(dynamic value) {
-  switch (value) {
-    case 'linear':
-      return Curves.linear;
-    case 'easeIn':
-      return Curves.easeIn;
-    case 'easeOut':
-      return Curves.easeOut;
-    case 'easeInOut':
-      return Curves.easeInOut;
-    // M3 standard: minimal overshoot, clean cubic.
-    case 'standard':
-      return Curves.fastOutSlowIn;
-    case 'standardAccelerate':
-      return Curves.easeIn;
-    case 'standardDecelerate':
-      return Curves.easeOut;
-    // M3 emphasized: more dramatic acceleration profile.
-    case 'emphasized':
-      return Curves.easeInOutCubicEmphasized;
-    case 'emphasizedAccelerate':
-      return Curves.easeInCubic;
-    case 'emphasizedDecelerate':
-      return Curves.easeOutCubic;
-    case 'bounceIn':
-      return Curves.bounceIn;
-    case 'bounceOut':
-      return Curves.bounceOut;
-  }
-  return Curves.easeInOut;
-}
 
 Duration _resolveDuration(dynamic value, {int fallbackMs = 300}) {
   if (value is num) return Duration(milliseconds: value.toInt());
@@ -62,7 +30,7 @@ class AnimatedOpacityWidgetFactory extends WidgetFactory {
     return AnimatedOpacity(
       opacity: opacity.clamp(0.0, 1.0),
       duration: _resolveDuration(context.resolve(properties['duration'])),
-      curve: _resolveCurve(context.resolve(properties['curve'])),
+      curve: readCurve(context.resolve<Object?>(properties['curve'])),
       onEnd: _onEndCallback(properties['onEnd'], context),
       child: child,
     );
@@ -73,8 +41,7 @@ class AnimatedAlignWidgetFactory extends WidgetFactory {
   @override
   Widget build(Map<String, dynamic> definition, RenderContext context) {
     final properties = extractProperties(definition);
-    final alignment = parseAlignment(
-            context.resolve(properties['alignment'])) ??
+    final alignment = alignmentOf(properties['alignment'], context) ??
         Alignment.center;
     final childDef = properties['child'] as Map<String, dynamic>?;
     final child =
@@ -83,7 +50,7 @@ class AnimatedAlignWidgetFactory extends WidgetFactory {
     return AnimatedAlign(
       alignment: alignment,
       duration: _resolveDuration(context.resolve(properties['duration'])),
-      curve: _resolveCurve(context.resolve(properties['curve'])),
+      curve: readCurve(context.resolve<Object?>(properties['curve'])),
       onEnd: _onEndCallback(properties['onEnd'], context),
       child: child,
     );
@@ -98,6 +65,23 @@ class AnimatedPositionedWidgetFactory extends WidgetFactory {
     final child =
         childDef != null ? context.buildWidget(childDef) : const SizedBox();
 
+    // `start` and `end` follow the text direction of the stack; with either
+    // present the fixed sides are not read.
+    if (properties.containsKey('start') || properties.containsKey('end')) {
+      return AnimatedPositionedDirectional(
+        top: readDimension(properties['top'], context),
+        end: readDimension(properties['end'], context),
+        bottom: readDimension(properties['bottom'], context),
+        start: readDimension(properties['start'], context),
+        width: readDimension(properties['width'], context),
+        height: readDimension(properties['height'], context),
+        duration: _resolveDuration(context.resolve(properties['duration'])),
+        curve: readCurve(context.resolve<Object?>(properties['curve'])),
+        onEnd: _onEndCallback(properties['onEnd'], context),
+        child: child,
+      );
+    }
+
     return AnimatedPositioned(
       top: readDimension(properties['top'], context),
       right: readDimension(properties['right'], context),
@@ -106,7 +90,7 @@ class AnimatedPositionedWidgetFactory extends WidgetFactory {
       width: readDimension(properties['width'], context),
       height: readDimension(properties['height'], context),
       duration: _resolveDuration(context.resolve(properties['duration'])),
-      curve: _resolveCurve(context.resolve(properties['curve'])),
+      curve: readCurve(context.resolve<Object?>(properties['curve'])),
       onEnd: _onEndCallback(properties['onEnd'], context),
       child: child,
     );
@@ -127,7 +111,7 @@ class AnimatedDefaultTextStyleWidgetFactory extends WidgetFactory {
     return AnimatedDefaultTextStyle(
       style: style,
       duration: _resolveDuration(context.resolve(properties['duration'])),
-      curve: _resolveCurve(context.resolve(properties['curve'])),
+      curve: readCurve(context.resolve<Object?>(properties['curve'])),
       onEnd: _onEndCallback(properties['onEnd'], context),
       child: child,
     );

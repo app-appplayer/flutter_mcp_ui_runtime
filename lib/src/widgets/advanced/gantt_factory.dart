@@ -264,7 +264,7 @@ class _GanttState extends State<_Gantt> {
                           SizedBox(
                             height: headerHeight,
                             child: Align(
-                              alignment: Alignment.centerLeft,
+                              alignment: AlignmentDirectional.centerStart,
                               child: Text(
                                 row.group!,
                                 overflow: TextOverflow.ellipsis,
@@ -284,7 +284,7 @@ class _GanttState extends State<_Gantt> {
                           SizedBox(
                             height: widget.rowHeight,
                             child: Align(
-                              alignment: Alignment.centerLeft,
+                              alignment: AlignmentDirectional.centerStart,
                               child: Text(row.task!.label,
                                   overflow: TextOverflow.ellipsis),
                             ),

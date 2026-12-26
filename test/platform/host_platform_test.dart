@@ -21,6 +21,8 @@ import 'package:device_info_plus_platform_interface/device_info_plus_platform_in
 import 'package:device_info_plus_platform_interface/model/base_device_info.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../support/built_in_calls.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -106,9 +108,11 @@ void main() {
     // mention. Pinned as it is rather than changed on the way past: flipping
     // it changes what every document already in the field reads. Recorded for
     // decision.
-    // The resolver caches for a minute, so each reading gets its own.
-    dynamic read(String binding) =>
-        (ClientBindingResolver()..cacheEnabled = false).resolve(binding);
+    dynamic read(String binding) {
+      final resolver = ClientBindingResolver();
+      installBuiltInFacts(resolver);
+      return resolver.resolve(binding);
+    }
 
     test('`{{client.platform}}` answers the category, not the OS name', () {
       HostPlatform.override(name: 'android');
@@ -151,7 +155,7 @@ void main() {
     test('`client.getSystemInfo` reports the same platform', () async {
       HostPlatform.override(name: 'linux');
 
-      final result = await SystemActionExecutor().getSystemInfo(
+      final result = await SystemActionExecutor().getSystemInfoBuiltIn(
         <String, dynamic>{},
         contextFor(),
       );
@@ -167,7 +171,7 @@ void main() {
         () async {
       HostPlatform.override(name: 'web');
 
-      final result = await SystemActionExecutor().getSystemInfo(
+      final result = await SystemActionExecutor().getSystemInfoBuiltIn(
         <String, dynamic>{},
         contextFor(),
       );
@@ -184,7 +188,7 @@ void main() {
         () async {
       HostPlatform.override(name: 'macos');
 
-      final result = await SystemActionExecutor().getSystemInfo(
+      final result = await SystemActionExecutor().getSystemInfoBuiltIn(
         <String, dynamic>{
           'properties': <dynamic>['platform', 'isWeb'],
         },
@@ -214,7 +218,7 @@ void main() {
 
     Future<Map<String, dynamic>?> infoFor(String platform) async {
       HostPlatform.override(name: platform);
-      final result = await SystemActionExecutor().getSystemInfo(
+      final result = await SystemActionExecutor().getSystemInfoBuiltIn(
         <String, dynamic>{},
         _bareContext(),
       );

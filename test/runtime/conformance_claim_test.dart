@@ -117,7 +117,8 @@ void main() {
     final json = runtime.conformanceClaim.toJson();
     final claim = json['mcp_ui_dsl'] as Map<String, dynamic>;
     expect(claim['profiles'], ['Core', 'Client', 'Bundle', 'Template']);
-    expect(claim['version'], '1.4');
+    expect(claim['version'], '1.5');
+    expect(claim['party'], 'runtime');
     expect(claim['implementation'], 'flutter_mcp_ui_runtime');
     expect(claim['version_implementation'], runtimePackageVersion);
     expect(claim['optional'], isA<Map<String, dynamic>>());

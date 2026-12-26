@@ -480,6 +480,16 @@ void main() {
         ]);
   });
 
+  // Spec 10 §10.14: an unknown value falls back, with a warning, so it does
+  // not cost the document its editor.
+  test('an unknown codeEditor language or theme is still a valid document', () {
+    for (final entry in const {'language': 'cobol', 'theme': 'sunset'}.entries) {
+      final result = validateMcpUiDslWidget(
+          <String, dynamic>{'type': 'codeEditor', entry.key: entry.value});
+      expect(result.isValid, isTrue, reason: '${entry.key}: ${result.errors}');
+    }
+  });
+
   group('a free string is no longer a mode — enum slots', () {
     for (final c in const <List<String>>[
       // widget, property, accepted, invented
@@ -489,8 +499,6 @@ void main() {
       ['carousel', 'scrollDirection', 'vertical', 'sideways'],
       ['carousel', 'transition', 'fade', 'dissolve'],
       ['carousel', 'indicatorPosition', 'top', 'left'],
-      ['codeEditor', 'language', 'dart', 'cobol'],
-      ['codeEditor', 'theme', 'monokai', 'sunset'],
       ['colorPicker', 'pickerType', 'palette', 'rainbow'],
       ['dateField', 'mode', 'input', 'telepathy'],
       ['decoration', 'shape', 'circle', 'blob'],

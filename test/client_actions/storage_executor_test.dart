@@ -17,6 +17,8 @@ import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../support/built_in_calls.dart';
+
 void main() {
   late StorageActionExecutor executor;
   late RenderContext context;
@@ -51,7 +53,7 @@ void main() {
     Map<String, dynamic> action, {
     RenderContext? on,
   }) =>
-      executor.execute(type, action, on ?? context);
+      executor.executeBuiltIn(type, action, on ?? context);
 
   group('a round trip', () {
     test('what was set comes back, and the read says it was there', () async {
@@ -199,11 +201,11 @@ void main() {
       await run('client.storage.set',
           <String, dynamic>{'key': 'b', 'value': 2});
 
-      expect(executor.keys, containsAll(<String>['a', 'b']));
+      expect(executor.store.keys, containsAll(<String>['a', 'b']));
 
-      executor.clear();
+      executor.store.clear();
 
-      expect(executor.keys, isEmpty);
+      expect(executor.store.keys, isEmpty);
       expect(
           (await run('client.storage.get', <String, dynamic>{'key': 'a'}))
               .data?['exists'],

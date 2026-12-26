@@ -19,11 +19,12 @@ class OfflineFallbackWidgetFactory extends WidgetFactory {
     final showRetry = context.resolve<bool>(properties['showRetry'] ?? true);
     final onRetry = actionOf(properties['onRetry'], context);
 
-    // Check connectivity binding
-    final isOnline = context.resolve<bool?>(properties['isOnline']);
+    // The document's own word, else the network's.
+    final isOnline = context.resolve<bool?>(properties['isOnline']) ??
+        !context.isOffline;
 
     // If online content exists and we're online (or connectivity unknown), show it
-    if (isOnline != false && online != null) {
+    if (isOnline && online != null) {
       return applyCommonWrappers(
         context.renderer.renderWidget(online, context),
         properties,
@@ -53,19 +54,21 @@ class OfflineFallbackWidgetFactory extends WidgetFactory {
             Icon(
               icon ?? Icons.cloud_off,
               size: 48,
-              color: onSurface?.withValues(alpha: 0.38) ??
-                  Colors.grey.shade400,
+              color: onSurface?.withValues(alpha: 0.38) ?? Colors.grey.shade400,
             ),
-            const SizedBox(height: 16),
-            Text(
-              message ?? 'Content unavailable offline',
-              style: TextStyle(
-                fontSize: 16,
-                color: onSurface?.withValues(alpha: 0.6) ??
-                    Colors.grey.shade600,
+            // The message is the document's; with none, no words are drawn.
+            if (message != null && message.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              Text(
+                message,
+                style: TextStyle(
+                  fontSize: 16,
+                  color:
+                      onSurface?.withValues(alpha: 0.6) ?? Colors.grey.shade600,
+                ),
+                textAlign: TextAlign.center,
               ),
-              textAlign: TextAlign.center,
-            ),
+            ],
             if (showRetry && onRetry != null) ...[
               const SizedBox(height: 16),
               ElevatedButton.icon(
@@ -73,7 +76,7 @@ class OfflineFallbackWidgetFactory extends WidgetFactory {
                   context.actionHandler.execute(onRetry, context);
                 },
                 icon: const Icon(Icons.refresh),
-                label: const Text('Retry'),
+                label: Text(context.word('action.retry')),
               ),
             ],
           ],

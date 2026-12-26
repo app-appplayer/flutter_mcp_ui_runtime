@@ -142,4 +142,15 @@ void main() {
     expect(find.text('CO2 700'), findsOneWidget,
         reason: 'a failed render must not end the tile\'s updates');
   });
+
+  testWidgets('a view that cannot be shown draws its mark and no words',
+      (tester) async {
+    renderer.definitionResolver =
+        (ref, origin) async => throw StateError('unreachable');
+    await tester.pumpWidget(host(GlobalKey(), false));
+    await tester.pumpAndSettle();
+
+    expect(find.byIcon(Icons.link_off), findsOneWidget);
+    expect(find.text('Unavailable'), findsNothing);
+  });
 }

@@ -195,6 +195,10 @@ void main() {
         ),
       );
 
+      expect(find.byTooltip('Close'), findsNothing,
+          reason: 'with no words part the button has no tooltip (spec 12 '
+              '§12.11)');
+
       await tester.tap(find.byKey(const Key('mcp.page.close')));
       await tester.pumpAndSettle();
 

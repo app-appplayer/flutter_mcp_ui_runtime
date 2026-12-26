@@ -65,35 +65,9 @@ class _ErrorBoundaryWidgetState extends State<_ErrorBoundaryWidget> {
         }
       }
 
-      // Default error fallback
-      return Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.errorContainer,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.error_outline,
-              color: Theme.of(context).colorScheme.error,
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Something went wrong',
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.onErrorContainer,
-              ),
-            ),
-            const SizedBox(height: 4),
-            TextButton(
-              onPressed: _retry,
-              child: const Text('Retry'),
-            ),
-          ],
-        ),
-      );
+      // With no fallback declared the boundary draws nothing in the child's
+      // place (spec 02 §2.13.12); the failure went to `onError` and the host.
+      return const SizedBox.shrink();
     }
 
     // Wrap child rendering in error catching.
@@ -114,6 +88,14 @@ class _ErrorBoundaryWidgetState extends State<_ErrorBoundaryWidget> {
         setState(() {
           _hasError = true;
         });
+        // Every failure is handed to the host, handled by the document or
+        // not (spec 06 §6.6.7).
+        widget.context.reportFailure(e.toString(),
+            action: 'errorBoundary',
+            handledByDocument:
+                widget.onError != null || widget.fallback != null,
+            error: e,
+            stackTrace: st);
         if (widget.onError != null) {
           final eventContext = widget.context.createChildContext(
             variables: {
@@ -128,11 +110,5 @@ class _ErrorBoundaryWidgetState extends State<_ErrorBoundaryWidget> {
       });
       return const SizedBox.shrink();
     }
-  }
-
-  void _retry() {
-    setState(() {
-      _hasError = false;
-    });
   }
 }

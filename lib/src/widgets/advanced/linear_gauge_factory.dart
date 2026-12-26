@@ -197,6 +197,10 @@ class LinearGaugeViewState extends State<LinearGaugeView> {
     final levelColor = level == AlarmLevel.normal ? null : c.alarm.of(level);
     final style = plotLabelStyleOf(context, c.labelSpec, c.labelColor);
 
+    // The stale mark is the host's word (spec 12 §12.11); with none the
+    // reading stands without it.
+    final staleWord = stale ? widget.context.word('gauge.stale') : '';
+
     final header = <Widget>[
       if (c.label != null)
         Text(
@@ -215,8 +219,8 @@ class LinearGaugeViewState extends State<LinearGaugeView> {
           ),
           maxLines: 1,
         ),
-      if (stale)
-        Text('stale', style: TextStyle(color: c.labelColor, fontSize: 11)),
+      if (staleWord.isNotEmpty)
+        Text(staleWord, style: TextStyle(color: c.labelColor, fontSize: 11)),
     ];
 
     final painter = LinearGaugePainter(
@@ -295,11 +299,19 @@ class LinearGaugeViewState extends State<LinearGaugeView> {
     final sem = StringBuffer();
     if (c.label != null) sem.write('${c.label}: ');
     sem.write(readout);
-    if (c.setpoint != null) {
-      sem.write(', setpoint ${c.format.readout(c.setpoint!)}');
+    // The setpoint is read under the host's word for `plot.setpoint` (spec
+    // 12 §12.11); a bare second number would read as another value, so with
+    // no word it is left out.
+    final setpointWord = widget.context.word('plot.setpoint');
+    if (c.setpoint != null && setpointWord.isNotEmpty) {
+      sem.write(', $setpointWord ${c.format.readout(c.setpoint!)}');
     }
-    if (level != AlarmLevel.normal) sem.write(', alarm ${level.name}');
-    if (stale) sem.write(', stale');
+    final alarmWord = widget.context.word('plot.alarm');
+    if (level != AlarmLevel.normal) {
+      sem.write(
+          alarmWord.isEmpty ? ', ${level.name}' : ', $alarmWord ${level.name}');
+    }
+    if (staleWord.isNotEmpty) sem.write(', $staleWord');
     return Semantics(
       container: true,
       label: sem.toString(),

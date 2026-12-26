@@ -24,7 +24,7 @@ class StackWidgetFactory extends WidgetFactory {
 
     // Build stack
     Widget stack = Stack(
-      alignment: _parseAlignment(properties['alignment']),
+      alignment: alignmentOf(properties['alignment'], context) ?? AlignmentDirectional.topStart,
       textDirection: _parseTextDirection(properties['textDirection']),
       fit: _parseStackFit(readEnum(properties['fit'], context)),
       clipBehavior: _parseClipBehavior(properties['clipBehavior']),
@@ -32,45 +32,6 @@ class StackWidgetFactory extends WidgetFactory {
     );
 
     return applyCommonWrappers(stack, properties, context);
-  }
-
-  AlignmentGeometry _parseAlignment(String? value) {
-    switch (value) {
-      // Design spec names (DSL v1.0)
-      case 'topStart':
-        return AlignmentDirectional.topStart;
-      case 'topCenter':
-        return Alignment.topCenter;
-      case 'topEnd':
-        return AlignmentDirectional.topEnd;
-      case 'centerStart':
-        return AlignmentDirectional.centerStart;
-      case 'center':
-        return Alignment.center;
-      case 'centerEnd':
-        return AlignmentDirectional.centerEnd;
-      case 'bottomStart':
-        return AlignmentDirectional.bottomStart;
-      case 'bottomCenter':
-        return Alignment.bottomCenter;
-      case 'bottomEnd':
-        return AlignmentDirectional.bottomEnd;
-      // Legacy Flutter names (backward compat)
-      case 'topLeft':
-        return Alignment.topLeft;
-      case 'topRight':
-        return Alignment.topRight;
-      case 'centerLeft':
-        return Alignment.centerLeft;
-      case 'centerRight':
-        return Alignment.centerRight;
-      case 'bottomLeft':
-        return Alignment.bottomLeft;
-      case 'bottomRight':
-        return Alignment.bottomRight;
-      default:
-        return AlignmentDirectional.topStart;
-    }
   }
 
   TextDirection? _parseTextDirection(String? value) {

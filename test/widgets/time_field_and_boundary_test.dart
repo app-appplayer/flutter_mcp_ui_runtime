@@ -196,16 +196,18 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('a child that throws is replaced by the default surface',
+    testWidgets('a child that throws, with no fallback, draws nothing',
         (tester) async {
       await pump(tester, {
         'type': 'errorBoundary',
         'child': {'type': 'explodes'},
       });
 
-      expect(find.text('Something went wrong'), findsOneWidget,
+      expect(tester.takeException(), isNull,
           reason: 'this is the whole widget — without it the exception '
               'reaches the framework and paints a red box');
+      expect(find.byType(Text), findsNothing,
+          reason: 'the runtime assembles no error screen (spec 06 §6.6.7)');
     });
 
     testWidgets('a declared fallback replaces the default surface',
@@ -217,10 +219,9 @@ void main() {
       });
 
       expect(find.text('Try again in a moment'), findsOneWidget);
-      expect(find.text('Something went wrong'), findsNothing);
     });
 
-    testWidgets('a fallback that itself fails falls back again',
+    testWidgets('a fallback that itself fails draws nothing',
         (tester) async {
       await pump(tester, {
         'type': 'errorBoundary',
@@ -228,9 +229,10 @@ void main() {
         'fallback': {'type': 'explodes'},
       });
 
-      expect(find.text('Something went wrong'), findsOneWidget,
+      expect(tester.takeException(), isNull,
           reason: 'a failing fallback must not escalate past the boundary it '
               'was written to hold');
+      expect(find.byType(Text), findsNothing);
     });
 
     testWidgets('onError fires once, not on every rebuild', (tester) async {

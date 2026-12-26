@@ -7,6 +7,7 @@ import 'package:flutter_mcp_ui_runtime/src/binding/binding_engine.dart';
 import 'package:flutter_mcp_ui_runtime/src/actions/action_handler.dart';
 import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 /// Phase 3.14 - Renderer Integration Tests (9 TCs)
 ///
@@ -29,6 +30,9 @@ void main() {
       DefaultWidgets.registerAll(widgetRegistry);
       bindingEngine = BindingEngine();
       actionHandler = ActionHandler();
+      // The words of built-in controls come from the host (spec 12 §12.11).
+      final parts = BuiltInHostParts.all();
+      actionHandler.capabilitiesSource = () => parts;
       stateManager = StateManager();
       stateManager.initialize({
         'user': {'name': 'John', 'age': 30},

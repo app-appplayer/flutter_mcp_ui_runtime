@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../assets/asset_ref.dart';
 import '../../renderer/render_context.dart';
+import '../capability_absent.dart';
 import '../widget_factory.dart';
 import 'qr_encoder.dart';
 
@@ -28,13 +29,15 @@ class QrCodeFactory extends WidgetFactory {
     } on QrTooLongException {
       // Reported rather than truncated: a code that encodes part of a payload
       // scans cleanly and carries the wrong thing, which is worse than none.
-      return _unrenderable(size, 'Payload too long for a QR code');
+      return _unrenderable(
+          size, 'qrCode: payload too long for a QR code', context);
     }
 
     // Contrast below this cannot be read reliably by a scanner, so the widget
     // refuses rather than emitting an unreadable code.
     if (_contrast(fg, bg) < 3.0) {
-      return _unrenderable(size, 'QR contrast too low to scan');
+      return _unrenderable(
+          size, 'qrCode: contrast too low to scan', context);
     }
 
     final logoRef = AssetRef.parse(context.resolve(properties['logo']));
@@ -69,16 +72,16 @@ class QrCodeFactory extends WidgetFactory {
     );
   }
 
-  static Widget _unrenderable(double size, String reason) => SizedBox(
+  /// A code that cannot be drawn leaves its square empty. Why goes to the
+  /// host's failure part, not to the layout (spec 12 §12.11).
+  static Widget _unrenderable(
+          double size, String reason, RenderContext context) =>
+      Undrawn(
+        message: reason,
+        action: 'qrCode',
+        renderContext: context,
         width: size,
         height: size,
-        child: Center(
-          child: Text(
-            reason,
-            textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 11),
-          ),
-        ),
       );
 
   static QrErrorCorrection _ecFrom(String? value) {

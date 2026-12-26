@@ -20,6 +20,7 @@ import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
 import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 void main() {
   late ActionHandler handler;
@@ -45,7 +46,10 @@ void main() {
   }
 
   setUp(() {
-    handler = ActionHandler();
+    // The stock parts under the built-in policy, as a host that changes
+    // nothing wires them.
+    final parts = BuiltInHostParts.all();
+    handler = ActionHandler()..capabilitiesSource = () => parts;
     stateManager = StateManager()..initialize(<String, dynamic>{});
   });
 
@@ -301,7 +305,8 @@ void main() {
         handler.execute(action, contextFor(null));
 
     test('it ends the running action it targets', () async {
-      final flight = handler.beginInFlight('upload', cancellable: true);
+      final flight = handler.runs
+          .add(handler.documentScope, id: 'upload', cancellable: true);
       final result = await run({'type': 'cancel', 'target': 'upload'});
 
       expect(result.success, isTrue);

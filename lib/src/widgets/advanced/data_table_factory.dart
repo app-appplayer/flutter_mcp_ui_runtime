@@ -54,9 +54,12 @@ class DataTableWidgetFactory extends WidgetFactory {
       final colDef = col as Map<String, dynamic>;
       final key = colDef['key']?.toString() ?? '';
       final sortable = colDef['sortable'] == true;
+      // The heading stands over its cells, on the side `align` puts them.
+      final heading = Text(
+          colDef['label']?.toString() ?? colDef['key']?.toString() ?? '',
+          textAlign: columnAlign(colDef).text);
       return DataColumn(
-        label: Text(
-            colDef['label']?.toString() ?? colDef['key']?.toString() ?? ''),
+        label: colDef['align'] == null ? heading : Expanded(child: heading),
         onSort: sortable && onSort != null
             ? (columnIndex, ascending) {
                 final eventContext = context.createChildContext(
@@ -127,11 +130,14 @@ class DataTableWidgetFactory extends WidgetFactory {
           final colDef = col as Map<String, dynamic>;
           final key = colDef['key']?.toString() ?? '';
           final cellValue = rowData[key]?.toString() ?? '';
-          final align = colDef['align']?.toString();
+          final align = columnAlign(colDef);
           return DataCell(
-            align == 'center'
-                ? Center(child: Text(cellValue))
-                : Text(cellValue),
+            colDef['align'] == null
+                ? Text(cellValue)
+                : Align(
+                    alignment: align.box,
+                    child: Text(cellValue, textAlign: align.text),
+                  ),
             onTap: rowClickAction != null
                 ? () => tapRow(context, rowClickAction, rowData)
                 : null,
@@ -373,22 +379,26 @@ class _DataTableViewState extends State<_DataTableView> {
       width: _widthFor(col),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              child: Text(label,
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                  overflow: TextOverflow.ellipsis),
-            ),
-            if (sortable && isSortColumn)
-              Icon(
-                widget.sortAscending
-                    ? Icons.arrow_upward
-                    : Icons.arrow_downward,
-                size: 14,
+        // The heading stands over its cells, on the side `align` puts them.
+        child: Align(
+          alignment: columnAlign(colDef).box,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(label,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                    overflow: TextOverflow.ellipsis),
               ),
-          ],
+              if (sortable && isSortColumn)
+                Icon(
+                  widget.sortAscending
+                      ? Icons.arrow_upward
+                      : Icons.arrow_downward,
+                  size: 14,
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -415,8 +425,12 @@ class _DataTableViewState extends State<_DataTableView> {
       cell,
       GestureDetector(
         behavior: HitTestBehavior.opaque,
+        // The divider is on the column's end side, so dragging it towards
+        // the end widens the column whichever way the text runs.
         onHorizontalDragUpdate: (d) => setState(() {
-          _widths[_key(col)] = (_widthFor(col) + d.delta.dx).clamp(48.0, 720.0);
+          final towardsEnd =
+              Directionality.of(context) == TextDirection.rtl ? -d.delta.dx : d.delta.dx;
+          _widths[_key(col)] = (_widthFor(col) + towardsEnd).clamp(48.0, 720.0);
         }),
         child: const MouseRegion(
           cursor: SystemMouseCursors.resizeColumn,
@@ -434,10 +448,12 @@ class _DataTableViewState extends State<_DataTableView> {
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
         child: TextField(
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             isDense: true,
-            hintText: 'Filter',
-            border: OutlineInputBorder(),
+            // The hint is the host's word (spec 12 §12.11); none leaves the
+            // field without a hint.
+            hintText: widget.context.wordOrNull('dataTable.filter'),
+            border: const OutlineInputBorder(),
           ),
           onChanged: (v) => setState(() => _filters[key] = v),
         ),
@@ -445,31 +461,23 @@ class _DataTableViewState extends State<_DataTableView> {
     );
   }
 
-  /// `columns[].align` as the grid reads it. The Material path honours it
-  /// through `DataCell`; the hand-laid grid ignored it, so every cell of an
-  /// editable table started at the left whatever the column said.
-  static ({Alignment box, TextAlign text}) _alignOf(Map<String, dynamic> col) {
-    switch (col['align']?.toString()) {
-      case 'center':
-        return (box: Alignment.center, text: TextAlign.center);
-      case 'end':
-      case 'right':
-        return (box: Alignment.centerRight, text: TextAlign.end);
-      default:
-        return (box: Alignment.centerLeft, text: TextAlign.start);
-    }
-  }
-
   Widget _bodyRow(dynamic row) {
     final data = row as Map<String, dynamic>;
     final cells = widget.columns.map<Widget>((col) {
       final key = _key(col);
       final value = data[key]?.toString() ?? '';
-      final align = _alignOf(col as Map<String, dynamic>);
+      final align = columnAlign(col as Map<String, dynamic>);
       return SizedBox(
         width: _widthFor(col) + (widget.resizableColumns ? 8 : 0),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+          // The heading's divider takes 8 at the column's end; the cell
+          // leaves the same, so its content lines up with the heading's.
+          padding: EdgeInsetsDirectional.only(
+            start: 8,
+            end: widget.resizableColumns ? 16 : 8,
+            top: 8,
+            bottom: 8,
+          ),
           child: widget.editable
               ? _EditableCell(
                   // Keyed by the row *object*, not its index. A sort moves
@@ -497,6 +505,25 @@ class _DataTableViewState extends State<_DataTableView> {
       onTap: () => tapRow(widget.context, widget.rowClickAction, data),
       child: content,
     );
+  }
+}
+
+/// `columns[].align` for both render paths, heading and cells alike: where
+/// the cell's content sits in its column and how its lines are set. `start`
+/// and `end` follow the text direction; `left` and `right` are fixed sides.
+({AlignmentGeometry box, TextAlign text}) columnAlign(
+    Map<String, dynamic> col) {
+  switch (col['align']?.toString()) {
+    case 'center':
+      return (box: Alignment.center, text: TextAlign.center);
+    case 'end':
+      return (box: AlignmentDirectional.centerEnd, text: TextAlign.end);
+    case 'right':
+      return (box: Alignment.centerRight, text: TextAlign.right);
+    case 'left':
+      return (box: Alignment.centerLeft, text: TextAlign.left);
+    default:
+      return (box: AlignmentDirectional.centerStart, text: TextAlign.start);
   }
 }
 

@@ -26,7 +26,7 @@ class GridViewWidgetFactory extends WidgetFactory {
     // padding with the device's safe-area inset, which the document never
     // asked for — system insets belong to `safeArea` (§2.4.13).
     final padding =
-        edgeInsetsOf(properties['padding'], context) ?? EdgeInsets.zero;
+        insetsOf(properties['padding'], context) ?? EdgeInsets.zero;
 
     // Grid specific properties
     // Support both 'columns' (MCP UI DSL v1.0) and 'crossAxisCount' (Flutter

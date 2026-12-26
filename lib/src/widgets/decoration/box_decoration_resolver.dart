@@ -104,7 +104,7 @@ class BoxDecorationResolver {
   static Widget wrapWithBackdrop(
     Widget child, {
     required double? sigma,
-    BorderRadius? radius,
+    BorderRadiusGeometry? radius,
   }) {
     if (sigma == null || sigma <= 0) return child;
     final blurred = BackdropFilter(
@@ -128,6 +128,18 @@ class BoxDecorationResolver {
     final resolved = context.resolve<dynamic>(value);
     return host.parseColor(resolved, context);
   }
+
+  /// [child] filled with [gradient]. The gradient is laid out in the text
+  /// direction of where the widget stands, which a `Start` / `End`
+  /// alignment in it needs.
+  static Widget filledWith(Gradient gradient, Widget child) => Builder(
+        builder: (context) => ShaderMask(
+          shaderCallback: (bounds) => gradient.createShader(bounds,
+              textDirection: Directionality.maybeOf(context)),
+          blendMode: BlendMode.srcIn,
+          child: child,
+        ),
+      );
 
   /// Resolve a spec [Gradient] map to a Flutter [Gradient]. Public
   /// surface so other widgets (text shader fill, icon shader fill,
@@ -204,46 +216,32 @@ class BoxDecorationResolver {
     }
   }
 
-  /// Spec [Alignment] primitive: nine M3 directional tokens (canonical)
-  /// or visual tokens (legacy alias accepted for runtime compat) or
-  /// `{x, y}` numeric pair in `[-1, 1]` range. Maps every form to a
-  /// Flutter [Alignment] in visual coords; RTL handling is the
-  /// caller's concern via `Directionality`.
-  static Alignment? _resolveAlignment(dynamic value) {
-    if (value is String) {
-      switch (value) {
-        case 'topStart':
-        case 'topLeft':
-          return Alignment.topLeft;
-        case 'topCenter':
-          return Alignment.topCenter;
-        case 'topEnd':
-        case 'topRight':
-          return Alignment.topRight;
-        case 'centerStart':
-        case 'centerLeft':
-          return Alignment.centerLeft;
-        case 'center':
-          return Alignment.center;
-        case 'centerEnd':
-        case 'centerRight':
-          return Alignment.centerRight;
-        case 'bottomStart':
-        case 'bottomLeft':
-          return Alignment.bottomLeft;
-        case 'bottomCenter':
-          return Alignment.bottomCenter;
-        case 'bottomEnd':
-        case 'bottomRight':
-          return Alignment.bottomRight;
-      }
-    }
+  /// An `Alignment` inside a decoration: a name or an `{x, y}` pair. The
+  /// `Start` / `End` names follow the text direction; the `Left` / `Right`
+  /// names and a pair are visual.
+  static AlignmentGeometry? _resolveAlignment(dynamic value) {
     if (value is Map) {
-      final x = (value['x'] as num?)?.toDouble();
-      final y = (value['y'] as num?)?.toDouble();
-      if (x != null && y != null) return Alignment(x, y);
+      final x = value['x'], y = value['y'];
+      return x is num && y is num ? Alignment(x.toDouble(), y.toDouble()) : null;
     }
-    return null;
+    return switch (value) {
+      'topStart' => AlignmentDirectional.topStart,
+      'topCenter' => Alignment.topCenter,
+      'topEnd' => AlignmentDirectional.topEnd,
+      'centerStart' => AlignmentDirectional.centerStart,
+      'center' => Alignment.center,
+      'centerEnd' => AlignmentDirectional.centerEnd,
+      'bottomStart' => AlignmentDirectional.bottomStart,
+      'bottomCenter' => Alignment.bottomCenter,
+      'bottomEnd' => AlignmentDirectional.bottomEnd,
+      'topLeft' => Alignment.topLeft,
+      'topRight' => Alignment.topRight,
+      'centerLeft' => Alignment.centerLeft,
+      'centerRight' => Alignment.centerRight,
+      'bottomLeft' => Alignment.bottomLeft,
+      'bottomRight' => Alignment.bottomRight,
+      _ => null,
+    };
   }
 
   /// Spec [BackgroundImage] primitive. `image` is the AssetRef-shaped
@@ -419,25 +417,7 @@ class BoxDecorationResolver {
   /// bottomEnd, RTL-aware per Material 3); visual aliases
   /// (topLeft / topRight / bottomLeft / bottomRight) accepted at
   /// runtime for backward compat.
-  static BorderRadius? _resolveBorderRadius(dynamic radius) {
-    if (radius is num) return BorderRadius.circular(radius.toDouble());
-    if (radius is Map) {
-      if (radius.containsKey('all')) {
-        return BorderRadius.circular((radius['all'] as num).toDouble());
-      }
-      final tl = (radius['topStart'] ?? radius['topLeft']) as num?;
-      final tr = (radius['topEnd'] ?? radius['topRight']) as num?;
-      final bl = (radius['bottomStart'] ?? radius['bottomLeft']) as num?;
-      final br = (radius['bottomEnd'] ?? radius['bottomRight']) as num?;
-      return BorderRadius.only(
-        topLeft: Radius.circular(tl?.toDouble() ?? 0),
-        topRight: Radius.circular(tr?.toDouble() ?? 0),
-        bottomLeft: Radius.circular(bl?.toDouble() ?? 0),
-        bottomRight: Radius.circular(br?.toDouble() ?? 0),
-      );
-    }
-    return null;
-  }
+  static BorderRadiusGeometry? _resolveBorderRadius(dynamic radius) => readBorderRadius(radius);
 
   /// Spec [BoxShadow] primitive — single object or array of objects.
   static List<BoxShadow>? _resolveBoxShadow(

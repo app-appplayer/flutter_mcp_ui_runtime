@@ -57,10 +57,9 @@ void main() {
       expect(result['padding'], equals(16));
     });
 
-    test('Boundary: unknown template name → error placeholder', () {
+    test('Boundary: unknown template name → an empty box, no words', () {
       final result = engine.resolveByName('unknown');
-      expect(result['type'], equals('text'));
-      expect(result['text'], contains('not found'));
+      expect(result, equals({'type': 'sizedBox'}));
     });
   });
 

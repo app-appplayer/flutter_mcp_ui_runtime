@@ -22,7 +22,8 @@ class CardWidgetFactory extends WidgetFactory {
     final shadowColor = parseColor(context.resolve(properties['shadowColor']), context);
     final surfaceTintColor =
         parseColor(context.resolve(properties['surfaceTintColor']), context);
-    final color = parseColor(context.resolve(properties['color']), context);
+    final color = parseColor(context.resolve(
+            properties['color'] ?? properties['backgroundColor']), context);
     final rawShape = context.resolve(properties['shape']);
     ShapeBorder? shape;
     if (rawShape is String) {
@@ -38,7 +39,7 @@ class CardWidgetFactory extends WidgetFactory {
     final semanticContainer = boolOf(properties['semanticContainer'], context) ?? true;
 
     // Extract margin (external spacing)
-    final margin = edgeInsetsOf(properties['margin'], context);
+    final margin = insetsOf(properties['margin'], context);
 
     // Card is a single-child widget, so child should be in properties
     Widget? child;

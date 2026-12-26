@@ -9,6 +9,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_mcp_ui_runtime/src/actions/action_handler.dart';
 import 'package:flutter_mcp_ui_runtime/src/binding/binding_engine.dart';
+import 'package:flutter_mcp_ui_runtime/src/capabilities/runtime_capabilities.dart';
 import 'package:flutter_mcp_ui_runtime/src/renderer/render_context.dart';
 import 'package:flutter_mcp_ui_runtime/src/renderer/renderer.dart';
 import 'package:flutter_mcp_ui_runtime/src/runtime/default_widgets.dart';
@@ -16,10 +17,15 @@ import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
 import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 void main() {
   late StateManager stateManager;
   late RenderContext context;
+
+  // The host parts the context reads: none, unless a test installs the
+  // built-in English words.
+  late RuntimeCapabilities parts;
 
   setUp(() {
     stateManager = StateManager()..initialize(<String, dynamic>{});
@@ -27,6 +33,8 @@ void main() {
     DefaultWidgets.registerAll(registry);
     final bindingEngine = BindingEngine();
     final actionHandler = ActionHandler();
+    parts = RuntimeCapabilities.none;
+    actionHandler.capabilitiesSource = () => parts;
     context = RenderContext(
       renderer: Renderer(
         widgetRegistry: registry,
@@ -355,7 +363,38 @@ void main() {
       stateManager.set('page', 1);
       await pump(tester, pager(extra: {'showTotal': true}));
 
-      expect(find.textContaining('95'), findsOneWidget);
+      expect(find.text('95'), findsOneWidget,
+          reason: 'the number alone: the runtime adds no word to it');
+    });
+
+    testWidgets('the step controls are named by the host words part',
+        (tester) async {
+      parts = BuiltInHostParts.all();
+      stateManager.set('page', 2);
+      await pump(tester, pager());
+
+      expect(find.byTooltip('Previous page'), findsOneWidget);
+      expect(find.byTooltip('Next page'), findsOneWidget);
+    });
+
+    testWidgets('with no words part the step controls stay, unnamed',
+        (tester) async {
+      stateManager.set('page', 2);
+      await pump(tester, pager());
+
+      expect(find.byType(Tooltip), findsNothing);
+      final labels = tester
+          .widgetList<Semantics>(find.byType(Semantics))
+          .map((s) => s.properties.label)
+          .whereType<String>()
+          .toList();
+      expect(labels, contains('2 / 10'),
+          reason: 'the position is read as numbers alone');
+      expect(labels.where((l) => l.contains('Page')), isEmpty);
+
+      await tester.tap(find.byIcon(Icons.chevron_right));
+      await tester.pumpAndSettle();
+      expect(stateManager.get('page'), 3);
     });
 
     testWidgets('a size changer offers the declared page sizes',
@@ -398,7 +437,7 @@ void main() {
 
       await tester.tap(find.byType(DropdownButton<int>));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('25 / page').last);
+      await tester.tap(find.text('25').last);
       await tester.pumpAndSettle();
 
       expect(stateManager.get('reportedSize'), 25,

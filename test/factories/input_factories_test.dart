@@ -7,6 +7,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_mcp_ui_runtime/flutter_mcp_ui_runtime.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 void main() {
   late MCPUIRuntime runtime;
@@ -602,13 +603,23 @@ void main() {
   // TC-222: DatePickerWidgetFactory
   // ===========================================================================
   group('TC-222: DatePickerWidgetFactory', () {
-    testWidgets('TC-222a: renders datePicker with default label',
+    testWidgets('TC-222a: renders datePicker with the host\'s prompt',
+        (tester) async {
+      // The prompt is the host's word for `datePicker.select` (12 §12.11).
+      runtime.engine.capabilities = BuiltInHostParts.all();
+      await pumpPage(tester, content: {
+        'type': 'datePicker',
+      });
+      expect(find.text('Select date'), findsOneWidget);
+    });
+
+    testWidgets('TC-222a2: with no words part the datePicker is its icon',
         (tester) async {
       await pumpPage(tester, content: {
         'type': 'datePicker',
       });
-      // Default label is 'Select Date'
-      expect(find.text('Select Date'), findsOneWidget);
+      expect(find.text('Select date'), findsNothing);
+      expect(find.byIcon(Icons.calendar_today), findsOneWidget);
     });
 
     testWidgets('TC-222b: datePicker with custom label', (tester) async {
@@ -625,13 +636,23 @@ void main() {
   // TC-223: TimePickerWidgetFactory
   // ===========================================================================
   group('TC-223: TimePickerWidgetFactory', () {
-    testWidgets('TC-223a: renders timePicker with default label',
+    testWidgets('TC-223a: renders timePicker with the host\'s prompt',
+        (tester) async {
+      // The prompt is the host's word for `timePicker.select` (12 §12.11).
+      runtime.engine.capabilities = BuiltInHostParts.all();
+      await pumpPage(tester, content: {
+        'type': 'timePicker',
+      });
+      expect(find.text('Select time'), findsOneWidget);
+    });
+
+    testWidgets('TC-223a2: with no words part the timePicker is its icon',
         (tester) async {
       await pumpPage(tester, content: {
         'type': 'timePicker',
       });
-      // Default label is 'Select Time'
-      expect(find.text('Select Time'), findsOneWidget);
+      expect(find.text('Select time'), findsNothing);
+      expect(find.byIcon(Icons.access_time), findsOneWidget);
     });
 
     testWidgets('TC-223b: timePicker with custom label and 24-hour format',

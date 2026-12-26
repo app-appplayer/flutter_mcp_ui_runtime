@@ -173,7 +173,9 @@ class FontRegistry {
     for (final ref in declaration.files) {
       Uint8List? bytes;
       try {
-        bytes = ref.form == AssetForm.network
+        // A network font goes through the host's fetch part where there is
+        // one; what the host refuses is not read directly.
+        bytes = ref.form == AssetForm.network && resolver.fetch == null
             ? await networkReader(Uri.parse(ref.uri))
             : await resolver.bytesFor(ref);
       } catch (e) {

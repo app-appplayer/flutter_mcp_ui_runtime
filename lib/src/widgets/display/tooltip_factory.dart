@@ -16,8 +16,8 @@ class TooltipWidgetFactory extends WidgetFactory {
         ? _buildInlineSpan(properties['richMessage'], context)
         : null;
     final height = dimensionOf(properties['height'], context);
-    final padding = edgeInsetsOf(properties['padding'], context);
-    final margin = edgeInsetsOf(properties['margin'], context);
+    final padding = insetsOf(properties['padding'], context);
+    final margin = insetsOf(properties['margin'], context);
     final verticalOffset = dimensionOf(properties['verticalOffset'], context);
     final preferBelow = boolOf(properties['preferBelow'], context);
     final excludeFromSemantics = boolOf(properties['excludeFromSemantics'], context);

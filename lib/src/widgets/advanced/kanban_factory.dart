@@ -40,6 +40,7 @@ class KanbanFactory extends WidgetFactory {
     ];
 
     return _Board(
+      context: context,
       columns: parsed,
       columnWidth: columnWidth,
       height: height,
@@ -94,6 +95,7 @@ typedef _MoveCallback = void Function(
 
 class _Board extends StatefulWidget {
   const _Board({
+    required this.context,
     required this.columns,
     required this.columnWidth,
     required this.draggable,
@@ -105,6 +107,7 @@ class _Board extends StatefulWidget {
     required this.onClick,
   });
 
+  final RenderContext context;
   final List<Map<String, dynamic>> columns;
   final double columnWidth;
   final bool draggable;
@@ -234,6 +237,7 @@ class _BoardState extends State<_Board> {
                           accepts: widget.draggable,
                         ),
                         if (i < _itemsOf(c).length)
+                          WidgetFactory.tapTarget(
                           _Card(
                             payload: _DragPayload(_itemsOf(c)[i], c, i),
                             draggable: widget.draggable,
@@ -246,6 +250,7 @@ class _BoardState extends State<_Board> {
                             onDropAfter: (p) => _drop(p, c, i + 1),
                             child: widget.buildCard(_itemsOf(c)[i]),
                           ),
+                              widget.context),
                       ],
                     ],
                   ),

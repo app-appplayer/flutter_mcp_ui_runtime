@@ -163,7 +163,7 @@ void main() {
         engine.resolve<dynamic>('{{sync.$path}}', context);
 
     test('every declared path answers', () {
-      expect(sync('status'), 'idle');
+      expect(sync('status'), 'online');
       expect(sync('syncing'), isFalse);
       expect(sync('saving'), isFalse);
       expect(sync('pending'), isFalse);
@@ -230,7 +230,7 @@ void main() {
           engine.resolve<String>('Sync: {{sync.$path}}', context);
 
       test('every declared path answers the same as it does alone', () {
-        expect(interp('status'), 'Sync: idle');
+        expect(interp('status'), 'Sync: online');
         expect(interp('syncing'), 'Sync: false');
         expect(interp('saving'), 'Sync: false');
         expect(interp('pending'), 'Sync: false');
@@ -304,7 +304,7 @@ void main() {
 
         await runtimeEngine.syncManager.sync((_) async {});
 
-        expect(sync('status'), 'error');
+        expect(sync('status'), 'offline');
         expect(sync('lastError'), contains('offline'));
         expect(sync('pending'), isTrue,
             reason: 'the queue must survive a refused sync, or the writes the '
@@ -314,7 +314,7 @@ void main() {
       test('the counts it reports are the ones it processed', () async {
         await runSync();
 
-        expect(sync('status'), 'complete');
+        expect(sync('status'), 'online');
         expect(sync('syncedCount'), 1);
         expect(sync('failedCount'), 0);
         expect(sync('pending'), isFalse);

@@ -9,6 +9,7 @@ import 'package:flutter_mcp_ui_runtime/flutter_mcp_ui_runtime.dart';
 import 'package:flutter_mcp_ui_runtime/src/widgets/advanced/spectrum_factory.dart';
 
 import 'painted_probe.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 List<double> _sine(double f, double fs, int n, {double amplitude = 1}) => [
       for (var i = 0; i < n; i++)
@@ -27,9 +28,11 @@ void main() {
   final key = UniqueKey();
 
   Future<MCPUIRuntime> render(WidgetTester tester, Map<String, dynamic> spec,
-      {Map<String, dynamic>? state}) async {
+      {Map<String, dynamic>? state, bool words = false}) async {
     final runtime = MCPUIRuntime();
     live.add(runtime);
+    // The peak word of the summary is the host's (spec 12 §12.11).
+    if (words) runtime.engine.capabilities = BuiltInHostParts.all();
     runtime.registerWidget('spectrum', SpectrumWidgetFactory());
     await runtime.initialize({
       'type': 'page',
@@ -90,7 +93,20 @@ void main() {
     expect(peaks.single['magnitude'], lessThan(0.5),
         reason: 'dB of a unit sine is near 0 dB, never above');
     expect(peaks.single['magnitude'], greaterThan(-6));
-    expect(find.bySemanticsLabel(RegExp(r'Peak 49\.8 Hz')), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp(r'^49\.8 Hz')), findsOneWidget,
+        reason: 'with no words part the peak is read as its number and unit');
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('the peak is introduced by the host\'s word', (tester) async {
+    await render(tester, {
+      'samples': '{{block}}',
+      'sampleRate': 1000,
+      'peaks': 1,
+    }, state: {
+      'block': _sine(50, 1000, 1000)
+    }, words: true);
+    expect(find.bySemanticsLabel(RegExp(r'peak 49\.8 Hz')), findsOneWidget);
     await tester.pump(const Duration(seconds: 1));
   });
 

@@ -74,26 +74,26 @@ class DraggableFactory extends WidgetFactory {
           ? pointerDragAnchorStrategy
           : childDragAnchorStrategy,
       onDragStarted: () {
-        final onDragStarted = definition['onDragStarted'];
+        final onDragStarted = actionOf(definition['onDragStarted'], context);
         if (onDragStarted != null) {
           context.actionHandler.execute(onDragStarted, context);
         }
       },
       onDragEnd: (details) {
-        final onDragEnd = definition['onDragEnd'];
+        final onDragEnd = actionOf(definition['onDragEnd'], context);
         if (onDragEnd != null) {
           // Could pass drag details if needed
           context.actionHandler.execute(onDragEnd, context);
         }
       },
       onDragCompleted: () {
-        final onDragCompleted = definition['onDragCompleted'];
+        final onDragCompleted = actionOf(definition['onDragCompleted'], context);
         if (onDragCompleted != null) {
           context.actionHandler.execute(onDragCompleted, context);
         }
       },
       onDraggableCanceled: (velocity, offset) {
-        final onDraggableCanceled = definition['onDraggableCanceled'];
+        final onDraggableCanceled = actionOf(definition['onDraggableCanceled'], context);
         if (onDraggableCanceled != null) {
           context.actionHandler.execute(onDraggableCanceled, context);
         }

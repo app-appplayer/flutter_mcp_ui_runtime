@@ -8,6 +8,10 @@ import '../../utils/icon_resolver.dart';
 
 /// Factory for TextField widgets
 class TextFieldWidgetFactory extends WidgetFactory {
+  /// The field that holds its own text applies them where it is drawn.
+  @override
+  bool get appliesCommonInside => true;
+
   /// Controllers whose obscured field is currently revealed. Keyed by
   /// controller so two password fields on a page toggle independently, and
   /// held here rather than in a local so the flag survives the rebuild the
@@ -51,6 +55,7 @@ class TextFieldWidgetFactory extends WidgetFactory {
     RenderContext context, {
     required TextEditingController controller,
     required void Function(String) onChanged,
+    String? validationMessage,
   }) {
     final properties = extractProperties(definition);
 
@@ -73,11 +78,7 @@ class TextFieldWidgetFactory extends WidgetFactory {
     final textInputAction =
         _parseTextInputAction(properties['textInputAction']);
 
-    // Parse validation rules if provided
     final validationDef = properties['validation'];
-    // Parsed for the decoration below; the debounced path validates through
-    // its own handler.
-    ValidationEngine.parseValidation(validationDef);
 
     // Handle error state
     // The 'error' property can be either a boolean (to show error state) or a string (the error message)
@@ -145,7 +146,7 @@ class TextFieldWidgetFactory extends WidgetFactory {
             (suffixIcon != null ? Icon(_parseIcon(suffixIcon)) : null),
         border: const OutlineInputBorder(),
         counterText: maxLength != null ? null : '',
-        errorText: errorText,
+        errorText: errorText ?? validationMessage,
       ),
       obscureText: obscure,
       enabled: enabled,
@@ -155,7 +156,8 @@ class TextFieldWidgetFactory extends WidgetFactory {
       keyboardType: keyboardType,
       textInputAction: textInputAction,
       onChanged: onChanged,
-      onSubmitted: (newValue) {
+      onSubmitted: (typed) {
+        final newValue = ValidationEngine.sanitized(typed, validationDef);
         // Update state if binding is specified
         final path = readString(properties['binding'], context);
         if (path != null) {
@@ -184,6 +186,9 @@ class TextFieldWidgetFactory extends WidgetFactory {
               return buildField(
                 obscure: !_revealed.contains(controller),
                 extraSuffix: IconButton(
+                  tooltip: context.wordOrNull(_revealed.contains(controller)
+                      ? 'textInput.hide'
+                      : 'textInput.show'),
                   icon: Icon(_revealed.contains(controller)
                       ? Icons.visibility_off
                       : Icons.visibility),
@@ -252,7 +257,8 @@ class TextFieldWidgetFactory extends WidgetFactory {
 
     // Parse validation rules if provided
     final validationDef = properties['validation'];
-    final validationRules = ValidationEngine.parseValidation(validationDef);
+    final validationRules =
+        ValidationEngine.parseValidation(validationDef, words: context.word);
     final hasValidation = validationRules.isNotEmpty;
 
     // Handle error state
@@ -335,7 +341,8 @@ class TextFieldWidgetFactory extends WidgetFactory {
       maxLength: maxLength,
       keyboardType: keyboardType,
       textInputAction: textInputAction,
-      onChanged: (newValue) {
+      onChanged: (typed) {
+        final newValue = ValidationEngine.sanitized(typed, validationDef);
         // Notify parent of value change
         onValueChanged(newValue);
 
@@ -364,7 +371,8 @@ class TextFieldWidgetFactory extends WidgetFactory {
           eventContext.handleAction(changeAction);
         }
       },
-      onSubmitted: (newValue) {
+      onSubmitted: (typed) {
+        final newValue = ValidationEngine.sanitized(typed, validationDef);
         // Update state if binding is specified
         final path = readString(properties['binding'], context);
         if (path != null) {
@@ -391,6 +399,9 @@ class TextFieldWidgetFactory extends WidgetFactory {
             builder: (_, setLocal) => buildField(
               obscure: !_revealed.contains(controller),
               extraSuffix: IconButton(
+                tooltip: context.wordOrNull(_revealed.contains(controller)
+                    ? 'textInput.hide'
+                    : 'textInput.show'),
                 icon: Icon(_revealed.contains(controller)
                     ? Icons.visibility_off
                     : Icons.visibility),
@@ -496,6 +507,11 @@ class TextFieldWidgetFactory extends WidgetFactory {
 }
 
 /// Debounced text field widget for performance optimization
+/// Whether the document says what the field shows. Where it does not, what
+/// the person typed is the field's own and a redraw leaves it.
+bool _followsDocument(Map<String, dynamic> properties) =>
+    properties['value'] != null || properties['binding'] != null;
+
 class _DebouncedTextField extends StatefulWidget {
   final Map<String, dynamic> definition;
   final RenderContext context;
@@ -547,9 +563,15 @@ class _DebouncedTextFieldState extends State<_DebouncedTextField> {
     if (_debouncer.isActive) return;
     final factory = widget.context.renderer.widgetRegistry.get('textInput')!;
     final properties = factory.extractProperties(widget.definition);
+    if (!_followsDocument(properties)) return;
     final external =
         factory.boundValueOf(properties, widget.context)?.toString() ?? '';
-    if (external == _controller.text) return;
+    // What was typed stays as typed while it stands for the same value.
+    if (external ==
+        ValidationEngine.sanitized(
+            _controller.text, properties['validation'])) {
+      return;
+    }
     _lastValue = external;
     _controller.value = TextEditingValue(
       text: external,
@@ -564,7 +586,9 @@ class _DebouncedTextFieldState extends State<_DebouncedTextField> {
     super.dispose();
   }
 
-  void _handleChange(String newValue) {
+  String? _validationMessage;
+
+  void _handleChange(String typed) {
     // The registry key is `textInput` (the canonical widget name); asking for
     // `TextField` returned null and the `!` threw, so *any* field declaring
     // `debounce` took the page down with a null-check error the author could
@@ -575,16 +599,21 @@ class _DebouncedTextFieldState extends State<_DebouncedTextField> {
 
     // Update local value immediately for responsive UI
     setState(() {
-      _lastValue = newValue;
+      _lastValue = typed;
     });
 
     // Debounce the actual state update and action execution
     _debouncer.run(() {
-      // Parse validation rules if provided
       final validationDef = properties['validation'];
-      final validationRules = ValidationEngine.parseValidation(validationDef);
+      final newValue = ValidationEngine.sanitized(typed, validationDef);
+      final validationRules = ValidationEngine.parseValidation(validationDef,
+          words: widget.context.word);
       if (validationRules.isNotEmpty) {
-        ValidationEngine.validate(newValue, validationRules);
+        final result = ValidationEngine.validate(newValue, validationRules);
+        final message = result.isValid ? null : result.message;
+        if (mounted && message != _validationMessage) {
+          setState(() => _validationMessage = message);
+        }
       }
 
       // Update state if binding is specified
@@ -631,6 +660,7 @@ class _DebouncedTextFieldState extends State<_DebouncedTextField> {
       widget.context,
       controller: _controller,
       onChanged: _handleChange,
+      validationMessage: _validationMessage,
     );
   }
 }
@@ -681,6 +711,8 @@ class _StatefulTextFieldState extends State<_StatefulTextField> {
     final factory = widget.context.renderer.widgetRegistry.get('textInput')
         as TextFieldWidgetFactory;
     final properties = factory.extractProperties(widget.definition);
+
+    if (!_followsDocument(properties)) return;
 
     // Check if value from state has changed
     final newValue =

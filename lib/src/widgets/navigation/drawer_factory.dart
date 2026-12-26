@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../accessibility/accessibility_properties.dart';
 import '../../renderer/render_context.dart';
 import '../../utils/icon_resolver.dart';
 import '../widget_factory.dart';
@@ -19,12 +20,12 @@ class DrawerWidgetFactory extends WidgetFactory {
     final backgroundColor =
         parseColor(context.resolve(properties['backgroundColor']), context);
     final shape = _parseShapeBorder(properties['shape']);
-    final semanticLabel = context.resolve<String?>(properties['semanticLabel']);
+    final semanticLabel =
+        AccessibilityProperties.of(properties, context).label;
 
     // When used standalone, render `header` + `items` (each with
     // icon/label/route) and fire `onSelect` when an item is tapped.
-    final items = (properties['items'] as List<dynamic>?) ??
-        (definition['items'] as List<dynamic>?);
+    final items = entriesOf(properties['items'] ?? definition['items'], context);
     final headerDef = properties['header'] as Map<String, dynamic>?;
     final onSelect = actionOf(properties['onSelect'], context);
 
@@ -91,11 +92,14 @@ class DrawerWidgetFactory extends WidgetFactory {
     // and it ran for EVERY drawer, not only the ones falling back to the
     // default header below, so a declared drawer threw before it could draw
     // its own children.
-    return Builder(
+    // A drawer the document gave no content carries a header whose text is
+    // the host's word for `a11y.menu` (spec 12 §12.11); with no word the
+    // drawer opens empty.
+    final menuWord = child == null ? context.word('a11y.menu') : '';
+    final drawer = Builder(
       builder: (buildContext) {
-        // Default drawer structure if no child provided. Header uses
-        // `onPrimary` for the text so it contrasts against the primary
-        // swatch correctly in both light and dark modes.
+        // The header text uses `onPrimary` so it contrasts against the
+        // primary swatch in both light and dark modes.
         final cs = Theme.of(buildContext).colorScheme;
         return Drawer(
           width: width,
@@ -108,21 +112,24 @@ class DrawerWidgetFactory extends WidgetFactory {
           child: child ??
               Column(
                 children: [
-                  DrawerHeader(
-                    decoration: BoxDecoration(color: cs.primary),
-                    child: Text(
-                      'Menu',
-                      style: TextStyle(
-                        color: cs.onPrimary,
-                        fontSize: 24,
+                  if (menuWord.isNotEmpty)
+                    DrawerHeader(
+                      decoration: BoxDecoration(color: cs.primary),
+                      child: Text(
+                        menuWord,
+                        style: TextStyle(
+                          color: cs.onPrimary,
+                          fontSize: 24,
+                        ),
                       ),
                     ),
-                  ),
                 ],
               ),
         );
       },
     );
+    return applyCommonWrappers(
+        drawer, AccessibilityProperties.withoutLabel(properties), context);
   }
 
   IconData _iconFromName(String name) => resolveIconData(name);

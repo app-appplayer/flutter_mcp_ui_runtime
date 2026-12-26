@@ -13,7 +13,13 @@ import '../widget_factory.dart';
 class LottieAnimationWidgetFactory extends WidgetFactory {
   @override
   Widget build(Map<String, dynamic> definition, RenderContext context) {
-    final properties = extractProperties(definition);
+    final declared = extractProperties(definition);
+    // `source` is the older name of `src`; the host reads one name.
+    final properties = {
+      ...declared,
+      if (declared['src'] == null && declared['source'] != null)
+        'src': declared['source'],
+    };
 
     final surface = context.capabilities.lottieBuilder;
     if (surface != null) {

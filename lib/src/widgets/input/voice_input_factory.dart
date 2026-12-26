@@ -1,30 +1,13 @@
-import 'package:flutter/material.dart';
+import 'dart:async';
 
+import 'package:flutter/material.dart';
+import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart'
+    show DslRule, PermissionCategories;
+
+import '../../host/host_gate.dart';
+import '../../host/host_parts.dart';
 import '../../renderer/render_context.dart';
 import '../widget_factory.dart';
-import 'platform/speech.dart';
-
-/// Test seams for the platform split.
-///
-/// `platform/speech.dart` resolves to a no-op stub anywhere but a browser, so
-/// off the web `_start` could only ever take its "not available" branch. What
-/// sits below that branch — the session lifecycle, the transcript reaching
-/// its binding, the live-capture indicator, the maximum-duration cut-off — is
-/// ordinary Flutter and not browser code at all, and nothing on any platform
-/// verified it. These let a test supply a session; production reads the
-/// platform.
-@visibleForTesting
-bool? debugSpeechSupported;
-
-@visibleForTesting
-SpeechSession? Function({
-  required String? language,
-  required bool continuous,
-  required bool interimResults,
-  required void Function(String text, bool isFinal) onResult,
-  required void Function(String message) onError,
-  required void Function() onEnd,
-})? debugStartSpeech;
 
 /// Factory for `voiceInput`.
 ///
@@ -58,19 +41,58 @@ class VoiceInputFactory extends WidgetFactory {
 
     return _VoiceInput(
       enabled: enabled,
-      language: language,
-      continuous: continuous,
-      interimResults: interim,
       maxDuration: maxDuration,
       showWaveform: showWaveform,
+      listeningLabel: context.word('voiceInput.listening'),
+      startTooltip: context.wordOrNull('voiceInput.start'),
+      stopTooltip: context.wordOrNull('voiceInput.stop'),
+      listen: () => context.hostGate.open(
+        HostOperation(
+          'voiceInput',
+          category: DslRule.microphoneCategory
+                  .holds(context.documentScope.dslVersion)
+              ? PermissionCategories.microphone
+              : null,
+          params: {
+            if (language != null) 'language': language,
+            'continuous': continuous,
+            'interimResults': interim,
+          },
+          scope: context.documentScope,
+          userInitiated: true,
+          surface: context.liveBuildContext,
+        ),
+        context.capabilities.speech,
+        (speech, request) => speech.listen(
+          request,
+          SpeechOptions(
+            language: language,
+            continuous: continuous,
+            interimResults: interim,
+          ),
+        ),
+      ),
       onTranscript: (text, isFinal) {
         if (binding != null) context.setValue(binding, text);
         emit('onResult', {'value': text, 'isFinal': isFinal, 'type': 'result'});
       },
       onStart: () => emit('onStart', {'type': 'start'}),
       onEnd: () => emit('onEnd', {'type': 'end'}),
-      onError: (message) =>
-          emit('onError', {'type': 'error', 'message': message}),
+      onError: (error) {
+        final failure = error is HostError
+            ? error
+            : HostError(HostErrorCodes.failed, '$error');
+        context.reportFailure(failure.message,
+            code: failure.code,
+            action: 'voiceInput',
+            handledByDocument: properties['onError'] != null,
+            error: error);
+        emit('onError', {
+          'type': 'error',
+          'code': failure.code,
+          'message': failure.message,
+        });
+      },
     );
   }
 }
@@ -78,88 +100,139 @@ class VoiceInputFactory extends WidgetFactory {
 class _VoiceInput extends StatefulWidget {
   const _VoiceInput({
     required this.enabled,
-    required this.continuous,
-    required this.interimResults,
+    required this.listen,
     required this.showWaveform,
     required this.onTranscript,
     required this.onStart,
     required this.onEnd,
     required this.onError,
-    this.language,
     this.maxDuration,
+    this.listeningLabel = '',
+    this.startTooltip,
+    this.stopTooltip,
   });
 
+  /// The control's tooltips, as the host's words part gives them for
+  /// `voiceInput.start` and `voiceInput.stop` (spec 12 §12.11); null where
+  /// it gives none, and the control then carries no tooltip.
+  final String? startTooltip;
+  final String? stopTooltip;
+
+  /// The words shown while capturing, as the host's words part gives them for
+  /// `voiceInput.listening` (spec 12 §12.11); empty where it gives none.
+  final String listeningLabel;
+
   final bool enabled;
-  final bool continuous;
-  final bool interimResults;
+
+  /// Asks the host for a capture; throws where it has none to give.
+  final Future<HostStream<SpeechUpdate>> Function() listen;
   final bool showWaveform;
-  final String? language;
   final int? maxDuration;
   final void Function(String text, bool isFinal) onTranscript;
   final VoidCallback onStart;
   final VoidCallback onEnd;
-  final void Function(String) onError;
+  final void Function(Object error) onError;
 
   @override
   State<_VoiceInput> createState() => _VoiceInputState();
 }
 
 class _VoiceInputState extends State<_VoiceInput> {
-  SpeechSession? _session;
-  bool _listening = false;
+  /// The capture asked for last. What an earlier one still says is not
+  /// this control's any more.
+  _Capture? _capture;
+  double? _level;
+
+  bool get _listening => _capture?.isLive ?? false;
 
   @override
   void dispose() {
-    _session?.stop();
+    _capture?.leave();
     super.dispose();
   }
 
-  void _start() {
-    if (!(debugSpeechSupported ?? speechSupported)) {
-      // Declared, not silent: a control that renders and does nothing is worse
-      // than one that says it cannot run.
-      widget.onError('Speech capture is not available on this platform');
-      return;
-    }
-    final session = (debugStartSpeech ?? startSpeech)(
-      language: widget.language,
-      continuous: widget.continuous,
-      interimResults: widget.interimResults,
-      onResult: widget.onTranscript,
-      onError: (message) {
-        setState(() => _listening = false);
-        widget.onError(message);
-      },
-      onEnd: () {
-        setState(() => _listening = false);
-        widget.onEnd();
-      },
-    );
-    if (session == null) {
-      widget.onError('Speech capture could not start');
-      return;
-    }
+  Future<void> _start() async {
+    final capture = _Capture();
     setState(() {
-      _session = session;
-      _listening = true;
+      _capture = capture;
+      _level = null;
     });
+    final HostStream<SpeechUpdate> stream;
+    try {
+      stream = await widget.listen();
+      if (stream.ready case final ready?) await ready;
+    } catch (error) {
+      if (!_owns(capture)) return;
+      setState(() => _capture = null);
+      widget.onError(error);
+      return;
+    }
+    if (!_owns(capture) || capture.isStopped) {
+      unawaited(stream.close().catchError((Object _) {}));
+      // Nothing is heard from it, and what it still says goes nowhere.
+      stream.events.listen((_) {}, onError: (Object _) {}).cancel();
+      if (_owns(capture)) setState(() => _capture = null);
+      return;
+    }
+    capture.stream = stream;
+    setState(() {});
     // Fired after the grant, not before.
     widget.onStart();
-
-    if (widget.maxDuration != null) {
+    capture.updates = stream.events.listen(
+      (update) {
+        if (!_owns(capture)) return;
+        if (update.level case final level? when capture.isLive) {
+          setState(() => _level = level.clamp(0, 1).toDouble());
+        }
+        if (update.text case final text?) {
+          widget.onTranscript(text, update.isFinal);
+        }
+      },
+      onError: (Object error) => _over(capture, error: error),
+      onDone: () => _over(capture),
+      cancelOnError: true,
+    );
+    if (widget.maxDuration case final most?) {
       // A microphone with no ceiling is a microphone left on.
-      Future.delayed(Duration(seconds: widget.maxDuration!), () {
-        if (mounted && _listening) _stop();
+      capture.ceiling = Timer(Duration(seconds: most), () {
+        if (_owns(capture)) unawaited(_stop());
       });
     }
   }
 
-  void _stop() {
-    _session?.stop();
-    setState(() {
-      _session = null;
-      _listening = false;
-    });
+  bool _owns(_Capture capture) => mounted && identical(_capture, capture);
+
+  /// Stops the microphone. What was heard until then still arrives; the
+  /// capture is over when its stream is, or when the host has closed it.
+  Future<void> _stop() async {
+    final capture = _capture;
+    if (capture == null || capture.isStopped) return;
+    setState(() => capture.isStopped = true);
+    capture.ceiling?.cancel();
+    final stream = capture.stream;
+    if (stream == null) return; // Not open yet; closed as it opens.
+    try {
+      await stream.close();
+    } catch (error) {
+      _over(capture, error: error);
+      return;
+    }
+    // What is already on its way is delivered first.
+    await Future<void>.value();
+    _over(capture);
+  }
+
+  void _over(_Capture capture, {Object? error}) {
+    if (capture.isOver) return;
+    capture.isOver = true;
+    capture.ceiling?.cancel();
+    unawaited(capture.updates?.cancel());
+    if (error != null && !capture.isStopped) {
+      unawaited(capture.stream?.close().catchError((Object _) {}));
+    }
+    if (!_owns(capture)) return;
+    setState(() => _capture = null);
+    error == null ? widget.onEnd() : widget.onError(error);
   }
 
   @override
@@ -171,8 +244,16 @@ class _VoiceInputState extends State<_VoiceInput> {
         IconButton(
           icon: Icon(_listening ? Icons.stop : Icons.mic),
           color: _listening ? scheme.error : null,
-          tooltip: _listening ? 'Stop' : 'Start voice input',
-          onPressed: widget.enabled ? (_listening ? _stop : _start) : null,
+          tooltip: _listening ? widget.stopTooltip : widget.startTooltip,
+          // While the grant is asked for or a stopped capture winds down
+          // there is nothing to press.
+          onPressed: !widget.enabled
+              ? null
+              : _listening
+                  ? _stop
+                  : _capture == null
+                      ? _start
+                      : null,
         ),
         // The user's continuous evidence that capture is running; kept even
         // when the waveform is off, because silence about a live microphone is
@@ -185,13 +266,37 @@ class _VoiceInputState extends State<_VoiceInput> {
                 SizedBox(
                   width: 48,
                   height: 16,
-                  child: LinearProgressIndicator(color: scheme.error),
+                  child: LinearProgressIndicator(
+                      value: _level, color: scheme.error),
                 ),
               const SizedBox(width: 6),
-              Text('Listening', style: TextStyle(color: scheme.error)),
+              Text(widget.listeningLabel,
+                  style: TextStyle(color: scheme.error)),
             ],
           ),
       ],
     );
+  }
+}
+
+/// One capture, from the request to its end.
+class _Capture {
+  HostStream<SpeechUpdate>? stream;
+  StreamSubscription<SpeechUpdate>? updates;
+  Timer? ceiling;
+  bool isStopped = false;
+  bool isOver = false;
+
+  /// Whether the microphone is on.
+  bool get isLive => stream != null && !isStopped && !isOver;
+
+  /// The control is gone: the microphone goes off with it, and nobody is
+  /// told.
+  void leave() {
+    ceiling?.cancel();
+    unawaited(updates?.cancel());
+    final open = isStopped || isOver ? null : stream;
+    isStopped = true;
+    unawaited(open?.close().catchError((Object _) {}));
   }
 }

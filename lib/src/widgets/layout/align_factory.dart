@@ -11,7 +11,7 @@ class AlignWidgetFactory extends WidgetFactory {
 
     // Extract properties
     final alignment =
-        parseAlignment(properties['alignment']) ?? Alignment.center;
+        alignmentOf(properties['alignment'], context) ?? Alignment.center;
     final widthFactor = numberOf(properties['widthFactor'], context);
     final heightFactor = numberOf(properties['heightFactor'], context);
 

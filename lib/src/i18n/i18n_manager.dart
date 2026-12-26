@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+
+import '../host/host_parts.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import '../presentation/presentation_layer.dart';
@@ -124,6 +126,19 @@ class I18nManager extends ChangeNotifier with PresentationLayer<I18nManager> {
 
   /// The host's (or the loaded) locale of a top layer, already matched.
   String _currentLocale = 'en';
+
+  bool _hostChose = false;
+
+  /// The locale the host's words are asked in (§12.11): the active locale,
+  /// and the device's language where neither a document nor the host named
+  /// one.
+  Locale get wordsLocale {
+    if (_hasDefinition || _hostChose || _layerParent != null) {
+      final parts = currentLocale.split(RegExp('[-_]'));
+      return Locale(parts.first, parts.length > 1 ? parts[1] : null);
+    }
+    return WidgetsBinding.instance.platformDispatcher.locale;
+  }
 
   /// The active locale (§12.6, §12.10), in this document's spelling.
   String get currentLocale {
@@ -529,6 +544,7 @@ class I18nManager extends ChangeNotifier with PresentationLayer<I18nManager> {
   /// declares `i18n.locale` keeps its choice unless the host enforces its
   /// locale ([enforceHostLocale]).
   void setLocale(String locale) {
+    _hostChose = true;
     _currentLocale = matchLocale(locale) ?? locale;
     _logger.debug('Locale changed to: $locale');
     notifyListeners();
@@ -579,12 +595,27 @@ class I18nManager extends ChangeNotifier with PresentationLayer<I18nManager> {
   /// "we cannot test it" is a statement about the design, not about the code.
   static http.Client httpClient = http.Client();
 
+  /// The host's fetch part, read when remote translations are loaded. With
+  /// one the file is fetched through it, and what the host refuses is not
+  /// loaded directly; with none the runtime loads it itself, as it does any
+  /// other content it draws (spec 06 §6.6).
+  FetchPort? Function()? fetchSource;
+
   /// Load translations from remote URL
   Future<void> _loadRemoteTranslations(String url) async {
     try {
-      final response = await httpClient.get(Uri.parse(url));
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body) as Map<String, dynamic>;
+      final fetch = fetchSource?.call();
+      final String? text;
+      int? status;
+      if (fetch != null) {
+        text = utf8.decode(await fetch.fetch(Uri.parse(url)));
+      } else {
+        final response = await httpClient.get(Uri.parse(url));
+        status = response.statusCode;
+        text = status == 200 ? response.body : null;
+      }
+      if (text != null) {
+        final data = json.decode(text) as Map<String, dynamic>;
         data.forEach((locale, translations) {
           if (translations is Map) {
             _translations[locale] = Map<String, dynamic>.from(translations);
@@ -593,8 +624,7 @@ class I18nManager extends ChangeNotifier with PresentationLayer<I18nManager> {
         });
         _logger.debug('Loaded remote translations from: $url');
       } else {
-        _logger.error(
-            'Failed to load remote translations: ${response.statusCode}');
+        _logger.error('Failed to load remote translations: $status');
       }
     } catch (e) {
       _logger.error('Error loading remote translations', e);

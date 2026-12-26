@@ -29,9 +29,10 @@ Widget Function({
 /// `src` is an `AssetRef`, so the same document works from a bundle, a URL, a
 /// picked file (`fileInput` writes a `data:` URI), or a server resource.
 ///
-/// Where the platform has no PDF renderer, this reports rather than rendering
-/// a blank box — the unresolvable-asset rule applied to a widget: a host that cannot
-/// serve a form says so, and `onError` fires so the document can respond.
+/// Where the platform has no PDF renderer, the slot stays empty and the
+/// inability is reported — the unresolvable-asset rule applied to a widget:
+/// `onError` fires so the document can respond, and the host's failure part
+/// is told.
 class PdfViewerFactory extends WidgetFactory {
   @override
   Widget build(Map<String, dynamic> definition, RenderContext context) {
@@ -72,33 +73,22 @@ class PdfViewerFactory extends WidgetFactory {
     final showZoom = context.resolve<bool?>(properties['showZoom']) ?? true;
     final fit = context.resolve<String?>(properties['fit']) ?? 'width';
 
-    void reportError(String message) {
-      if (onError == null) return;
-      context.actionHandler.execute(
-        onError,
-        context.createChildContext(
-          variables: {
-            'event': {'type': 'error', 'message': message},
-          },
-        ),
-      );
-    }
+    // A document that cannot be shown leaves its slot empty at the declared
+    // height. Why goes to `onError` and to the host's failure part, not to
+    // the layout (spec 12 §12.11).
+    Widget undrawn(String message) => Undrawn(
+          message: message,
+          action: 'pdfViewer',
+          renderContext: context,
+          onError: onError,
+          height: height ?? 240,
+        );
 
-    if (ref == null) {
-      return _Unavailable(
-        height: height,
-        message: 'No document',
-        onBuilt: () => reportError('pdfViewer: no src'),
-      );
-    }
+    if (ref == null) return undrawn('pdfViewer: no src');
 
     if (!(debugPdfSupported ?? pdfViewSupported)) {
-      return _Unavailable(
-        height: height,
-        message: 'PDF viewing is not available on this platform',
-        onBuilt: () => reportError(
-            'pdfViewer: this runtime has no PDF renderer on this platform'),
-      );
+      return undrawn(
+          'pdfViewer: this runtime has no PDF renderer on this platform');
     }
 
     // The browser fetches the document itself, so it needs a URL it can
@@ -110,12 +100,8 @@ class PdfViewerFactory extends WidgetFactory {
     };
 
     if (source == null) {
-      return _Unavailable(
-        height: height,
-        message: 'This document source cannot be displayed here',
-        onBuilt: () => reportError(
-            'pdfViewer: ${ref.form.name} sources need the host to supply bytes'),
-      );
+      return undrawn(
+          'pdfViewer: ${ref.form.name} sources need the host to supply bytes');
     }
 
     return (debugBuildPdfView ?? buildPdfView)(
@@ -168,38 +154,3 @@ String _withOpenParameters(
   return '$base#${parts.join('&')}';
 }
 
-class _Unavailable extends StatefulWidget {
-  const _Unavailable({
-    required this.message,
-    required this.onBuilt,
-    this.height,
-  });
-
-  final String message;
-  final VoidCallback onBuilt;
-  final double? height;
-
-  @override
-  State<_Unavailable> createState() => _UnavailableState();
-}
-
-class _UnavailableState extends State<_Unavailable> {
-  @override
-  void initState() {
-    super.initState();
-    // Reported once, after the frame, so the document hears about it rather
-    // than only the user seeing an empty area.
-    WidgetsBinding.instance.addPostFrameCallback((_) => widget.onBuilt());
-  }
-
-  @override
-  Widget build(BuildContext context) => SizedBox(
-        height: widget.height ?? 240,
-        child: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Text(widget.message, textAlign: TextAlign.center),
-          ),
-        ),
-      );
-}

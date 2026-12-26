@@ -11,6 +11,7 @@ import 'package:flutter_mcp_ui_runtime/src/notifications/notification_manager.da
 import 'package:flutter_mcp_ui_runtime/src/notifications/notification_types.dart';
 import 'package:flutter_mcp_ui_runtime/src/services/notification_service.dart';
 import 'package:flutter_test/flutter_test.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 void main() {
   late NotificationManager manager;
@@ -56,6 +57,9 @@ void main() {
 
     test('the four levels differ in importance, not just in title', () async {
       await manager.initialize(requestPermissions: false);
+      // The level titles are the host's words (12 §12.11); the engine wires
+      // this lookup to the host's words part.
+      service.words = (key) => HostWindows.english[key];
 
       await service.showInfo('info');
       await service.showSuccess('success');
@@ -76,6 +80,15 @@ void main() {
           reason: 'importance is what decides whether the OS interrupts — an '
               'error at low importance is a silent error');
       expect(byTitle['Information']!.type, NotificationType.inApp);
+    });
+
+    test('with no words a level notification has no title', () async {
+      await manager.initialize(requestPermissions: false);
+      await service.showWarning('low battery');
+
+      expect(manager.activeNotifications.single.title, isEmpty,
+          reason: 'the runtime carries no words of its own');
+      expect(manager.activeNotifications.single.body, 'low battery');
     });
 
     test('a custom title overrides the level default', () async {

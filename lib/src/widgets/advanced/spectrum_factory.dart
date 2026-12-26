@@ -301,12 +301,21 @@ class SpectrumViewState extends State<SpectrumView> {
     });
 
     final unit = c.db ? 'dB' : (c.yAxis.unit ?? '');
-    final sem = StringBuffer(c.title ?? 'Spectrum');
-    for (final p in summaryPeaks) {
-      sem.write('. Peak ${c.xAxis.format.readout(p.frequency)} Hz, '
-          '${c.yAxis.format.readout(p.magnitude)}'
-          '${unit.isEmpty ? '' : ' $unit'}');
-    }
+    // The name is the document's title, else the host's word for
+    // `a11y.spectrum` (spec 12 §12.11); with neither the summary carries the
+    // peaks alone.
+    final name = c.title ?? widget.context.word('a11y.spectrum');
+    // A peak is introduced by the host's word for `plot.peak`; with no word
+    // its frequency and magnitude are read alone.
+    final peakWord = widget.context.word('plot.peak');
+    final sem = [
+      if (name.isNotEmpty) name,
+      for (final p in summaryPeaks)
+        '${peakWord.isEmpty ? '' : '$peakWord '}'
+            '${c.xAxis.format.readout(p.frequency)} Hz, '
+            '${c.yAxis.format.readout(p.magnitude)}'
+            '${unit.isEmpty ? '' : ' $unit'}',
+    ].join('. ');
 
     final avg = _average;
     final plot = LayoutBuilder(builder: (context, box) {
@@ -330,7 +339,7 @@ class SpectrumViewState extends State<SpectrumView> {
 
     return Semantics(
       container: true,
-      label: sem.toString(),
+      label: sem.isEmpty ? null : sem,
       child: ExcludeSemantics(
         child: LayoutBuilder(
           builder: (_, box) => SizedBox(

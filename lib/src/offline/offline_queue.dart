@@ -113,6 +113,9 @@ enum QueueOverflowStrategy {
 /// ```
 class OfflineQueue {
   final List<QueuedAction> _queue = [];
+
+  /// Called when what is waiting has changed.
+  void Function()? onChanged;
   bool _processing = false;
   final StreamController<QueueProcessResult> _resultController =
       StreamController<QueueProcessResult>.broadcast();
@@ -175,6 +178,7 @@ class OfflineQueue {
     // Insert in priority order
     final insertIndex = _findInsertIndex(priority);
     _queue.insert(insertIndex, queuedAction);
+    onChanged?.call();
     return true;
   }
 
@@ -197,6 +201,7 @@ class OfflineQueue {
     try {
       while (_queue.isNotEmpty) {
         final action = _queue.removeAt(0);
+        onChanged?.call();
 
         try {
           // Merge context into the action for execution
@@ -241,6 +246,7 @@ class OfflineQueue {
       for (final failed in failedActions) {
         final insertIndex = _findInsertIndex(failed.priority);
         _queue.insert(insertIndex, failed);
+        onChanged?.call();
       }
     } finally {
       _processing = false;
@@ -269,6 +275,7 @@ class OfflineQueue {
       // Take all items out of the queue for parallel processing
       final actions = List<QueuedAction>.from(_queue);
       _queue.clear();
+      onChanged?.call();
 
       final futures = actions.map((action) async {
         try {
@@ -314,6 +321,7 @@ class OfflineQueue {
       for (final failed in failedActions) {
         final insertIndex = _findInsertIndex(failed.priority);
         _queue.insert(insertIndex, failed);
+        onChanged?.call();
       }
     } finally {
       _processing = false;
@@ -327,6 +335,7 @@ class OfflineQueue {
     final index = _queue.indexWhere((a) => a.id == actionId);
     if (index >= 0) {
       _queue.removeAt(index);
+      onChanged?.call();
       return true;
     }
     return false;
@@ -338,6 +347,7 @@ class OfflineQueue {
   /// Clear all queued actions
   void clear() {
     _queue.clear();
+    onChanged?.call();
   }
 
   /// Dispose the queue and release resources

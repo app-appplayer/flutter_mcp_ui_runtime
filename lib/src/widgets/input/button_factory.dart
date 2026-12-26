@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart' as core;
 
+import '../../accessibility/accessibility_properties.dart';
 import '../../renderer/render_context.dart';
 import '../../utils/icon_resolver.dart';
 import '../widget_factory.dart';
@@ -80,9 +81,15 @@ class ButtonWidgetFactory extends WidgetFactory {
       buttonChild = Text(label);
     }
 
-    // Get aria-label for semantic override
-    final ariaLabel = context.resolve<String?>(
-        properties['ariaLabel'] ?? properties['aria-label']);
+    // The declared name stands in for the text inside the button, so the
+    // button keeps its role and its press for assistive technology.
+    final spoken = AccessibilityProperties.of(properties, context).label;
+    if (spoken != null) {
+      buttonChild = Semantics(
+        label: spoken,
+        child: ExcludeSemantics(child: buttonChild),
+      );
+    }
 
     // Build button
     Widget button;
@@ -100,7 +107,7 @@ class ButtonWidgetFactory extends WidgetFactory {
             : null,
         color: foregroundColor != null ? parseColor(foregroundColor, context) : null,
         iconSize: _getIconSize(size),
-        tooltip: ariaLabel ?? label,
+        tooltip: spoken ?? label,
       );
     } else {
       button = _buildButton(
@@ -137,7 +144,6 @@ class ButtonWidgetFactory extends WidgetFactory {
             : null,
         size: size,
         context: context,
-        semanticLabel: ariaLabel,
         backgroundColor: backgroundColor,
         foregroundColor: foregroundColor,
         elevation: elevation,
@@ -167,14 +173,8 @@ class ButtonWidgetFactory extends WidgetFactory {
       );
     }
 
-    // If aria-label was already applied, remove it from properties to avoid double application
-    final propsForWrapper = ariaLabel != null
-        ? (Map<String, dynamic>.from(properties)
-          ..remove('ariaLabel')
-          ..remove('aria-label'))
-        : properties;
-
-    return applyCommonWrappers(button, propsForWrapper, context);
+    return applyCommonWrappers(
+        button, AccessibilityProperties.withoutLabel(properties), context);
   }
 
   Widget _buildButton({
@@ -183,7 +183,6 @@ class ButtonWidgetFactory extends WidgetFactory {
     required VoidCallback? onPressed,
     required String size,
     required RenderContext context,
-    String? semanticLabel,
     dynamic backgroundColor,
     dynamic foregroundColor,
     dynamic elevation,
@@ -214,13 +213,7 @@ class ButtonWidgetFactory extends WidgetFactory {
           ),
           child: child,
         );
-        return semanticLabel != null
-            ? Semantics(
-                label: semanticLabel,
-                button: true,
-                child: ExcludeSemantics(child: button),
-              )
-            : button;
+        return button;
 
       case 'filled':
         final button = FilledButton(
@@ -243,13 +236,7 @@ class ButtonWidgetFactory extends WidgetFactory {
           ),
           child: child,
         );
-        return semanticLabel != null
-            ? Semantics(
-                label: semanticLabel,
-                button: true,
-                child: ExcludeSemantics(child: button),
-              )
-            : button;
+        return button;
 
       case 'outlined':
         final button = OutlinedButton(
@@ -272,13 +259,7 @@ class ButtonWidgetFactory extends WidgetFactory {
           ),
           child: child,
         );
-        return semanticLabel != null
-            ? Semantics(
-                label: semanticLabel,
-                button: true,
-                child: ExcludeSemantics(child: button),
-              )
-            : button;
+        return button;
 
       case 'text':
         final button = TextButton(
@@ -301,13 +282,7 @@ class ButtonWidgetFactory extends WidgetFactory {
           ),
           child: child,
         );
-        return semanticLabel != null
-            ? Semantics(
-                label: semanticLabel,
-                button: true,
-                child: ExcludeSemantics(child: button),
-              )
-            : button;
+        return button;
 
       default:
         final button = ElevatedButton(
@@ -330,13 +305,7 @@ class ButtonWidgetFactory extends WidgetFactory {
           ),
           child: child,
         );
-        return semanticLabel != null
-            ? Semantics(
-                label: semanticLabel,
-                button: true,
-                child: ExcludeSemantics(child: button),
-              )
-            : button;
+        return button;
     }
   }
 

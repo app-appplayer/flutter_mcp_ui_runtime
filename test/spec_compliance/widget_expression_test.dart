@@ -31,6 +31,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_mcp_ui_runtime/src/widgets/display/drop_cap.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_mcp_ui_runtime/flutter_mcp_ui_runtime.dart';
 import 'package:path/path.dart' as p;
@@ -84,6 +85,7 @@ const _notDrawnInline = <String, String>{
   'errorBoundary': 'shows its child until an error occurs',
   'errorRecovery': 'shows its child until an error occurs',
   'offlineFallback': 'shows its child while online',
+  'offlineWrapper': 'draws one of its two subtrees',
   'visibility': 'may be declared invisible',
   'accordion': 'sections are collapsed until expanded',
   'stepper': 'shows the active step only',
@@ -238,6 +240,9 @@ Future<List<String>?> _render(
       t.text.toPlainText(),
     for (final f in tester.widgetList<EditableText>(find.byType(EditableText)))
       f.controller.text,
+    // A paragraph with a drop cap is drawn in parts; it reads as one.
+    for (final p in tester.widgetList<DropCapText>(find.byType(DropCapText)))
+      p.span.toPlainText(),
   ];
   await runtime.dispose();
   return drawn;
@@ -439,7 +444,7 @@ bool _isActionType(String type) =>
 
 List<_WidgetSpec> _loadRegistry() {
   final dir = Directory(
-    p.join(_findRepoRoot(), 'specs', 'mcp_ui_dsl', 'spec', '1.4', 'widgets'),
+    p.join(_findRepoRoot(), 'specs', 'mcp_ui_dsl', 'spec', '1.5', 'widgets'),
   );
   final out = <_WidgetSpec>[];
   for (final entity in dir.listSync(recursive: true)) {

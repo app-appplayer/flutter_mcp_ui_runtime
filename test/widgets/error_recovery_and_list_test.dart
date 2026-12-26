@@ -72,22 +72,28 @@ void main() {
       });
 
       expect(find.text('the content'), findsOneWidget);
-      expect(find.text('Something went wrong'), findsNothing);
+      expect(find.byIcon(Icons.refresh), findsNothing);
     });
 
-    testWidgets('a child that throws is replaced by a usable surface',
-        (tester) async {
+    testWidgets('a child that throws is replaced by the retry control, with '
+        'no words of the runtime\'s', (tester) async {
       await pump(tester, {
         'type': 'errorRecovery',
         'child': {'type': 'explodes'},
       });
 
-      expect(find.text('Something went wrong'), findsOneWidget,
+      expect(tester.takeException(), isNull,
           reason: 'this is the entire purpose of the widget — without it the '
               'exception reaches the framework and paints a red box');
-      expect(find.widgetWithText(ElevatedButton, 'Retry'), findsOneWidget,
+      expect(find.byIcon(Icons.refresh), findsOneWidget,
           reason: 'a dead end with no retry turns a transient failure into a '
               'closed screen');
+      expect(
+          find.byWidgetPredicate(
+              (w) => w is Text && (w.data ?? '').isNotEmpty),
+          findsNothing,
+          reason: 'the word for the control is the host\'s (spec 12 §12.11); '
+              'this host supplies none');
     });
 
     testWidgets('showDetails puts the message on screen', (tester) async {
@@ -120,9 +126,9 @@ void main() {
       });
 
       expect(find.text('Try again in a moment'), findsOneWidget);
-      expect(find.text('Something went wrong'), findsNothing,
-          reason: 'a document that wrote its own message must not get the '
-              'runtime\'s on top of it');
+      expect(find.byIcon(Icons.refresh), findsNothing,
+          reason: 'a document that wrote its own surface must not get the '
+              'runtime\'s control on top of it');
     });
 
     testWidgets('a type-specific handler wins over the fallback',
@@ -211,9 +217,9 @@ void main() {
         ),
       ));
       await tester.pumpAndSettle();
-      expect(find.text('Something went wrong'), findsOneWidget);
+      expect(find.byIcon(Icons.refresh), findsOneWidget);
 
-      await tester.tap(find.text('Retry'));
+      await tester.tap(find.byIcon(Icons.refresh));
       await tester.pumpAndSettle();
 
       expect(find.text('recovered'), findsOneWidget,

@@ -483,6 +483,64 @@ void main() {
               'takes the whole page down');
     });
 
+    testWidgets(
+        'on a narrow screen a selected label stays on one line inside the '
+        'control', (tester) async {
+      // A 360-wide phone, three segments, the long one selected: the check
+      // mark and the equal widths leave the word less room than it needs.
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      stateManager.set('view', 'follow');
+      await pump(tester, {
+        'type': 'segmentedControl',
+        'binding': 'view',
+        'options': [
+          {'value': 'follow', 'label': 'AppPlayer'},
+          {'value': 'dark', 'label': 'Dark'},
+          {'value': 'light', 'label': 'Light'},
+        ],
+      });
+
+      expect(tester.takeException(), isNull);
+      final oneLine = tester.getSize(find.text('Dark')).height;
+      expect(tester.getSize(find.text('AppPlayer')).height, oneLine,
+          reason: 'a word broken across lines grows the label');
+      final control = tester.getRect(find.byType(SegmentedButton<String>));
+      final label = tester.getRect(find.text('AppPlayer'));
+      expect(control.top <= label.top && label.bottom <= control.bottom, isTrue,
+          reason: 'the label is drawn inside the control');
+      // The label is not padded a second time: the word gets that width.
+      expect(label.width, greaterThan(40));
+    });
+
+    for (final variant in [null, 'tabs', 'buttons']) {
+      testWidgets('labelStyle sets the text of the labels (${variant ?? 'segmented'})',
+          (tester) async {
+        stateManager.set('view', 'day');
+        await pump(
+            tester,
+            control(variant: variant, extra: <String, dynamic>{
+              'labelStyle': {'fontSize': 11, 'fontWeight': 'bold'},
+            }));
+
+        for (final label in ['Day', 'Week']) {
+          final style = tester.widget<Text>(find.text(label)).style!;
+          expect(style.fontSize, 11);
+          expect(style.fontWeight, FontWeight.bold);
+          // The control's own colours stay: the style names none.
+          expect(style.color, isNull);
+        }
+      });
+    }
+
+    testWidgets('with no labelStyle the labels take the control\'s own text',
+        (tester) async {
+      stateManager.set('view', 'day');
+      await pump(tester, control());
+      expect(tester.widget<Text>(find.text('Day')).style, isNull);
+    });
+
     testWidgets('the tabs variant is a strip, and tapping one selects',
         (tester) async {
       stateManager.set('view', 'day');

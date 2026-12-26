@@ -149,7 +149,10 @@ void main() {
       );
       // Close button suppressed by config — but the explicit action path still works.
       expect(find.byIcon(Icons.close), findsNothing);
-      NavigationActionExecutor.invokeOnExit();
+      final engine = runtime.engine;
+      await engine.actionHandler.execute(
+          {'type': 'navigation', 'action': 'exitApp'},
+          engine.renderer.createRootContext(null));
       expect(exitCount, 1);
     });
   });

@@ -41,6 +41,16 @@ class StateChangeEvent {
   }) : timestamp = timestamp ?? DateTime.now();
 }
 
+/// What answers a read of a name before the stored state does: the computed
+/// values a scope declares (03 §3.8).
+abstract class ComputedSource {
+  /// Whether [name] is a computed value of this source.
+  bool hasComputed(String name);
+
+  /// The value of [name], computed again where a dependency has changed.
+  dynamic computed(String name);
+}
+
 /// Manages application state with change notifications
 /// Supports computed properties according to MCP UI DSL v1.0
 class StateManager extends ChangeNotifier {
@@ -56,6 +66,82 @@ class StateManager extends ChangeNotifier {
 
   /// Stream of state change events
   Stream<StateChangeEvent> get stream => _stateChangeController.stream;
+
+  /// The state of the application this scope belongs to: itself, except
+  /// for the state of a page ([PageState]).
+  StateManager get application => this;
+
+  /// The first segment of [path]: the name a scope holds it under.
+  static String rootOf(String path) {
+    for (var i = 0; i < path.length; i++) {
+      final char = path.codeUnitAt(i);
+      if (char == 0x2E || char == 0x5B) return path.substring(0, i);
+    }
+    return path;
+  }
+
+  /// Whether this scope answers [path] itself: it stores its root, or
+  /// declares it as a computed value.
+  bool holds(String path) {
+    final root = rootOf(path);
+    return _state.containsKey(root) ||
+        _computedProperties.containsKey(root) ||
+        _derived.any((source) => source.hasComputed(root));
+  }
+
+  /// Reads [path] as a document writes it: `app.` names application state,
+  /// `page.` this very scope, `state.` and a bare name the first scope that
+  /// holds it (03 §3.4, §3.5).
+  T? read<T>(String path) {
+    if (path.startsWith('app.')) return application.get<T>(path.substring(4));
+    if (path.startsWith('page.')) return getOwn<T>(path.substring(5));
+    if (path.startsWith('state.')) return get<T>(path.substring(6));
+    return get<T>(path);
+  }
+
+  /// Writes [path] as a document writes it; see [read].
+  void write(String path, dynamic value, {String? source}) {
+    if (path.startsWith('app.')) {
+      application.set(path.substring(4), value, source: source);
+    } else if (path.startsWith('page.')) {
+      setOwn(path.substring(5), value, source: source);
+    } else if (path.startsWith('state.')) {
+      set(path.substring(6), value, source: source);
+    } else {
+      set(path, value, source: source);
+    }
+  }
+
+  /// Reads [path] in this very scope, `page.*` on a page (03 §3.4).
+  T? getOwn<T>(String path) => get<T>(path);
+
+  /// Writes [path] in this very scope.
+  void setOwn(String path, dynamic value, {String? source}) =>
+      set(path, value, source: source);
+
+  final List<ComputedSource> _derived = [];
+
+  /// Lets [source] answer the names it computes.
+  void attachComputed(ComputedSource source) => _derived.add(source);
+
+  void detachComputed(ComputedSource source) => _derived.remove(source);
+
+  /// Whether [path] is under a computed value, and that value at [path].
+  (bool, dynamic) _derivedAt(String path) {
+    if (_derived.isEmpty) return (false, null);
+    final root = rootOf(path);
+    for (final source in _derived) {
+      if (!source.hasComputed(root)) continue;
+      final value = source.computed(root);
+      return (
+        true,
+        root.length == path.length
+            ? value
+            : JsonPath.get(<String, dynamic>{root: value}, path),
+      );
+    }
+    return (false, null);
+  }
 
   /// Redraws what reads this state without changing it — for a value a
   /// binding reads from the host (a permission's status) that has changed.
@@ -108,6 +194,9 @@ class StateManager extends ChangeNotifier {
   /// Get a value from state using a path
   /// Supports computed properties according to MCP UI DSL v1.0
   T? get<T>(String path) {
+    final (derived, value) = _derivedAt(path);
+    if (derived) return value as T?;
+
     // Check if this is a computed property
     if (_computedProperties.containsKey(path)) {
       final computed = _computedProperties[path]!;
@@ -139,7 +228,34 @@ class StateManager extends ChangeNotifier {
     // whatever a host put in state, and a host object whose `toString` throws
     // took the write down with it — before any binding was involved.
     _logger.debug('set path: $path');
+    _written(path, oldValue, value, source);
+  }
 
+  /// Writes each of [values] whose key holds nothing and returns the keys
+  /// written. Nobody is told: a page seeds its initial state while it is
+  /// being built, so that its first frame reads it, and a listener may not
+  /// redraw then. [announce] tells them once the frame is over.
+  List<String> seed(Map<String, dynamic> values) {
+    final written = <String>[];
+    values.forEach((key, value) {
+      if (get<dynamic>(key) != null) return;
+      JsonPath.set(_state, key, value);
+      written.add(key);
+    });
+    _invalidateComputedProperties(written);
+    return written;
+  }
+
+  /// Tells every listener of the [keys] a [seed] wrote.
+  void announce(Iterable<String> keys) {
+    for (final key in keys) {
+      _written(key, null, JsonPath.get(_state, key), null,
+          invalidate: false);
+    }
+  }
+
+  void _written(String path, dynamic oldValue, dynamic value, String? source,
+      {bool invalidate = true}) {
     // Emit state change event
     _stateChangeController.add(StateChangeEvent(
       path: path,
@@ -149,7 +265,7 @@ class StateManager extends ChangeNotifier {
     ));
 
     // Invalidate affected computed properties
-    _invalidateComputedProperties(<String>[path]);
+    if (invalidate) _invalidateComputedProperties(<String>[path]);
 
     // Notify stream listeners for this specific path
     final controller = _streamControllers[path];
@@ -448,6 +564,115 @@ class StateManager extends ChangeNotifier {
     _computedProperties.clear();
     _stateChangeController.close();
 
+    super.dispose();
+  }
+}
+
+/// The state of one mounted page of an application (01 §1.6): what the page
+/// declares and writes is its own, and a name it does not hold is the
+/// application's (03 §3.4). What it holds is kept by the runtime when the page
+/// goes off the screen, for the page opened again.
+class PageState extends StateManager {
+  PageState(StateManager application, {Map<String, dynamic>? initial})
+      : _application = application.application {
+    if (initial != null) _state.addAll(initial);
+    _application.addListener(_onApplication);
+    _fromApplication = _application.stream.listen(_forward);
+  }
+
+  final StateManager _application;
+  late final StreamSubscription<StateChangeEvent> _fromApplication;
+  bool _gone = false;
+
+  /// Whether the page was unmounted: nothing is written to it any more.
+  bool get isGone => _gone;
+
+  @override
+  StateManager get application => _application;
+
+  @override
+  T? get<T>(String path) =>
+      holds(path) ? super.get<T>(path) : _application.get<T>(path);
+
+  @override
+  T? getOwn<T>(String path) => super.get<T>(path);
+
+  /// To the first scope that holds the name, else to the page.
+  @override
+  void set(String path, dynamic value, {String? source}) {
+    if (_gone) return;
+    if (holds(path) || !_application.holds(path)) {
+      super.set(path, value, source: source);
+    } else {
+      _application.set(path, value, source: source);
+    }
+  }
+
+  @override
+  void setOwn(String path, dynamic value, {String? source}) {
+    if (!_gone) super.set(path, value, source: source);
+  }
+
+  @override
+  void updateAll(Map<String, dynamic> updates, {String? source}) {
+    updates.forEach(
+        (path, value) => set(path, value, source: source ?? 'system'));
+  }
+
+  /// A tool response is merged into the state of the page (03 §3.10).
+  @override
+  void mergeState(Map<String, dynamic> data, {String source = 'tool'}) {
+    for (final entry in data.entries) {
+      setOwn(entry.key, entry.value, source: source);
+    }
+  }
+
+  @override
+  Map<String, dynamic> get state => getState();
+
+  /// What the page itself holds, without the application's.
+  Map<String, dynamic> ownState() => super.getState();
+
+  @override
+  Map<String, dynamic> getState() =>
+      {..._application.getState(), ...super.getState()};
+
+  @override
+  void touch() {
+    if (!_gone) super.touch();
+  }
+
+  void _onApplication() {
+    if (!_gone) notifyListeners();
+  }
+
+  /// A change of application state is a change of what this page reads: by
+  /// the bare name, or as `app.<name>` where the page holds the name itself
+  /// (03 §3.4).
+  void _forward(StateChangeEvent event) {
+    if (_gone) return;
+    final path = holds(event.path) ? 'app.${event.path}' : event.path;
+    _stateChangeController.add(path == event.path
+        ? event
+        : StateChangeEvent(
+            path: path,
+            oldValue: event.oldValue,
+            newValue: event.newValue,
+            source: event.source,
+          ));
+    final controller = _streamControllers[path];
+    if (controller != null && !controller.isClosed) {
+      controller.add(event.newValue);
+    }
+    _keyListeners[path]?.toList().forEach((listener) => listener());
+  }
+
+  @override
+  void dispose() {
+    if (_gone) return;
+    _gone = true;
+    _application.removeListener(_onApplication);
+    _fromApplication.cancel();
     super.dispose();
   }
 }

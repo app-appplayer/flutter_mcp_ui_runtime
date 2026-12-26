@@ -11,6 +11,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_mcp_ui_runtime/src/actions/action_handler.dart';
 import 'package:flutter_mcp_ui_runtime/src/binding/binding_engine.dart';
+import 'package:flutter_mcp_ui_runtime/src/capabilities/runtime_capabilities.dart';
 import 'package:flutter_mcp_ui_runtime/src/renderer/render_context.dart';
 import 'package:flutter_mcp_ui_runtime/src/renderer/renderer.dart';
 import 'package:flutter_mcp_ui_runtime/src/runtime/default_widgets.dart';
@@ -18,17 +19,19 @@ import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
 import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 void main() {
   late StateManager stateManager;
   late RenderContext context;
+  late ActionHandler actionHandler;
 
   setUp(() {
     stateManager = StateManager()..initialize(<String, dynamic>{});
     final registry = WidgetRegistry();
     DefaultWidgets.registerAll(registry);
     final bindingEngine = BindingEngine();
-    final actionHandler = ActionHandler();
+    actionHandler = ActionHandler();
     context = RenderContext(
       renderer: Renderer(
         widgetRegistry: registry,
@@ -114,16 +117,28 @@ void main() {
       expect(find.text('Leaf A'), findsOneWidget);
     });
 
-    testWidgets('no data at all says so rather than drawing an empty box',
-        (tester) async {
+    testWidgets('no data at all says so in the host\'s word', (tester) async {
+      // The empty-state text is the host's word for `tree.empty` (12 §12.11).
+      actionHandler.capabilitiesSource =
+          () => RuntimeCapabilities(words: const HostWindows());
       await pumpTree(tester, {'type': 'tree', 'data': <dynamic>[]});
       expect(find.text('No tree data'), findsOneWidget,
           reason: 'an empty panel reads as a broken widget; the message reads '
               'as a query that returned nothing');
     });
 
+    testWidgets('with no words part an empty tree is an empty box of its size',
+        (tester) async {
+      await pumpTree(tester,
+          {'type': 'tree', 'data': <dynamic>[], 'width': 120, 'height': 80});
+      expect(find.byType(Text), findsNothing,
+          reason: 'the runtime carries no words of its own');
+    });
+
     testWidgets('a data path that resolves to a scalar is empty, not a crash',
         (tester) async {
+      actionHandler.capabilitiesSource =
+          () => RuntimeCapabilities(words: const HostWindows());
       stateManager.set('rows', 'still loading');
       await pumpTree(tester, {'type': 'tree', 'data': '{{rows}}'});
       expect(find.text('No tree data'), findsOneWidget);

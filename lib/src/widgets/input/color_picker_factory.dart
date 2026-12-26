@@ -87,7 +87,7 @@ class ColorPickerFactory extends WidgetFactory {
 
     Widget swatch(Color color, {double size = 32, VoidCallback? onTap}) {
       final selected = color.toARGB32() == currentColor.toARGB32();
-      return InkWell(
+      final swatch = InkWell(
         onTap: enabled ? onTap : null,
         child: Container(
           width: size,
@@ -104,6 +104,7 @@ class ColorPickerFactory extends WidgetFactory {
           ),
         ),
       );
+      return onTap == null ? swatch : WidgetFactory.tapTarget(swatch, context);
     }
 
     // `wheel` is a continuous hue strip — the shades between the presets that
@@ -180,7 +181,8 @@ class ColorPickerFactory extends WidgetFactory {
       parts.add(const SizedBox(height: 8));
       parts.add(Row(
         children: [
-          const Text('Alpha', style: TextStyle(fontSize: 12)),
+          Text(context.word('colorPicker.alpha'),
+              style: const TextStyle(fontSize: 12)),
           Expanded(
             child: Slider(
               value: currentColor.a,
@@ -208,7 +210,7 @@ class ColorPickerFactory extends WidgetFactory {
         children: [
           for (final color in recent)
             Padding(
-              padding: const EdgeInsets.only(right: 6),
+              padding: const EdgeInsetsDirectional.only(end: 6),
               child: swatch(color, size: 20, onTap: () => pick(color)),
             ),
         ],

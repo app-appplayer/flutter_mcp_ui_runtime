@@ -132,8 +132,14 @@ class InkWellWidgetFactory extends WidgetFactory {
       overlayColor: overlayColor,
       // Note: splashRadius is not available in current Flutter stable version
       // It will be available in future releases
-      borderRadius: borderRadius,
-      customBorder: customBorder,
+      // The ink well's own radius names fixed corners; corners that follow
+      // the text direction go through the shape, which resolves them where
+      // it is drawn.
+      borderRadius: borderRadius is BorderRadius ? borderRadius : null,
+      customBorder: customBorder ??
+          (borderRadius != null && borderRadius is! BorderRadius
+              ? RoundedRectangleBorder(borderRadius: borderRadius)
+              : null),
       enableFeedback: enableFeedback,
       excludeFromSemantics: excludeFromSemantics,
       canRequestFocus: canRequestFocus,
@@ -156,24 +162,7 @@ class InkWellWidgetFactory extends WidgetFactory {
     return applyCommonWrappers(inkWell, properties, context);
   }
 
-  BorderRadius? _parseBorderRadius(dynamic value) {
-    if (value == null) return null;
-
-    if (value is num) {
-      return BorderRadius.circular(value.toDouble());
-    }
-
-    if (value is Map<String, dynamic>) {
-      return BorderRadius.only(
-        topLeft: Radius.circular(value['topLeft']?.toDouble() ?? 0),
-        topRight: Radius.circular(value['topRight']?.toDouble() ?? 0),
-        bottomLeft: Radius.circular(value['bottomLeft']?.toDouble() ?? 0),
-        bottomRight: Radius.circular(value['bottomRight']?.toDouble() ?? 0),
-      );
-    }
-
-    return null;
-  }
+  BorderRadiusGeometry? _parseBorderRadius(dynamic value) => readBorderRadius(value);
 
   ShapeBorder? _parseShapeBorder(dynamic shape) {
     if (shape == null) return null;

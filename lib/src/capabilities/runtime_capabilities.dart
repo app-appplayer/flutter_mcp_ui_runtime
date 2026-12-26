@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/widgets.dart';
 
 import '../assets/asset_ref.dart';
+import '../host/host_parts.dart';
 
 /// Behaviours a document can ask for that the runtime cannot perform on its
 /// own: sound comes out, media decodes, a page loads, a document paginates,
@@ -38,6 +39,9 @@ enum RuntimeCapability {
   /// `lottieAnimation`.
   lottie,
 
+  /// `rive`.
+  rive,
+
   /// `payment`.
   payment,
 
@@ -46,6 +50,9 @@ enum RuntimeCapability {
 
   /// `client.notification` — a notification posted outside the app.
   notification,
+
+  /// `voiceInput` — speech captured from the microphone.
+  speech,
 }
 
 /// What a host reports back for a payment.
@@ -198,10 +205,16 @@ class NotificationRequest {
     required this.body,
     this.icon,
     this.severity,
+    this.host,
   });
 
   final String title;
   final String body;
+
+  /// What the document's action is and where it came from: the declaration
+  /// in effect, the origin, the page and the surface. A host that limits or
+  /// asks before posting weighs this.
+  final HostRequest? host;
 
   /// The icon name the document gave, if any. A host that cannot draw it
   /// uses its own.
@@ -377,10 +390,32 @@ class RuntimeCapabilities {
     this.pdfBuilder,
     this.mapBuilder,
     this.lottieBuilder,
+    this.riveBuilder,
+    this.fileDrop,
+    this.imageCrop,
+    this.orientationLock,
     this.payment,
     this.location,
     this.notification,
     this.mediaSupportsVideo = false,
+    this.files,
+    this.http,
+    this.sockets,
+    this.clipboard,
+    this.deviceFacts,
+    this.processes,
+    this.storage,
+    this.links,
+    this.fetch,
+    this.connectivity,
+    this.resources,
+    this.permissions,
+    this.confirm,
+    this.failures,
+    this.words,
+    this.speech,
+    this.clientActions = const {},
+    this.clientChannels = const {},
   });
 
   /// A runtime with no platform powers wired. Conformant: it declares nothing
@@ -394,6 +429,20 @@ class RuntimeCapabilities {
   final SurfaceBuilder? mapBuilder;
   final SurfaceBuilder? lottieBuilder;
 
+  /// Plays a `rive` file. The properties carry their values of the moment,
+  /// `inputs` included.
+  final SurfaceBuilder? riveBuilder;
+
+  /// Files dropped onto a `fileInput`. Absent, its button is the way in.
+  final FileDropPort? fileDrop;
+
+  /// The crop step of a `fileInput` with `crop: true`.
+  final ImageCropPort? imageCrop;
+
+  /// Holds the screen the way a page asks (`lockOrientation`). Absent, the
+  /// orientation is left as it is.
+  final OrientationLockPort? orientationLock;
+
   /// Takes payment. A tier that wires none still renders documents;
   /// every `payment` action reports `PAYMENT_UNAVAILABLE` through `onError`.
   final PaymentPort? payment;
@@ -405,6 +454,133 @@ class RuntimeCapabilities {
   /// Posts notifications outside the app. Absent means
   /// `client.notification` answers `UNSUPPORTED`.
   final NotificationPort? notification;
+
+  // Host parts (MCP UI DSL 06 §6.6.3). Each is optional; an action no part
+  // takes fails with `UNSUPPORTED` through `onError`.
+
+  /// File bytes, the file choosers and file watching.
+  final FilePort? files;
+
+  /// HTTP exchanges for `client.httpRequest` and the `http` action.
+  final HttpPort? http;
+
+  /// Sockets for `client.websocket`.
+  final SocketPort? sockets;
+
+  final ClipboardPort? clipboard;
+
+  /// Device facts and metrics.
+  final DeviceFactsPort? deviceFacts;
+
+  /// Commands for `client.exec`.
+  final ProcessPort? processes;
+
+  /// Kept values for `client.storage` and cached definitions.
+  final StoragePort? storage;
+
+  /// Outbound links for `openUrl`.
+  final LinkPort? links;
+
+  /// Bytes of what the runtime draws. Absent, the runtime loads them itself.
+  final FetchPort? fetch;
+
+  /// Device connectivity. Absent, the runtime reports its MCP connection only.
+  final ConnectivityPort? connectivity;
+
+  /// The MCP resources a document declares (03 §3.5.6).
+  final ResourcePort? resources;
+
+  /// Permission status, revocation, requests and the page-opened notice.
+  final PermissionPort? permissions;
+
+  /// Confirmation of an action the document marked.
+  final ConfirmPort? confirm;
+
+  /// Receives every failure.
+  final FailureSink? failures;
+
+  /// Words the document did not supply.
+  final WordsPort? words;
+
+  /// Speech capture for `voiceInput`.
+  final SpeechPort? speech;
+
+  /// Actions the host takes whole, by canonical type.
+  final Map<String, ClientActionTaker> clientActions;
+
+  /// Channels the host takes whole, by channel type.
+  final Map<String, ClientChannelTaker> clientChannels;
+
+  /// A copy with the given members replaced, so a layer between the
+  /// application and the runtime can add its parts to what it was handed.
+  RuntimeCapabilities copyWith({
+    SoundPort? sound,
+    MediaPort? media,
+    SurfaceBuilder? webViewBuilder,
+    SurfaceBuilder? pdfBuilder,
+    SurfaceBuilder? mapBuilder,
+    SurfaceBuilder? lottieBuilder,
+    SurfaceBuilder? riveBuilder,
+    FileDropPort? fileDrop,
+    ImageCropPort? imageCrop,
+    OrientationLockPort? orientationLock,
+    PaymentPort? payment,
+    LocationPort? location,
+    NotificationPort? notification,
+    bool? mediaSupportsVideo,
+    FilePort? files,
+    HttpPort? http,
+    SocketPort? sockets,
+    ClipboardPort? clipboard,
+    DeviceFactsPort? deviceFacts,
+    ProcessPort? processes,
+    StoragePort? storage,
+    LinkPort? links,
+    FetchPort? fetch,
+    ConnectivityPort? connectivity,
+    ResourcePort? resources,
+    PermissionPort? permissions,
+    ConfirmPort? confirm,
+    FailureSink? failures,
+    WordsPort? words,
+    SpeechPort? speech,
+    Map<String, ClientActionTaker>? clientActions,
+    Map<String, ClientChannelTaker>? clientChannels,
+  }) =>
+      RuntimeCapabilities(
+        sound: sound ?? this.sound,
+        media: media ?? this.media,
+        webViewBuilder: webViewBuilder ?? this.webViewBuilder,
+        pdfBuilder: pdfBuilder ?? this.pdfBuilder,
+        mapBuilder: mapBuilder ?? this.mapBuilder,
+        lottieBuilder: lottieBuilder ?? this.lottieBuilder,
+        riveBuilder: riveBuilder ?? this.riveBuilder,
+        fileDrop: fileDrop ?? this.fileDrop,
+        imageCrop: imageCrop ?? this.imageCrop,
+        orientationLock: orientationLock ?? this.orientationLock,
+        payment: payment ?? this.payment,
+        location: location ?? this.location,
+        notification: notification ?? this.notification,
+        mediaSupportsVideo: mediaSupportsVideo ?? this.mediaSupportsVideo,
+        files: files ?? this.files,
+        http: http ?? this.http,
+        sockets: sockets ?? this.sockets,
+        clipboard: clipboard ?? this.clipboard,
+        deviceFacts: deviceFacts ?? this.deviceFacts,
+        processes: processes ?? this.processes,
+        storage: storage ?? this.storage,
+        links: links ?? this.links,
+        fetch: fetch ?? this.fetch,
+        connectivity: connectivity ?? this.connectivity,
+        resources: resources ?? this.resources,
+        permissions: permissions ?? this.permissions,
+        confirm: confirm ?? this.confirm,
+        failures: failures ?? this.failures,
+        words: words ?? this.words,
+        speech: speech ?? this.speech,
+        clientActions: clientActions ?? this.clientActions,
+        clientChannels: clientChannels ?? this.clientChannels,
+      );
 
   /// Whether [media] decodes video as well as audio. Separate because the
   /// common embedded case is audio-only, and a video widget must be able to
@@ -419,9 +595,11 @@ class RuntimeCapabilities {
         if (pdfBuilder != null) RuntimeCapability.pdf,
         if (mapBuilder != null) RuntimeCapability.map,
         if (lottieBuilder != null) RuntimeCapability.lottie,
+        if (riveBuilder != null) RuntimeCapability.rive,
         if (payment != null) RuntimeCapability.payment,
         if (location != null) RuntimeCapability.location,
         if (notification != null) RuntimeCapability.notification,
+        if (speech != null) RuntimeCapability.speech,
       };
 
   bool supports(RuntimeCapability capability) => declared.contains(capability);

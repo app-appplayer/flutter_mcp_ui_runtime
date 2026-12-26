@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../../assets/asset_ref.dart';
 import '../../assets/asset_resolver.dart';
 import '../../renderer/render_context.dart';
+import '../../host/host_parts.dart';
+import '../capability_absent.dart';
 import '../widget_factory.dart';
 
 /// Factory for Image widgets
@@ -19,7 +21,7 @@ class ImageWidgetFactory extends WidgetFactory {
     final width = dimensionOf(properties['width'], context);
     final height = dimensionOf(properties['height'], context);
     final fit = _parseBoxFit(readEnum(properties['fit'], context));
-    final alignment = _parseAlignment(properties['alignment']);
+    final alignment = alignmentOf(properties['alignment'], context) ?? Alignment.center;
     final placeholder = stringOf(properties['placeholder'], context);
     final errorWidget = stringOf(properties['errorWidget'], context);
     final fallback = properties['fallback'] as Map<String, dynamic>?;
@@ -38,20 +40,36 @@ class ImageWidgetFactory extends WidgetFactory {
       return _buildPlaceholder(placeholder, w, h);
     }
 
+    // What stands in the picture's place, with the failure told to the host.
+    Widget failed(String source, Object? error, Widget inPlace) => ToldFailure(
+          key: ValueKey('image-failure:$source'),
+          message: 'The image "${_named(source)}" could not be shown'
+              '${error == null ? '' : ': $error'}',
+          code: error == null
+              ? HostErrorCodes.unsupported
+              : HostErrorCodes.failed,
+          action: 'image',
+          handledByDocument:
+              fallback != null || fallbackUrl != null || errorWidget != null,
+          error: error,
+          renderContext: context,
+          child: inPlace,
+        );
+
     // Build error/fallback widget
     Widget buildFallbackWidget(double? w, double? h) {
       if (fallback != null) {
         return context.renderer.renderWidget(fallback, context);
       }
       if (fallbackUrl != null && fallbackUrl.isNotEmpty) {
-        return Image.network(
-          fallbackUrl,
+        return Image(
+          image: context.imageAt(fallbackUrl) ?? NetworkImage(fallbackUrl),
           width: w,
           height: h,
           fit: fit,
           alignment: alignment,
           errorBuilder: (ctx, err, st) =>
-              _buildErrorWidget(errorWidget, w, h),
+              failed(fallbackUrl, err, _buildErrorWidget(errorWidget, w, h)),
         );
       }
       if (fallbackBehavior == 'hide') {
@@ -77,6 +95,8 @@ class ImageWidgetFactory extends WidgetFactory {
         fit: fit,
         alignment: alignment,
         loadingBuilder: () => buildLoadingWidget(width, height),
+        errorBuilder: (error) =>
+            failed(src, error, buildFallbackWidget(width, height)),
       );
       if (vector != null) {
         return applyCommonWrappers(vector, properties, context);
@@ -91,6 +111,8 @@ class ImageWidgetFactory extends WidgetFactory {
       // declared fallback rather than rendering an implementation
       // detail where the author asked for a picture.
       image = buildFallbackWidget(width, height);
+      // An empty source names no picture: a binding not loaded yet.
+      if (src.isNotEmpty) image = failed(src, null, image);
     } else {
       image = Image(
         image: provider,
@@ -105,13 +127,17 @@ class ImageWidgetFactory extends WidgetFactory {
           return buildLoadingWidget(width, height);
         },
         errorBuilder: (context, error, stackTrace) {
-          return buildFallbackWidget(width, height);
+          return failed(src, error, buildFallbackWidget(width, height));
         },
       );
     }
 
     return applyCommonWrappers(image, properties, context);
   }
+
+  /// A source as a message names it: inline bytes are not repeated in it.
+  static String _named(String source) =>
+      source.length <= 200 ? source : '${source.substring(0, 60)}…';
 
   Widget _buildPlaceholder(String? text, double? width, double? height) {
     return Builder(builder: (ctx) {
@@ -139,14 +165,22 @@ class ImageWidgetFactory extends WidgetFactory {
         height: height,
         color: cs.errorContainer,
         child: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.error, color: cs.error),
-              if (text != null)
-                Text(text,
-                    style: TextStyle(color: cs.onErrorContainer, fontSize: 12)),
-            ],
+          // A picture may be smaller than the mark that stands for it.
+          child: SingleChildScrollView(
+            physics: const NeverScrollableScrollPhysics(),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Icon(Icons.error, color: cs.error),
+                ),
+                if (text != null)
+                  Text(text,
+                      style:
+                          TextStyle(color: cs.onErrorContainer, fontSize: 12)),
+              ],
+            ),
           ),
         ),
       );
@@ -174,28 +208,4 @@ class ImageWidgetFactory extends WidgetFactory {
     }
   }
 
-  AlignmentGeometry _parseAlignment(String? value) {
-    switch (value) {
-      case 'topLeft':
-        return Alignment.topLeft;
-      case 'topCenter':
-        return Alignment.topCenter;
-      case 'topRight':
-        return Alignment.topRight;
-      case 'centerLeft':
-        return Alignment.centerLeft;
-      case 'center':
-        return Alignment.center;
-      case 'centerRight':
-        return Alignment.centerRight;
-      case 'bottomLeft':
-        return Alignment.bottomLeft;
-      case 'bottomCenter':
-        return Alignment.bottomCenter;
-      case 'bottomRight':
-        return Alignment.bottomRight;
-      default:
-        return Alignment.center;
-    }
-  }
 }

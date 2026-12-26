@@ -63,8 +63,8 @@ void main() {
       final g = dec.gradient as LinearGradient;
       expect(g.colors, equals(const [Color(0xFFFF0000), Color(0xFF0000FF)]));
       expect(g.stops, equals(const [0.2, 0.8]));
-      expect(g.begin, equals(Alignment.topLeft));
-      expect(g.end, equals(Alignment.bottomRight));
+      expect(g.begin, equals(AlignmentDirectional.topStart));
+      expect(g.end, equals(AlignmentDirectional.bottomEnd));
       expect(g.tileMode, equals(TileMode.mirror));
     });
 

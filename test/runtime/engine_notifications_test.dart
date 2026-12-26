@@ -98,16 +98,59 @@ void main() {
               'the badge say nothing arrived');
     });
 
-    test('text that will not parse leaves the binding alone', () async {
+    test('text the server names JSON that will not parse leaves the binding '
+        'alone', () async {
       engine.registerResourceSubscription('ui://rows', 'rows');
       engine.stateManager.set('rows', <dynamic>[1]);
 
+      for (final type in ['application/json', 'application/vnd.rows+json']) {
+        await engine.handleMCPNotification(<String, dynamic>{
+          'uri': 'ui://rows',
+          'content': <String, dynamic>{'text': 'not json', 'mimeType': type},
+        });
+        expect(engine.stateManager.get('rows'), <dynamic>[1],
+            reason: 'a broken payload must not replace a structure the '
+                'document reads fields of');
+      }
+    });
+
+    test('text that is not JSON is stored as the text it is', () async {
+      engine.registerResourceSubscription('ui://note', 'note');
+
+      await engine.handleMCPNotification(<String, dynamic>{
+        'uri': 'ui://note',
+        'content': <String, dynamic>{'text': 'running'},
+      });
+      expect(engine.stateManager.get('note'), 'running');
+
+      await engine.handleMCPNotification(<String, dynamic>{
+        'uri': 'ui://note',
+        'content': <String, dynamic>{
+          'text': 'plain words',
+          'mimeType': 'text/plain; charset=utf-8',
+        },
+      });
+      expect(engine.stateManager.get('note'), 'plain words');
+
+      await engine.handleMCPNotification(
+        <String, dynamic>{'uri': 'ui://note'},
+        resourceReader: (uri) async => 'read words',
+      );
+      expect(engine.stateManager.get('note'), 'read words');
+    });
+
+    test('text that parses as JSON is its value whatever type is named',
+        () async {
+      engine.registerResourceSubscription('ui://rows', 'rows');
+
       await engine.handleMCPNotification(<String, dynamic>{
         'uri': 'ui://rows',
-        'content': <String, dynamic>{'text': 'not json'},
+        'content': <String, dynamic>{
+          'text': '{"n":1}',
+          'mimeType': 'text/plain',
+        },
       });
-
-      expect(engine.stateManager.get('rows'), <dynamic>[1]);
+      expect(engine.stateManager.get('rows'), <String, dynamic>{'n': 1});
     });
 
     test('content with no text wrapper is stored as it arrived', () async {
@@ -135,6 +178,27 @@ void main() {
       expect(engine.stateManager.get('photo'),
           <String, dynamic>{'blob': blob, 'mimeType': 'image/png'},
           reason: 'a document hands the image on as the server sent it');
+    });
+
+    test('a 1.5 document: a change writes the payload and no other name',
+        () async {
+      final own = RuntimeEngine(enableDebugMode: true);
+      await own.initialize(definition: <String, dynamic>{
+        'type': 'page',
+        'version': '1.5',
+        'content': <String, dynamic>{'type': 'text', 'content': 'root'},
+      });
+      own.registerResourceSubscription('ui://rows', 'rows');
+      own.stateManager.set('notificationCount', 2);
+
+      await own.handleMCPNotification(
+        <String, dynamic>{'uri': 'ui://rows'},
+        resourceReader: (uri) async => jsonEncode(<String, dynamic>{'n': 1}),
+      );
+
+      expect(own.stateManager.get('rows'), <String, dynamic>{'n': 1});
+      expect(own.stateManager.get('notificationCount'), 2);
+      await own.destroy();
     });
 
     test('the standard form reads the resource through the host', () async {

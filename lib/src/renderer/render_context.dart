@@ -3,10 +3,21 @@ import 'renderer.dart';
 import '../assets/asset_ref.dart';
 import '../assets/asset_resolver.dart';
 import '../capabilities/media_registry.dart';
+import '../resources/resource_set.dart';
 import '../capabilities/runtime_capabilities.dart';
 import '../binding/binding_engine.dart';
+import '../animations/animation_service.dart';
+import '../routing/route_manager.dart';
 import '../actions/action_handler.dart';
+import '../channels/channel_manager.dart' show ChannelManager;
+import '../events/event_tree.dart';
 import '../form_factor/form_factor.dart';
+import '../host/document_scope.dart';
+import '../host/failure_reporter.dart';
+import '../host/host_gate.dart';
+import '../host/live_runs.dart';
+import '../events/page_events.dart' show PageEventScope;
+import '../routing/page_state_scope.dart' show MCPPageWidget;
 import '../state/state_manager.dart';
 import '../theme/theme_manager.dart';
 import '../i18n/i18n_manager.dart';
@@ -16,7 +27,17 @@ import '../utils/mcp_logger.dart';
 class RenderContext {
   static final MCPLogger _logger = MCPLogger('RenderContext');
   final Renderer renderer;
-  final StateManager stateManager;
+
+  /// The state of the document this context draws.
+  final StateManager _state;
+
+  /// The state read and written here: the page's own where the page this
+  /// context is in has one (01 §1.6.1), else the document's.
+  StateManager get stateManager {
+    final page = _documentScope?.state;
+    return page != null && identical(page.application, _state) ? page : _state;
+  }
+
   final BindingEngine bindingEngine;
   final ActionHandler actionHandler;
   final ThemeManager themeManager;
@@ -41,7 +62,7 @@ class RenderContext {
 
   RenderContext({
     required this.renderer,
-    required this.stateManager,
+    required StateManager stateManager,
     required this.bindingEngine,
     required this.actionHandler,
     required this.themeManager,
@@ -53,7 +74,8 @@ class RenderContext {
     this.resourceHandler,
     Map<String, dynamic>? localVariables,
     List<String>? idPath,
-  })  : i18nManager = i18nManager ?? I18nManager.instance,
+  })  : _state = stateManager,
+        i18nManager = i18nManager ?? I18nManager.instance,
         localVariables = localVariables ?? {},
         _idPath = idPath ?? [];
 
@@ -80,7 +102,7 @@ class RenderContext {
 
     return RenderContext(
       renderer: renderer,
-      stateManager: stateManager,
+      stateManager: _state,
       bindingEngine: bindingEngine,
       actionHandler: actionHandler,
       themeManager: themeManager,
@@ -94,9 +116,41 @@ class RenderContext {
       idPath: childPath,
     )
       ..definitionResolver = _definitionResolver
-      ..origin = origin
+      .._documentScope = _documentScope
+      .._eventNode = _eventNode
+      .._group = _group
       ..embedPath = embedPath;
   }
+
+  /// The widget this context draws, or draws the inside of, as events see it.
+  /// Of a page's own content, the page.
+  EventNode? get eventNode {
+    if (_eventNode != null) return _eventNode;
+    final context = liveBuildContext;
+    final page = context == null ? null : PageEventScope.nodeOf(context);
+    // An embedded definition inside the page is a document of its own.
+    return page != null &&
+            identical(page.context.stateManager.application,
+                stateManager.application)
+        ? page
+        : null;
+  }
+
+  EventNode? _eventNode;
+
+  LiveRun? _group;
+
+  /// The group of actions under way that what runs here is part of
+  /// (04 §4.15); null outside one, and once it is over.
+  LiveRun? get actionGroup => (_group?.isLive ?? false) ? _group : null;
+
+  /// The same context for the actions of [group].
+  RenderContext withActionGroup(LiveRun group) =>
+      _copy(buildContext, _documentScope).._group = group;
+
+  /// The same context drawing [node]; null begins a path of its own.
+  RenderContext withEventNode(EventNode? node) =>
+      _copy(buildContext, _documentScope).._eventNode = node;
 
   /// Resolves a qualified `DefinitionSource` for the `view` widget
   /// (Composition Profile). Registered by the host via
@@ -130,21 +184,45 @@ class RenderContext {
   Future<Map<String, dynamic>> Function(
       String ref, Map<String, dynamic> origin)? _definitionResolver;
 
-  /// The MCP origin this subtree runs against.
+  /// Whose subtree this is: what every request made in it carries.
   ///
-  /// Set when a `view` resolves a source that names an origin, and inherited by
-  /// every descendant context. Null means the app's own origin.
+  /// The scope of the embedded definition where it is in one, and inherited
+  /// by every descendant context; else that of the page around
+  /// [buildContext]; else the application's.
+  DocumentScope get documentScope {
+    final own = _documentScope;
+    if (own != null) return own;
+    final context = liveBuildContext;
+    return (context == null ? null : MCPPageWidget.scopeOf(context)) ??
+        actionHandler.documentScope;
+  }
+
+  set documentScope(DocumentScope scope) => _documentScope = scope;
+
+  DocumentScope? _documentScope;
+
+  /// The MCP origin this subtree runs against; null for the app's own.
   ///
-  /// Deliberately NOT read from the renderer: a resolver is a host capability
+  /// Deliberately not read from the renderer: a resolver is a host capability
   /// that belongs to the whole tree, but an origin scopes a *subtree*. Reading
   /// it through would put one device's identity on its siblings.
-  Map<String, dynamic>? origin;
+  Map<String, dynamic>? get origin => documentScope.origin;
+
+  /// Makes this subtree one of [origin]'s, which declares nothing.
+  set origin(Map<String, dynamic>? origin) =>
+      _documentScope = origin == null ? null : documentScope.embed(origin: origin);
 
   /// The embedded sources this subtree sits inside, outermost first — one
   /// entry per `view` level (06 §6.11.4). Its length is the embedding depth;
   /// an entry naming an origin and uri is what a cycle is checked against.
   /// Inherited by every descendant context, like [origin].
   List<String> embedPath = const <String>[];
+
+  /// The channels of the document this subtree belongs to.
+  ChannelManager? get channels => documentScope.channels;
+
+  /// The declared resources this subtree reads (03 §3.5.6).
+  ResourceSet? get resources => documentScope.resources;
 
   /// Calls [tool] against the origin this subtree is scoped to.
   ///
@@ -230,7 +308,7 @@ class RenderContext {
       idPath: List<String>.from(_idPath),
     );
     embedded.definitionResolver = definitionResolver;
-    embedded.origin = origin;
+    embedded._documentScope = documentScope;
     embedded.embedPath = [...embedPath, embedKey];
     return embedded;
   }
@@ -248,11 +326,19 @@ class RenderContext {
 
   /// The same context drawn at [context] — same state, scope, variables and
   /// origin, only the element it reads the tree through is replaced.
-  RenderContext withBuildContext(BuildContext context) {
-    if (identical(context, buildContext)) return this;
+  RenderContext withBuildContext(BuildContext context) =>
+      identical(context, buildContext)
+          ? this
+          : _copy(context, _documentScope);
+
+  /// The same context in [scope], for what runs after its element is gone:
+  /// [documentScope] is then no longer found through the tree.
+  RenderContext withScope(DocumentScope scope) => _copy(buildContext, scope);
+
+  RenderContext _copy(BuildContext? context, DocumentScope? scope) {
     return RenderContext(
       renderer: renderer,
-      stateManager: stateManager,
+      stateManager: _state,
       bindingEngine: bindingEngine,
       actionHandler: actionHandler,
       themeManager: themeManager,
@@ -266,7 +352,9 @@ class RenderContext {
       idPath: _idPath,
     )
       ..definitionResolver = _definitionResolver
-      ..origin = origin
+      .._documentScope = scope
+      .._eventNode = _eventNode
+      .._group = _group
       ..embedPath = embedPath;
   }
 
@@ -274,6 +362,17 @@ class RenderContext {
   String? get formFactorName {
     final ctx = liveBuildContext;
     return ctx == null ? null : FormFactor.of(ctx).name;
+  }
+
+  /// Whether the device has no network. What reads it while it is drawn is
+  /// drawn again when that changes.
+  bool get isOffline =>
+      resolve<dynamic>('{{runtime.networkStatus}}') == 'offline';
+
+  /// `portrait` or `landscape` (14 §14.4), or null with no live context.
+  String? get orientationName {
+    final ctx = liveBuildContext;
+    return ctx == null ? null : MediaQuery.maybeOrientationOf(ctx)?.name;
   }
 
   /// Generate a unique ID for the current context
@@ -357,29 +456,10 @@ class RenderContext {
       // Page-local state (stored in localVariables)
       final localPath = path.substring(6);
       return localVariables[localPath] as T?;
-    } else if (path.startsWith('app.')) {
-      // Global application state
-      final globalPath = path.substring(4);
-      final result = stateManager.get<T>(globalPath);
-      _logger.debug('getState app.$globalPath: $result');
-      return result;
-    } else if (path.startsWith('page.') || path.startsWith('state.')) {
-      // `page.` is the EXPLICIT ALIAS of the bare resolution
-      // target (v1.0), and `state.` is its synonym in the prefix catalogue;
-      // `{{state.isActive ? 1.0 : 0.3}}` is a documented example of it.
-      // Neither branch existed, so the store was asked for a key literally
-      // called `page.count`, and every document written in the explicit form
-      // read null — the widget then drew its default and said nothing.
-      final scopedPath = path.substring(path.indexOf('.') + 1);
-      final result = stateManager.get<T>(scopedPath);
-      _logger.debug('getState $path: $result');
-      return result;
-    } else {
-      // No prefix - default to global state for backward compatibility
-      final result = stateManager.get<T>(path);
-      _logger.debug('getState path: $path, result: $result');
-      return result;
     }
+    // `app.`, `page.` and `state.` name their scope; a bare name is the
+    // first scope that holds it (03 §3.4).
+    return stateManager.read<T>(path);
   }
 
   /// Set a value in state (handles local.* and app.* prefixes per v1.0 spec).
@@ -395,20 +475,8 @@ class RenderContext {
       final localPath = path.substring(6);
       localVariables[localPath] = value;
       _logger.debug('setState local.$localPath: $value');
-    } else if (path.startsWith('app.')) {
-      // Global application state
-      final globalPath = path.substring(4);
-      stateManager.set(globalPath, value, source: source);
-      _logger.debug('setState app.$globalPath: $value');
-    } else if (path.startsWith('page.') || path.startsWith('state.')) {
-      // Read-write, and the same target as the bare form.
-      final scopedPath = path.substring(path.indexOf('.') + 1);
-      stateManager.set(scopedPath, value, source: source);
-      _logger.debug('setState $path: $value');
     } else {
-      // No prefix - default to global state for backward compatibility
-      stateManager.set(path, value, source: source);
-      _logger.debug('setState path: $path, value: $value');
+      stateManager.write(path, value, source: source);
     }
   }
 
@@ -638,13 +706,23 @@ class RenderContext {
     // this member would throw NoSuchMethodError from inside a build — the
     // widget then vanishes from the tree instead of rendering. Fail soft to
     // the builtin set, which is the honest answer for a host that wired none.
+    var resolver = AssetResolver.builtin;
     try {
       final fromEngine = engine?.assetResolver;
-      if (fromEngine is AssetResolver) return fromEngine;
+      if (fromEngine is AssetResolver) resolver = fromEngine;
     } catch (_) {
       // Host exposes no resolver — builtin forms only.
     }
-    return AssetResolver.builtin;
+    // Where the host supplies a fetch part, `http(s)` assets go through it.
+    return resolver.withFetch(capabilities.fetch,
+        serverId: actionHandler.serverId);
+  }
+
+  /// An image at [url] — an `http(s)` address or any other asset form —
+  /// through [assetResolver]; null where it cannot be resolved.
+  ImageProvider? imageAt(String url) {
+    final ref = AssetRef.parse(url);
+    return ref == null ? null : assetResolver.imageProviderFor(ref);
   }
 
   /// Behaviours the host wired. Same shape as [assetResolver]:
@@ -658,7 +736,78 @@ class RenderContext {
     } catch (_) {
       // Host predates this seam.
     }
-    return RuntimeCapabilities.none;
+    // With no engine, what the action handler was given stands.
+    return actionHandler.capabilitiesSource();
+  }
+
+  /// The way from this subtree to the host's parts.
+  HostGate get hostGate =>
+      HostGate(() => capabilities, actionHandler.runs);
+
+  /// A word the document did not supply (spec 12 §12.11): [property] — the
+  /// widget property naming the string — where the document gave one, else
+  /// the host's words part asked by [key] and the active locale, else the
+  /// empty string. The runtime carries no words of its own.
+  String word(String key, {Object? property}) {
+    if (property != null) {
+      final given = resolve<dynamic>(property)?.toString();
+      if (given != null && given.isNotEmpty) return given;
+    }
+    final words = capabilities.words;
+    if (words == null) return '';
+    return words.word(key, i18nManager.wordsLocale) ?? '';
+  }
+
+  /// [word], or null where there is none: for a tooltip or a semantic label,
+  /// which is left off rather than set empty.
+  String? wordOrNull(String key, {Object? property}) {
+    final found = word(key, property: property);
+    return found.isEmpty ? null : found;
+  }
+
+  /// Reports a failure to the host (spec 06 §6.6): every failure goes to the
+  /// host whether or not the document handled it. With no failure part
+  /// nothing happens; the runtime shows nothing either way.
+  void reportFailure(
+    String message, {
+    String? code,
+    String? action,
+    bool handledByDocument = false,
+    Object? error,
+    StackTrace? stackTrace,
+  }) {
+    FailureReporter(() => capabilities).report(
+      documentScope,
+      message,
+      code: code,
+      action: action,
+      handledByDocument: handledByDocument,
+      error: error,
+      stackTrace: stackTrace,
+    );
+  }
+
+  /// What the `animation` action reaches the widgets on screen through; null
+  /// where no engine draws them.
+  AnimationService? get animations {
+    try {
+      final fromEngine = engine?.animationService;
+      if (fromEngine is AnimationService) return fromEngine;
+    } catch (_) {
+      // An engine from outside this package keeps none.
+    }
+    return null;
+  }
+
+  /// The declared routes of the application; null outside one.
+  RouteManager? get routes {
+    try {
+      final fromEngine = engine?.routeManager;
+      if (fromEngine is RouteManager) return fromEngine;
+    } catch (_) {
+      // An engine from outside this package keeps none.
+    }
+    return null;
   }
 
   /// Mounted media players. Same read path as [capabilities].

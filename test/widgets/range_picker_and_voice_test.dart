@@ -7,8 +7,8 @@
 // tokens, the two state paths and the `onChange` payload are all downstream of
 // the dialog returning, and nothing before that point proves any of them.
 //
-// `voiceInput` is a Client Profile widget with no native capture. Under the VM
-// `speechSupported` is false, so the reachable behaviour is the refusal: the
+// `voiceInput` is a Client Profile widget whose capture is the host's. With
+// no speech part the reachable behaviour is the refusal: the
 // control must say it cannot run rather than render a microphone that does
 // nothing. The listening state (waveform, stop button, transcript) belongs to
 // the web branch and cannot be reached from a VM test — noted here rather than
@@ -24,17 +24,24 @@ import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
 import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_mcp_ui_runtime/src/capabilities/runtime_capabilities.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 void main() {
   late StateManager stateManager;
   late RenderContext context;
 
+  // The host parts the widgets read; none unless a test installs them
+  // (spec 12 §12.11: the words are the host's).
+  RuntimeCapabilities parts = RuntimeCapabilities.none;
+
   setUp(() {
+    parts = RuntimeCapabilities.none;
     stateManager = StateManager()..initialize(<String, dynamic>{});
     final registry = WidgetRegistry();
     DefaultWidgets.registerAll(registry);
     final bindingEngine = BindingEngine();
-    final actionHandler = ActionHandler();
+    final actionHandler = ActionHandler()..capabilitiesSource = () => parts;
     context = RenderContext(
       renderer: Renderer(
         widgetRegistry: registry,
@@ -253,7 +260,7 @@ void main() {
       await tester.tap(find.byIcon(Icons.mic));
       await tester.pumpAndSettle();
 
-      expect(stateManager.get<String>('problem'), contains('not available'),
+      expect(stateManager.get<String>('problem'), contains('no part'),
           reason: '§6.13 — a control that renders and silently does nothing is '
               'the failure this widget exists to avoid');
       expect(find.byIcon(Icons.mic), findsOneWidget,
@@ -316,6 +323,7 @@ void main() {
     });
 
     testWidgets('the tooltip names the action', (tester) async {
+      parts = BuiltInHostParts.all();
       await pump(tester, {'type': 'voiceInput'});
 
       expect(
@@ -323,10 +331,17 @@ void main() {
           'Start voice input');
     });
 
+    testWidgets('with no words part the control has no tooltip',
+        (tester) async {
+      await pump(tester, {'type': 'voiceInput'});
+
+      expect(tester.widget<IconButton>(find.byType(IconButton)).tooltip, isNull);
+    });
+
     testWidgets('the declared options survive to the widget', (tester) async {
       // Language, continuous capture, interim results and the duration
-      // ceiling only take effect once capture starts, which this platform
-      // cannot do. What is checkable here is that they are accepted and the
+      // ceiling only take effect once capture starts, which no host part
+      // here does. What is checkable here is that they are accepted and the
       // control still builds — a widget that threw on `maxDuration` would
       // take the page with it.
       await pump(tester, {

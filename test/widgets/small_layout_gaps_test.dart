@@ -19,11 +19,21 @@ import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/templates/template_registry.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/widgets/layout/use_template_factory.dart';
+import 'package:flutter_mcp_ui_runtime/src/capabilities/runtime_capabilities.dart';
+import 'package:flutter_mcp_ui_runtime/src/host/host_parts.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+class _Failures implements FailureSink {
+  final List<HostFailure> seen = <HostFailure>[];
+
+  @override
+  void report(HostFailure failure) => seen.add(failure);
+}
 
 void main() {
   late StateManager stateManager;
   late RenderContext context;
+  late ActionHandler actionHandler;
   late WidgetRegistry registry;
   late TemplateRegistry templates;
 
@@ -34,7 +44,7 @@ void main() {
     templates = TemplateRegistry();
     registry.register('use', UseTemplateFactory(templateRegistry: templates));
     final bindingEngine = BindingEngine();
-    final actionHandler = ActionHandler();
+    actionHandler = ActionHandler();
     context = RenderContext(
       renderer: Renderer(
         widgetRegistry: registry,
@@ -139,17 +149,23 @@ void main() {
       expect(find.text('plain'), findsOneWidget);
     });
 
-    testWidgets('a template nobody registered is reported on screen',
-        (tester) async {
+    testWidgets('a template nobody registered is reported to the host, and '
+        'draws nothing', (tester) async {
+      final failures = _Failures();
+      actionHandler.capabilitiesSource =
+          () => RuntimeCapabilities(failures: failures);
       await pump(tester, <String, dynamic>{
         'type': 'use',
         'template': 'nowhere',
       });
 
-      expect(find.textContaining('nowhere'), findsOneWidget,
+      expect(failures.seen.single.message, contains('nowhere'),
           reason: 'a `use` of a name that is not registered is an authoring '
-              'mistake; drawing nothing sends the author looking at the '
+              'mistake; saying nothing sends the author looking at the '
               'template instead of the name');
+      expect(failures.seen.single.action, 'use');
+      expect(find.byType(Text), findsNothing,
+          reason: '12 §12.11 — what the runtime could not do is not drawn');
     });
   });
 

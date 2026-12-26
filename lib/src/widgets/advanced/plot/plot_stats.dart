@@ -94,20 +94,46 @@ Map<String, Object?> plotSummaryEntry({
     };
 
 /// The assistive-technology text for a plot (§10.2.7).
+///
+/// [words] answers the words of spec 12 §12.11 by key (`plot.min`,
+/// `plot.max`, `plot.alarm`, `plot.stale`, `plot.steady`, `plot.rising`,
+/// `plot.falling`), empty where the host gives none. The runtime carries no
+/// word of its own: a number with no word is read alone, a bare status with
+/// no word is left out, and a series the document left unnamed is read by
+/// the host's word for `a11y.series`, or starts with its reading.
 String plotSemanticsText(String? title, List<Map<String, Object?>> series,
-    PlotNumberFormat format) {
+    PlotNumberFormat format, String Function(String key) words) {
+  String named(String key, String value) {
+    final word = words(key);
+    return word.isEmpty ? value : '$word $value';
+  }
+
   final parts = <String>[if (title != null && title.isNotEmpty) title];
   for (final s in series) {
     final unit = s['unit'] is String ? ' ${s['unit']}' : '';
     String n(Object? v) => v is double ? format.readout(v) : '—';
-    final b = StringBuffer('${s['label']}: ${n(s['last'])}$unit');
+    final given = s['label'];
+    final label = given is String && given.isNotEmpty
+        ? given
+        : words('a11y.series');
+    final reading = '${n(s['last'])}$unit';
+    final items = <String>[
+      label.isNotEmpty ? '$label: $reading' : reading,
+    ];
     if (s['min'] != null) {
-      b.write(', min ${n(s['min'])}, max ${n(s['max'])}');
+      items.add(named('plot.min', n(s['min'])));
+      items.add(named('plot.max', n(s['max'])));
     }
-    b.write(', ${s['trend']}');
-    if (s['level'] != 'normal') b.write(', alarm ${s['level']}');
-    if (s['stale'] == true) b.write(', stale');
-    parts.add(b.toString());
+    final trend = words('plot.${s['trend']}');
+    if (trend.isNotEmpty) items.add(trend);
+    if (s['level'] != 'normal') {
+      items.add(named('plot.alarm', '${s['level']}'));
+    }
+    if (s['stale'] == true) {
+      final stale = words('plot.stale');
+      if (stale.isNotEmpty) items.add(stale);
+    }
+    parts.add(items.join(', '));
   }
   return parts.join('. ');
 }

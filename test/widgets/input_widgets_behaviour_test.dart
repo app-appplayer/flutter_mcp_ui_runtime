@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_mcp_ui_runtime/src/actions/action_handler.dart';
 import 'package:flutter_mcp_ui_runtime/src/binding/binding_engine.dart';
+import 'package:flutter_mcp_ui_runtime/src/capabilities/runtime_capabilities.dart';
 import 'package:flutter_mcp_ui_runtime/src/renderer/render_context.dart';
 import 'package:flutter_mcp_ui_runtime/src/renderer/renderer.dart';
 import 'package:flutter_mcp_ui_runtime/src/runtime/default_widgets.dart';
@@ -18,10 +19,15 @@ import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
 import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 void main() {
   late StateManager stateManager;
   late RenderContext context;
+
+  // The host parts the context reads: the built-in English words, unless a
+  // test swaps in a host that supplies none.
+  late RuntimeCapabilities parts;
 
   setUp(() {
     stateManager = StateManager()..initialize(<String, dynamic>{});
@@ -29,6 +35,8 @@ void main() {
     DefaultWidgets.registerAll(registry);
     final bindingEngine = BindingEngine();
     final actionHandler = ActionHandler();
+    parts = BuiltInHostParts.all();
+    actionHandler.capabilitiesSource = () => parts;
     context = RenderContext(
       renderer: Renderer(
         widgetRegistry: registry,
@@ -305,7 +313,8 @@ void main() {
       await pump(tester, multi(extra: {'showChips': false}));
 
       expect(find.byType(Chip), findsNothing);
-      expect(find.text('2 selected'), findsOneWidget);
+      expect(find.text('2'), findsOneWidget,
+          reason: 'the count alone: the runtime adds no word to it');
     });
 
     testWidgets('an empty selection shows the placeholder', (tester) async {
@@ -349,6 +358,23 @@ void main() {
       await tester.tap(find.text('Clear'));
       await tester.pumpAndSettle();
       expect(stateManager.get('picked'), isEmpty);
+    });
+
+    testWidgets('with no words part selectAll has no words and still works',
+        (tester) async {
+      parts = RuntimeCapabilities.none;
+      await pump(tester, multi(extra: {'selectAll': true}));
+
+      await tester.tap(find.byType(InkWell).first);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Select all'), findsNothing);
+      expect(find.text('Clear'), findsNothing);
+      expect(find.byType(TextButton), findsNWidgets(2));
+
+      await tester.tap(find.byType(TextButton).first);
+      await tester.pumpAndSettle();
+      expect(stateManager.get('picked'), ['r', 'g', 'b']);
     });
 
     testWidgets('searchable narrows the option list', (tester) async {

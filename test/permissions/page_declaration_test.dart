@@ -13,6 +13,7 @@ import 'package:flutter_mcp_ui_runtime/src/core/constants/client_action_types.da
 import 'package:flutter_mcp_ui_runtime/src/models/ui_definition.dart';
 import 'package:flutter_mcp_ui_runtime/src/permissions/permission_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 Map<String, dynamic> _read(String label, String path, String binding) => {
       'type': 'button',
@@ -34,6 +35,14 @@ Map<String, dynamic> _read(String label, String path, String binding) => {
         },
       },
     };
+
+class _Heard implements FailureSink {
+  _Heard(this.seen);
+  final List<HostFailure> seen;
+
+  @override
+  void report(HostFailure failure) => seen.add(failure);
+}
 
 void main() {
   group('the declaration in effect on a page', () {
@@ -122,11 +131,14 @@ void main() {
       WidgetTester tester, {
       Map<String, dynamic>? applicationPermissions,
       Map<String, dynamic>? pagePermissions,
+      Map<String, dynamic>? pageLifecycle,
     }) async {
-      final runtime = MCPUIRuntime();
+      final runtime = MCPUIRuntime()
+        ..engine.capabilities = BuiltInHostParts.all();
       final home = <String, dynamic>{
         'type': 'page',
         if (pagePermissions != null) 'permissions': pagePermissions,
+        if (pageLifecycle != null) 'lifecycle': pageLifecycle,
         'content': {
           'type': 'linear',
           'direction': 'vertical',
@@ -168,9 +180,9 @@ void main() {
           ));
       runtime.setTrustLevel(TrustLevel.full);
       await tester.pumpWidget(MaterialApp(home: runtime.buildUI()));
-      for (var i = 0; i < 10; i++) {
+      for (var i = 0; i < 40; i++) {
         await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)));
+            () => Future<void>.delayed(const Duration(milliseconds: 5)));
         await tester.pump(const Duration(milliseconds: 16));
       }
       return runtime;
@@ -180,12 +192,110 @@ void main() {
     // real event loop runs, so the loop and the frames take turns.
     Future<void> tap(WidgetTester tester, String label) async {
       await tester.tap(find.text(label));
-      for (var i = 0; i < 10; i++) {
+      for (var i = 0; i < 40; i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+    }
+
+    testWidgets('its declaration admits what its lifecycle hooks do',
+        (tester) async {
+      Map<String, dynamic> readInto(String path, String binding) =>
+          Map<String, dynamic>.from(
+              _read('', path, binding)['onTap'] as Map<String, dynamic>);
+
+      final runtime = await pump(
+        tester,
+        pagePermissions: {
+          'file': {
+            'read': {
+              'paths': ['${tmp.path}/page'],
+            },
+          },
+        },
+        pageLifecycle: {
+          'onMount': readInto(onPage, 'mountedPage'),
+          'onReady': readInto(onApplication, 'mountedApplication'),
+        },
+      );
+
+      // The two hooks read one after the other; give both time to finish.
+      for (var i = 0; i < 40; i++) {
         await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 20)));
         await tester.pump(const Duration(milliseconds: 16));
       }
-    }
+      expect(runtime.stateManager.get('mountedPage'), 'from the page folder');
+      expect(runtime.stateManager.get('mountedApplication'),
+          'PERMISSION_DENIED');
+    });
+
+    testWidgets('an entry it does not read is reported to the host',
+        (tester) async {
+      final heard = <HostFailure>[];
+      final runtime = MCPUIRuntime()
+        ..engine.capabilities = BuiltInHostParts.all()
+            .copyWith(failures: _Heard(heard));
+      await tester.runAsync(() => runtime.initialize(
+            {
+              'type': 'application',
+              'title': 'Declarations',
+              'initialRoute': '/',
+              'permissions': {
+                'network': ['http'],
+              },
+              'routes': {'/': 'ui://pages/home'},
+            },
+            pageLoader: (String uri) async => {
+              'type': 'page',
+              'permissions': {
+                'file': {'read': true},
+              },
+              'content': {'type': 'text', 'value': 'home'},
+            },
+          ));
+      await tester.pumpWidget(MaterialApp(home: runtime.buildUI()));
+      for (var i = 0; i < 40; i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+
+      expect(find.text('home'), findsOneWidget);
+      final messages = heard
+          .where((f) => f.action == 'permissions.declaration')
+          .map((f) => f.message)
+          .toList();
+      expect(messages, [
+        startsWith('permissions.network: '),
+        startsWith('permissions.file.read: '),
+      ]);
+    });
+
+    testWidgets('a single page reports an unread entry once', (tester) async {
+      final heard = <HostFailure>[];
+      final runtime = MCPUIRuntime()
+        ..engine.capabilities = BuiltInHostParts.all()
+            .copyWith(failures: _Heard(heard));
+      await tester.runAsync(() => runtime.initialize({
+            'type': 'page',
+            'permissions': {
+              'network': ['http'],
+            },
+            'content': {'type': 'text', 'value': 'home'},
+          }));
+      await tester.pumpWidget(MaterialApp(home: runtime.buildUI()));
+      for (var i = 0; i < 5; i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+
+      expect(
+          heard.where((f) => f.action == 'permissions.declaration'),
+          hasLength(1));
+    });
 
     testWidgets('its declaration admits its actions', (tester) async {
       final runtime = await pump(tester, pagePermissions: {

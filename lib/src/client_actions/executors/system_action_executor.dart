@@ -1,162 +1,104 @@
-/// System action executor for MCP UI DSL v1.1
+/// System actions: device facts, the clipboard and notifications.
 ///
-/// Handles system info, clipboard, and notification operations.
+/// Each is performed by a host part ([DeviceFactsPort], [ClipboardPort],
+/// [NotificationPort]); this file holds parameters and result shapes.
 library system_action_executor;
 
-import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
-import 'package:device_info_plus/device_info_plus.dart';
+import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart'
+    show PermissionChecker;
 
 import '../../actions/action_result.dart';
 import '../../capabilities/runtime_capabilities.dart';
-import '../../platform/host_platform.dart';
+import '../../host/host_parts.dart';
 import '../../renderer/render_context.dart';
+import '../host_action.dart';
 
 /// Executes system-related client actions
 class SystemActionExecutor {
-  final DeviceInfoPlugin _deviceInfo = DeviceInfoPlugin();
+  /// The items an action asks for; null for all the host hands out.
+  static List<String>? itemsOf(Map<String, dynamic> action) {
+    final properties = action['properties'] ?? action['items'];
+    if (properties is! List || properties.isEmpty) return null;
+    return properties.map((item) => item.toString()).toList();
+  }
 
   /// Get system information
   Future<ActionResult> getSystemInfo(
     Map<String, dynamic> action,
-    RenderContext context,
-  ) async {
-    try {
-      final properties = action['properties'] as List<dynamic>?;
-      final info = <String, dynamic>{};
-
-      // Basic platform info
-      info['platform'] = _getPlatformName();
-      info['isWeb'] = HostPlatform.isWeb;
-
-      // Get detailed device info
-      if (!HostPlatform.isWeb) {
-        await _addDeviceInfo(info);
-      }
-
-      // Add locale info
-      info['locale'] = PlatformDispatcher.instance.locale.toString();
-      info['locales'] =
-          PlatformDispatcher.instance.locales.map((l) => l.toString()).toList();
-
-      // Filter properties if specified
-      if (properties != null && properties.isNotEmpty) {
-        final filtered = <String, dynamic>{};
-        for (final prop in properties) {
-          final key = prop.toString();
-          if (info.containsKey(key)) {
-            filtered[key] = info[key];
-          }
-        }
-        return ActionResult.success(data: filtered);
-      }
-
-      return ActionResult.success(data: info);
-    } catch (e) {
-      return ActionResult.error('Failed to get system info: $e');
-    }
-  }
+    DeviceFactsPort? facts,
+    HostAction host,
+  ) =>
+      host.through(facts, 'Failed to get system info', (facts, request) async {
+        final items = itemsOf(action);
+        final info = await facts.info(request, items);
+        if (items == null) return ActionResult.success(data: info);
+        return ActionResult.success(data: {
+          for (final item in items)
+            if (info.containsKey(item)) item: info[item],
+        });
+      });
 
   /// Read from clipboard
-  /// Supports text, html, and image formats via the 'format' parameter
   Future<ActionResult> clipboardRead(
     Map<String, dynamic> action,
-    RenderContext context,
-  ) async {
-    try {
-      final format = action['format'] as String? ?? 'text';
-
-      switch (format) {
-        case 'html':
-          // HTML clipboard access is platform-dependent
-          final data = await Clipboard.getData(Clipboard.kTextPlain);
-          return ActionResult.success(data: {
-            'text': data?.text,
-            'hasContent': data?.text != null,
-            'format': 'html',
-            'note':
-                'HTML clipboard read returns the text flavour; the HTML flavour is not read by this runtime',
-          });
-
-        case 'image':
-          // Image clipboard requires platform-specific implementation
-          // Reporting success for something not performed is the
-          // failure this rule exists to stop. `hasContent: false` reads as "the
-          // clipboard is empty", which is a different fact from "this runtime
-          // cannot look".
+    ClipboardPort? clipboard,
+    HostAction host,
+  ) =>
+      host.through(clipboard, 'Failed to read clipboard', (clipboard, request) async {
+        final format = action['format'] as String? ?? 'text';
+        if (format == 'image') {
+          // `hasContent: false` would read as "the clipboard is empty", which
+          // is a different fact from "an image cannot be read".
           return ActionResult.error(
-            'client.clipboard cannot read images in this runtime',
-            errorCode: 'UNSUPPORTED',
+            'client.clipboard cannot read images',
+            errorCode: HostErrorCodes.unsupported,
             errorDetails: <String, dynamic>{'format': 'image'},
           );
-
-        case 'text':
-        default:
-          final data = await Clipboard.getData(Clipboard.kTextPlain);
-          if (data == null || data.text == null) {
-            return ActionResult.success(data: {
-              'text': null,
-              'hasContent': false,
-              'format': 'text',
-            });
-          }
-          return ActionResult.success(data: {
-            'text': data.text,
-            'hasContent': true,
-            'format': 'text',
-          });
-      }
-    } catch (e) {
-      return ActionResult.error('Failed to read clipboard: $e');
-    }
-  }
+        }
+        final text = await clipboard.read(request);
+        return ActionResult.success(data: {
+          'text': text,
+          'hasContent': text != null,
+          'format': format == 'html' ? 'html' : 'text',
+          if (format == 'html')
+            'note': 'HTML clipboard read returns the text flavour',
+        });
+      });
 
   /// Write to clipboard
-  /// Accepts both 'content' (spec) and 'text' (impl) parameters (CA-04)
-  /// Supports text, html, and image formats via the 'format' parameter
   Future<ActionResult> clipboardWrite(
     Map<String, dynamic> action,
-    RenderContext context,
-  ) async {
-    try {
-      final format = action['format'] as String? ?? 'text';
-      final content = action['content'] as String? ?? action['text'] as String?;
-
-      switch (format) {
-        case 'html':
-          if (content == null) {
-            return ActionResult.error('Content parameter is required');
-          }
-          // Write HTML content as text (full HTML clipboard requires platform channel)
-          await Clipboard.setData(ClipboardData(text: content));
-          return ActionResult.success(data: {
-            'success': true,
-            'text': content,
-            'format': 'html',
-            'note': 'HTML clipboard write stores the text flavour only',
-          });
-
-        case 'image':
+    ClipboardPort? clipboard,
+    HostAction host,
+  ) =>
+      host.through(clipboard, 'Failed to write to clipboard', (clipboard, request) async {
+        final format = action['format'] as String? ?? 'text';
+        if (format == 'image') {
           return ActionResult.error(
-            'Image clipboard write requires platform-specific setup',
+            'client.clipboard cannot write images',
+            errorCode: HostErrorCodes.unsupported,
+            errorDetails: <String, dynamic>{'format': 'image'},
           );
-
-        case 'text':
-        default:
-          if (content == null) {
-            return ActionResult.error('Content parameter is required');
-          }
-          await Clipboard.setData(ClipboardData(text: content));
-          return ActionResult.success(data: {
-            'success': true,
-            'text': content,
-            'format': 'text',
-          });
-      }
-    } catch (e) {
-      return ActionResult.error('Failed to write to clipboard: $e');
-    }
-  }
+        }
+        // `content`; `text` and `value` are other spellings of it.
+        final given = action['content'] ?? action['text'] ?? action['value'];
+        if (given == null) {
+          return host.invalid('Content parameter is required');
+        }
+        final content = PermissionChecker.textOfContent(given);
+        if (content == null) {
+          return ActionResult.error('Content has no JSON form',
+              errorCode: 'INVALID_CONTENT');
+        }
+        await clipboard.write(request, content);
+        return ActionResult.success(data: {
+          'success': true,
+          'text': content,
+          'format': format == 'html' ? 'html' : 'text',
+          if (format == 'html')
+            'note': 'HTML clipboard write stores the text flavour only',
+        });
+      });
 
   /// Post a notification outside the app through the host's
   /// [NotificationPort] (spec §4.12.9).
@@ -165,8 +107,12 @@ class SystemActionExecutor {
   Future<ActionResult> showNotification(
     Map<String, dynamic> action,
     RenderContext context,
+    HostAction host,
   ) async {
-    final title = action['title']?.toString() ?? 'Notification';
+    // A notification with no `title` takes the host's word for one (spec
+    // 12 §12.11), or none.
+    final title = action['title']?.toString() ??
+        context.word('notification.info');
     final body =
         action['body']?.toString() ?? action['message']?.toString() ?? '';
     final icon = action['icon']?.toString();
@@ -179,35 +125,31 @@ class SystemActionExecutor {
       'shown': false,
     };
 
-    final port = context.capabilities.notification;
-    if (port == null) {
-      // Success here would claim a notification nobody posted. A document
-      // that reads success as "the user was told" does not fall back to its
-      // in-app `notification` widget, so the message would reach no one.
-      return ActionResult.error(
-        'client.notification is not available: this host gives the runtime '
-        'no notification port, so no OS-level notification was posted. Use '
-        'the in-app `notification` widget instead.',
-        errorCode: 'UNSUPPORTED',
-        errorDetails: details,
-      );
-    }
-
-    NotificationFailure? failure;
-    try {
-      failure = await port.post(NotificationRequest(
-        title: title,
-        body: body,
-        icon: icon,
-        severity: severity,
-      ));
-    } catch (e) {
-      // Nothing is known to have been posted, so nothing is claimed.
-      failure = NotificationFailure.failed;
-      details['reason'] = e.toString();
-    }
-
-    if (failure != null) {
+    // With no part the action fails: success would claim a notification
+    // nobody posted, and a document that reads it as "the user was told"
+    // does not fall back to its in-app `notification`.
+    final result = await host.through(
+        context.capabilities.notification, 'Failed to post notification',
+        (port, request) async {
+      NotificationFailure? failure;
+      try {
+        failure = await port.post(NotificationRequest(
+          title: title,
+          body: body,
+          icon: icon,
+          severity: severity,
+          host: request,
+        ));
+      } on HostError {
+        rethrow;
+      } catch (e) {
+        // Nothing is known to have been posted, so nothing is claimed.
+        failure = NotificationFailure.failed;
+        details['reason'] = e.toString();
+      }
+      if (failure == null) {
+        return ActionResult.success(data: <String, dynamic>{'shown': true});
+      }
       return ActionResult.error(
         switch (failure) {
           NotificationFailure.permissionDenied =>
@@ -218,52 +160,17 @@ class SystemActionExecutor {
             'the host could not post the notification',
         },
         errorCode: failure.code,
-        errorDetails: details,
       );
-    }
-    return ActionResult.success(data: <String, dynamic>{'shown': true});
-  }
-
-  /// Get platform name
-  String _getPlatformName() => HostPlatform.name;
-
-  /// Add device-specific information
-  Future<void> _addDeviceInfo(Map<String, dynamic> info) async {
-    try {
-      // Switched on the one platform answer rather than re-reading the host:
-      // two readings of the same fact can disagree.
-      switch (_getPlatformName()) {
-        case 'android':
-          final android = await _deviceInfo.androidInfo;
-          info['device'] = android.device;
-          info['model'] = android.model;
-          info['manufacturer'] = android.manufacturer;
-          info['osVersion'] = 'Android ${android.version.release}';
-          info['sdkInt'] = android.version.sdkInt;
-        case 'ios':
-          final ios = await _deviceInfo.iosInfo;
-          info['device'] = ios.name;
-          info['model'] = ios.model;
-          info['osVersion'] = 'iOS ${ios.systemVersion}';
-          info['isPhysicalDevice'] = ios.isPhysicalDevice;
-        case 'macos':
-          final macos = await _deviceInfo.macOsInfo;
-          info['device'] = macos.computerName;
-          info['model'] = macos.model;
-          info['osVersion'] = 'macOS ${macos.osRelease}';
-          info['arch'] = macos.arch;
-        case 'windows':
-          final windows = await _deviceInfo.windowsInfo;
-          info['device'] = windows.computerName;
-          info['osVersion'] =
-              'Windows ${windows.majorVersion}.${windows.minorVersion}';
-        case 'linux':
-          final linux = await _deviceInfo.linuxInfo;
-          info['device'] = linux.name;
-          info['osVersion'] = linux.prettyName;
-      }
-    } catch (_) {
-      // Device info not available
-    }
+    });
+    if (result.success) return result;
+    return ActionResult.error(
+      context.capabilities.notification == null
+          ? 'client.notification is not available: the host provides no part '
+              'for it, so nothing was posted. Use the in-app `notification` '
+              'instead.'
+          : result.error ?? 'the host could not post the notification',
+      errorCode: result.errorCode,
+      errorDetails: {...details, ...?result.errorDetails},
+    );
   }
 }

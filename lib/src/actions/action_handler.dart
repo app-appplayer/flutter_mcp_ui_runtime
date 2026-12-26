@@ -1,23 +1,50 @@
-import '../utils/color_parser.dart';
-import 'dart:async' show Completer, Future, Timer, TimeoutException;
+import 'dart:async'
+    show Completer, Future, FutureOr, Timer, TimeoutException, unawaited;
 import 'dart:convert' show jsonDecode;
-import 'dart:math' show pow;
+import 'dart:math' show max, pow;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart'
-    show ActionDefinition, ActionTypes, IdentityPromotion, PromotionOutcome;
+    show DslRule, ActionDefinition,
+        ActionTypes,
+        IdentityPromotion,
+        PermissionRules,
+        PromotionOutcome;
 
+import '../offline/action_conflict.dart';
+import '../offline/action_queue.dart';
+import '../offline/conflict_resolver.dart';
+import '../offline/held_action.dart';
+import '../offline/optimistic_change.dart';
+import '../events/event_tree.dart';
 import '../renderer/render_context.dart';
+import '../resources/resource_set.dart';
+import '../state/state_manager.dart' show StateManager;
+import '../runtime/runtime_engine.dart' show RuntimeEngine;
 import '../assets/asset_ref.dart';
 import '../capabilities/media_registry.dart';
 import '../capabilities/runtime_capabilities.dart';
 import '../utils/mcp_logger.dart';
 import '../services/dialog_service.dart';
+import '../widgets/dialog/dialog_surface.dart';
+import '../widgets/widget_factory.dart'
+    show readAction, readBool, readNumber, readString;
 import '../services/navigation_service.dart';
 import '../core/constants/client_action_types.dart';
 import '../client_actions/client_action_handler.dart';
+import '../client_resources/client_resource_resolver.dart';
+import '../client_actions/host_action.dart';
+import '../host/document_scope.dart';
+import '../host/host_gate.dart';
+import '../host/host_parts.dart';
+import '../host/live_runs.dart';
+import '../host/built_in/built_in_policy.dart';
 import '../plugins/plugin_hooks.dart';
+import '../animations/animation_track.dart';
+import '../routing/transition_route.dart';
 import '../channels/channel_manager.dart';
+import '../channels/channel_wiring.dart' show resolveBindings;
+import '../models/state_protection.dart';
 import '../models/ui_definition.dart' show PermissionsConfig;
 import '../permissions/permission_manager.dart';
 import '../permissions/trust_level.dart';
@@ -25,7 +52,6 @@ import '../entry/entry_session.dart';
 import 'action_result.dart';
 import 'dispatch_origin.dart';
 import 'tool_call_signal.dart';
-import '../routing/page_state_scope.dart' show MCPPageWidget;
 
 /// Handles action execution
 /// A callback slot as one action.
@@ -51,60 +77,74 @@ Map<String, dynamic>? _callbackOf(dynamic raw) {
 class ActionHandler {
   final Map<String, ActionExecutor> _executors = {};
 
+  /// Closes the application this runtime shows: the host's `onExit`. Each
+  /// runtime has its own, so one opened over another closes itself alone.
+  VoidCallback? onExit;
+
+  /// Opens another application from this runtime: the host's `onOpenApp`.
+  void Function(String? appId, String? route)? onOpenApp;
+
   /// Counts every change of a permission's status, across the permission
   /// managers a new declaration replaces, so what shows
   /// `{{permissions.<name>.status}}` can redraw (spec 08 §8.4.5).
   final ValueNotifier<int> permissionStatusRevision = ValueNotifier<int>(0);
 
-  void _followStatusOf(ClientActionHandler handler) {
-    handler.permissionManager.statusRevision
-        .addListener(() => permissionStatusRevision.value++);
+  /// The host's capabilities, as the engine holds them.
+  RuntimeCapabilities Function() capabilitiesSource =
+      () => RuntimeCapabilities.none;
+
+  PermissionPort? _followedPort;
+
+  void _onPermissionPortChanged() => permissionStatusRevision.value++;
+
+  /// The host's permission part. Its change signal is followed from the
+  /// first read on, so a status that changes on the host's side redraws
+  /// what shows it.
+  PermissionPort? get permissionPort {
+    final port = capabilitiesSource().permissions;
+    if (!identical(port, _followedPort)) {
+      _followedPort?.changes.removeListener(_onPermissionPortChanged);
+      _followedPort = port;
+      port?.changes.addListener(_onPermissionPortChanged);
+    }
+    return port;
   }
+
+  ClientActionHandler _clientHandler = ClientActionHandler(null);
+
+  /// Describes calls to the host for client actions and channels.
+  ClientActionHandler get clientHandler => _clientHandler;
+
+  /// The scope of the application this handler serves.
+  DocumentScope get documentScope =>
+      _clientHandler.documentScope(channelManager, resources);
+
+  /// Ends the resource subscriptions actions made through the host's part.
+  void releaseHeldResources() {
+    final executor = _executors['resource'];
+    if (executor is ResourceActionExecutor) executor.releaseHeld();
+  }
+
+  /// The resources the application declares (03 §3.5.6).
+  ResourceSet? resources;
+
+  /// Every resource set of this runtime: the application's, its pages' and
+  /// those of what it embeds.
+  final ResourceSets resourceSets = ResourceSets();
+
+  /// Server identity the host gave this runtime; carried in every request
+  /// to a host part.
+  String? get serverId => _clientHandler.serverId;
+  set serverId(String? value) => _clientHandler.serverId = value;
+
+  /// The DSL version the application declares, carried in every request.
+  String? get dslVersion => _clientHandler.dslVersion;
+  set dslVersion(String? value) => _clientHandler.dslVersion = value;
 
   final Map<String, Function> _toolExecutors = {};
 
-  /// Actions still waiting on a result, by cancellation id (§4.15).
-  final Map<String, Set<InFlightAction>> _inFlight = {};
-
-  /// Registers a wait that `cancel` or page removal can end.
-  @visibleForTesting
-  InFlightAction beginInFlight(String id,
-      {Object? owner, bool cancellable = false}) {
-    final flight = InFlightAction._(id, owner: owner, cancellable: cancellable);
-    _inFlight.putIfAbsent(id, () => <InFlightAction>{}).add(flight);
-    return flight;
-  }
-
-  void _endInFlight(InFlightAction flight) {
-    final set = _inFlight[flight.id];
-    if (set == null) return;
-    set.remove(flight);
-    if (set.isEmpty) _inFlight.remove(flight.id);
-  }
-
-  /// Ends every cancellable wait registered under [id]. Returns how many.
-  int cancelInFlight(String id) {
-    final targets =
-        (_inFlight[id] ?? const <InFlightAction>{}).where((f) => f.cancellable);
-    var count = 0;
-    for (final flight in targets.toList()) {
-      if (flight._cancel(InFlightEnd.cancelled)) count++;
-    }
-    return count;
-  }
-
-  /// Ends every wait started from [page], which is being removed (§4.15
-  /// implicit trigger). A widget that only left the tree — a button swapped
-  /// for a spinner while it waits — does not end anything.
-  void cancelInFlightOf(Object page) {
-    for (final set in _inFlight.values.toList()) {
-      for (final flight in set.toList()) {
-        if (identical(flight.owner, page)) {
-          flight._cancel(InFlightEnd.detached);
-        }
-      }
-    }
-  }
+  /// What this runtime has under way (04 §4.15, 08 §8.7).
+  final LiveRuns runs = LiveRuns();
 
   final MCPLogger _logger = MCPLogger('ActionHandler');
 
@@ -133,9 +173,7 @@ class ActionHandler {
         StateActionExecutor(); // Alias for state increment
 
     // v1.1 Client action executors
-    final clientHandler = ClientActionHandler(null);
-    _followStatusOf(clientHandler);
-    final clientExecutor = ClientActionExecutorWrapper(clientHandler);
+    final clientExecutor = ClientActionExecutorWrapper(_clientHandler);
     for (final actionType in ClientActionTypes.all) {
       _executors[actionType] = clientExecutor;
     }
@@ -164,7 +202,6 @@ class ActionHandler {
     // the sub-operation from `action['action']`. Flat legacy
     // `permission.revoke` key remains for backward compatibility.
     final permissionExecutor = PermissionRevokeActionExecutor();
-    permissionExecutor._actionHandler = this;
     _executors['permission'] = permissionExecutor;
     _executors['permission.revoke'] = permissionExecutor;
 
@@ -243,51 +280,83 @@ class ActionHandler {
   /// Replaces the default ClientActionHandler (created with null config)
   /// with one that uses the actual permissions from UIDefinition.
   ///
-  /// A new configuration is not a new grant: the trust level already set —
-  /// possibly `untrusted` — carries over to the replacement.
+  /// What the host decided — its trust level, grants and stored decisions —
+  /// is the host's and is untouched by a new declaration.
   void setPermissionsConfig(PermissionsConfig? config) {
     if (config == null) return;
-    final previousTrust = permissionManager?.trustLevel;
-    final previousPrompt = permissionManager?.promptHandler;
-    final previousGrants =
-        permissionManager?.grantedPermissions ?? const <String>{};
-    final previousServer = permissionManager?.serverId;
-    final clientHandler = ClientActionHandler(config);
-    if (previousTrust != null) {
-      clientHandler.permissionManager.trustLevel = previousTrust;
-    }
-    // What the host answers prompts with, and what the host granted, are
-    // the host's, not the document's.
-    if (previousPrompt != null) {
-      clientHandler.permissionManager.registerPromptHandler(previousPrompt);
-    }
-    for (final granted in previousGrants) {
-      clientHandler.permissionManager.grant(granted);
-    }
-    // Whose decisions these are does not change with the declaration.
-    if (previousServer != null) {
-      clientHandler.permissionManager.setServerId(previousServer);
-    }
-    _followStatusOf(clientHandler);
+    final previousServer = _clientHandler.serverId;
+    final previousVersion = _clientHandler.dslVersion;
+    final previousProtection = _clientHandler.stateProtection;
+    _clientHandler = ClientActionHandler(config)
+      ..serverId = previousServer
+      ..dslVersion = previousVersion
+      ..stateProtection = previousProtection;
     permissionStatusRevision.value++;
-    final clientExecutor = ClientActionExecutorWrapper(clientHandler);
+    final clientExecutor = ClientActionExecutorWrapper(_clientHandler);
     for (final actionType in ClientActionTypes.all) {
       _executors[actionType] = clientExecutor;
     }
   }
 
-  /// Gets the current ClientActionHandler's PermissionManager (v1.1)
+  /// The permission manager of the standard policy, where it is the host's
+  /// permission part; null for a host with a policy of its own.
   PermissionManager? get permissionManager {
-    for (final executor in _executors.values) {
-      if (executor is ClientActionExecutorWrapper) {
-        return executor.permissionManager;
-      }
-    }
-    return null;
+    final port = permissionPort;
+    return port is BuiltInPolicy ? port.manager : null;
   }
 
-  /// Execute an action
+  /// Failures already handed to the host, so one failure carried up through
+  /// a batch or a conditional is reported once.
+  final Expando<bool> _reported = Expando<bool>();
+
+  /// Execute an action. A failure fires the action's `onError` and is also
+  /// handed to the host's failure part, handled by the document or not
+  /// (spec 06 §6.6.7); the runtime shows nothing.
   Future<ActionResult> execute(
+    Map<String, dynamic> action,
+    RenderContext context,
+  ) {
+    // A widget's own handler: the event passes the widgets around it.
+    final mark = EventHandlerMark.of(action, context);
+    return mark == null
+        ? _runReported(action, context)
+        : events.dispatch(mark, action, context);
+  }
+
+  /// Passes events to the handlers of the widgets they concern.
+  late final EventDispatcher events = EventDispatcher(_runReported);
+
+  Future<ActionResult> _runReported(
+    Map<String, dynamic> action,
+    RenderContext context,
+  ) async {
+    if (runs.isReleased) {
+      return ActionResult.error('The runtime is destroyed',
+          errorCode: ActionResult.cancelledCode);
+    }
+    final result = await _execute(action, context);
+    if (!result.success &&
+        result.errorCode != ActionResult.cancelledCode &&
+        result.errorCode != HostErrorCodes.cancelled &&
+        _reported[result] != true) {
+      _reported[result] = true;
+      final type = action['type'];
+      final executor = _executors[type];
+      // A container's failure is its child's, which was reported there.
+      if (executor is! BatchActionExecutor &&
+          executor is! ConditionalActionExecutor) {
+        context.reportFailure(
+          result.error ?? 'Unknown error',
+          code: result.errorCode,
+          action: type is String ? type : null,
+          handledByDocument: action['onError'] != null,
+        );
+      }
+    }
+    return result;
+  }
+
+  Future<ActionResult> _execute(
     Map<String, dynamic> action,
     RenderContext context,
   ) async {
@@ -296,42 +365,38 @@ class ActionHandler {
       return ActionResult.error('Action type is required');
     }
 
-    // Check for confirmation requirement before executing
-    // Only show confirm dialog for client actions (type starts with 'client.')
-    final requireConfirmation = action['requireConfirmation'] as bool? ?? false;
-    final confirmMessage = action['confirmMessage'] as String?;
+    final executor = _executors[type];
 
-    // Skip confirm for non-client action types (state, navigation, dialog, batch,
-    // conditional, event, channel, resource)
-    final isClientAction = type.startsWith('client.');
-    if (isClientAction && (requireConfirmation || confirmMessage != null)) {
-      final buildContext = context.buildContext;
-      if (buildContext != null && buildContext.mounted) {
-        final confirmed = await showDialog<bool>(
-          context: buildContext,
-          builder: (ctx) => AlertDialog(
-            title: const Text('Confirmation Required'),
-            content:
-                Text(confirmMessage ?? 'Are you sure you want to proceed?'),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(ctx).pop(false),
-                child: const Text('Cancel'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.of(ctx).pop(true),
-                child: const Text('Confirm'),
-              ),
-            ],
-          ),
-        );
-        if (confirmed != true) {
-          return ActionResult.error('Action cancelled by user');
-        }
-      }
+    // A client action that asks for confirmation is confirmed through the
+    // host's confirm part (spec 04 §4.12): the window and its words are the
+    // host's. The client action handler asks for the actions it performs;
+    // the other `client.*` actions are asked for here. With no part to ask
+    // through, the action is not performed.
+    final asksHere = type.startsWith('client.') &&
+        executor != null &&
+        executor is! ClientActionExecutorWrapper;
+    final requireConfirmation = asksHere &&
+        context.resolve<dynamic>(action['requireConfirmation']) == true;
+    final confirmMessage = asksHere
+        ? context.resolve<dynamic>(action['confirmMessage'])?.toString()
+        : null;
+    Future<ActionResult?> unconfirmedIn(RenderContext context) async {
+      if (!requireConfirmation && confirmMessage == null) return null;
+      final asked = _clientHandler.hostAction(
+          type,
+          {
+            ...action,
+            'confirmMessage': confirmMessage,
+            'requireConfirmation': requireConfirmation,
+          },
+          context);
+      final answer = await HostAction.resultOf(() async {
+        await asked.gate.confirm(asked.operation);
+        return ActionResult.success();
+      });
+      return answer.success ? null : answer;
     }
 
-    final executor = _executors[type];
     if (executor == null) {
       _logger.error(
           'Unknown action type: $type - Available: ${_executors.keys.toList()}');
@@ -357,7 +422,17 @@ class ActionHandler {
 
       _logger.debug(
           'About to execute action with executor: ${executor.runtimeType}');
-      final result = await executor.execute(action, context);
+      // A client action a host's own executor performs has the handle of
+      // every client action (04 §4.15).
+      final result = asksHere
+          ? await _asGroup(
+              this,
+              action,
+              context,
+              (context, _) async =>
+                  await unconfirmedIn(context) ??
+                  await _perform(type, executor, action, context))
+          : await _perform(type, executor, action, context);
       _logger.debug(
           'Executor returned result: ${result.success} - ${result.data}');
 
@@ -428,6 +503,100 @@ class ActionHandler {
       // Catch and wrap other errors (network, tool execution, etc.)
       return ActionResult.error(e.toString());
     }
+  }
+
+  /// Holds what waits for the network; null where the host runs without one.
+  ActionQueue? offline;
+
+  /// Runs [executor], with what the action says about the network, about a
+  /// server that changed meanwhile, and about its change to the state
+  /// (15 §15.2 – §15.6).
+  Future<ActionResult> _perform(String type, ActionExecutor executor,
+      Map<String, dynamic> action, RenderContext context) async {
+    final queue = offline;
+    final rule = OfflineRule.of(action['offline'], context.resolve<dynamic>);
+    final onConflict = _callbackOf(action['onConflict']);
+    if (rule == null &&
+        onConflict == null &&
+        action['optimistic'] is! Map) {
+      return executor.execute(action, context);
+    }
+
+    final writtenAt = DateTime.now();
+    final change = await OptimisticChange.apply(action['optimistic'], context,
+        (written, context) {
+      final apply = _callbackOf(written);
+      return apply == null
+          ? Future.value(ActionResult.success())
+          : execute(apply, context);
+    });
+
+    final policy = rule?.conflictPolicy ??
+        (rule == null ? null : queue?.config.onConflict) ??
+        ConflictStrategy.manual;
+    final toQueue = rule != null && rule.queue && queue != null;
+    var held = HeldAction.of(action, context);
+    ActionConflict? conflict;
+
+    Future<ActionResult> send() async {
+      // As written where it goes at once; what is held goes as it was then.
+      var (toRun, scope) = toQueue ? held.runnable : (action, context);
+      // Another writer may be there again while this one answers.
+      for (var round = 0; ; round++) {
+        final result = await executor.execute(toRun, scope);
+        conflict = ActionConflict.of(held, result);
+        if (conflict == null) return result;
+        final next =
+            round == 3 ? null : conflict!.answer(policy, writtenAt);
+        if (next == null) return conflict!.failure;
+        held = next;
+        (toRun, scope) = held.runnable;
+      }
+    }
+
+    ActionResult result;
+    if (toQueue) {
+      LiveRun? run;
+      result = await queue.submit(
+        rule,
+        group: '$type ${action['tool'] ?? action['uri'] ?? action['url'] ?? ''}',
+        send: send,
+        entered: (waiting) => run = runs.add(
+          context.documentScope,
+          id: action['id'] as String? ?? '${action['tool'] ?? type}',
+          cancellable: action['cancellable'] == true,
+          // What was queued is sent after its page is gone.
+          endsWithOwner: false,
+          group: context.actionGroup,
+          onEnd: (_) => waiting.fail(
+              ActionResult.cancelledCode, 'The queued action was cancelled'),
+        ),
+      );
+      run?.done();
+    } else {
+      result = await send();
+    }
+
+    if (!result.success) await change?.undo(result);
+    final met = conflict;
+    if (met != null &&
+        !result.success &&
+        result.errorCode == ConflictResolver.conflictCode &&
+        policy == ConflictStrategy.manual) {
+      final told = {'type': 'conflict', 'conflict': met.toJson()};
+      final heard = events.emitOwn('conflict', told, context);
+      if (onConflict != null) {
+        await execute(onConflict,
+            context.createChildContext(variables: {'event': told}));
+      }
+      if (heard || onConflict != null) {
+        // The document has it in hand: no failure is left to report.
+        return ActionResult.error(result.error!,
+            errorCode: ActionResult.cancelledCode,
+            errorDetails: result.errorDetails);
+      }
+    }
+    return result;
   }
 
   /// Register a custom action executor
@@ -504,6 +673,131 @@ abstract class ActionExecutor {
   );
 }
 
+/// Runs [body] as a group of actions (04 §4.15): a `cancel` that names it, or
+/// that ends the group around it, ends every action of it under way, and
+/// none that is left begins. The context [body] is given is the group's. One
+/// action that waits on the host is run the same way, as a group of itself.
+///
+/// [body] asks `over` after each action: true where the group was cancelled,
+/// or where the action's wait ended with the page the group ran on.
+Future<ActionResult> _asGroup(
+  ActionHandler handler,
+  Map<String, dynamic> action,
+  RenderContext context,
+  Future<ActionResult> Function(
+          RenderContext context, bool Function(ActionResult result) over)
+      body,
+) async {
+  final name = action['type'] as String? ?? 'batch';
+  final isAwaited = handler.runs.awaitedIn(context.documentScope);
+  final run = handler.runs.add(
+    context.documentScope,
+    id: action['id'] as String? ?? name,
+    cancellable: action['cancellable'] == true,
+    // The waits in it end with the page. A group that took its own page away
+    // goes on: `[pop, refresh]`.
+    endsWithOwner: false,
+    group: context.actionGroup,
+  );
+  final cancelled = ActionResult.error('"$name" was cancelled',
+      errorCode: ActionResult.cancelledCode);
+  bool over(ActionResult result) =>
+      run.isEnded ||
+      result.errorCode == ActionResult.cancelledCode && !isAwaited();
+  try {
+    final result = await Future.any([
+      body(context.withActionGroup(run), over),
+      run.ended.then((_) => cancelled),
+    ]);
+    if (!run.isEnded) return result;
+    final onCancel = _callbackOf(action['onCancel']);
+    if (onCancel != null && isAwaited()) {
+      await context.actionHandler.execute(onCancel, context);
+    }
+    return cancelled;
+  } finally {
+    run.done();
+  }
+}
+
+/// Runs [actions] one after another. Null where all ran; else the result that
+/// ended them.
+Future<ActionResult?> _inOrder(
+  ActionHandler handler,
+  List<dynamic> actions,
+  RenderContext context,
+  bool Function(ActionResult result) over, {
+  required bool stopOnError,
+}) async {
+  for (final action in actions) {
+    final result =
+        await handler.execute(action as Map<String, dynamic>, context);
+    if (over(result) || !result.success && stopOnError) return result;
+  }
+  return null;
+}
+
+/// Runs a group all at once.
+Future<List<ActionResult>> _atOnce(ActionHandler handler,
+        List<dynamic> actions, RenderContext context) =>
+    Future.wait([
+      for (final action in actions)
+        handler.execute(action as Map<String, dynamic>, context),
+    ]);
+
+/// Waits for [call] under [limit] and the action's cancellation handle
+/// (§4.15), its `id` or [name] where it has none. The wait ends on the first
+/// of: the result, the limit, a cancel, the removal of its page. A call that
+/// is still running then is left to the host — told through
+/// [ToolCallSignal.current] — and its late result is dropped.
+Future<_WaitOutcome> _waitInFlight(
+  ActionHandler? handler,
+  Map<String, dynamic> action,
+  RenderContext context,
+  String name,
+  Future<dynamic> Function(LiveRun? run) call, {
+  Duration? limit,
+}) async {
+  final run = handler?.runs.add(
+    context.documentScope,
+    id: action['id'] as String? ?? name,
+    cancellable: action['cancellable'] == true,
+    group: context.actionGroup,
+  );
+  final done = Completer<_WaitOutcome>();
+  Timer? timer;
+  if (limit != null) {
+    timer = Timer(limit, () {
+      if (!done.isCompleted) done.complete(const _WaitOutcome.timedOut());
+    });
+  }
+  run?.ended.then((end) {
+    if (!done.isCompleted) done.complete(_WaitOutcome.ended(end));
+  });
+  final abandoned = Completer<String>();
+  Future<dynamic>.sync(() => runWithToolCallSignal(
+          abandoned.future, () => call(run)))
+      .then((value) {
+    if (!done.isCompleted) done.complete(_WaitOutcome.result(value));
+  }, onError: (Object e) {
+    if (!done.isCompleted) done.complete(_WaitOutcome.failure(e));
+  });
+  try {
+    final outcome = await done.future;
+    final reason = switch (outcome.kind) {
+      _WaitKind.timedOut => ToolCallSignal.timeout,
+      _WaitKind.cancelled => ToolCallSignal.cancelled,
+      _WaitKind.detached => ToolCallSignal.pageRemoved,
+      _WaitKind.result || _WaitKind.failure => null,
+    };
+    if (reason != null) abandoned.complete(reason);
+    return outcome;
+  } finally {
+    timer?.cancel();
+    run?.done();
+  }
+}
+
 /// Executes tool actions
 class ToolActionExecutor extends ActionExecutor {
   final MCPLogger _logger = MCPLogger('ToolActionExecutor');
@@ -511,10 +805,7 @@ class ToolActionExecutor extends ActionExecutor {
   ActionHandler? _actionHandler;
 
   /// Waits for [call] under the document's `timeout` (§4.16: omitted →
-  /// 30000 ms, 0 → no limit) and the action's cancellation handle (§4.15).
-  /// The wait ends on the first of: the result, the limit, a cancel. A call
-  /// that is still running when the wait ends is left to the host — told
-  /// through [ToolCallSignal.current] — and its late result is dropped.
+  /// 30000 ms, 0 → no limit); see [_waitInFlight].
   Future<_WaitOutcome> _wait(
     Map<String, dynamic> action,
     RenderContext context,
@@ -522,43 +813,9 @@ class ToolActionExecutor extends ActionExecutor {
     Future<dynamic> Function() call,
   ) async {
     final timeout = (action['timeout'] as num?)?.toInt() ?? 30000;
-    final id = action['id'] as String? ?? tool;
-    final flight = _actionHandler?.beginInFlight(
-      id,
-      owner: _pageOf(context.buildContext),
-      cancellable: action['cancellable'] == true,
-    );
-    final done = Completer<_WaitOutcome>();
-    Timer? timer;
-    if (timeout > 0) {
-      timer = Timer(Duration(milliseconds: timeout), () {
-        if (!done.isCompleted) done.complete(const _WaitOutcome.timedOut());
-      });
-    }
-    flight?._ended.future.then((end) {
-      if (!done.isCompleted) done.complete(_WaitOutcome.ended(end));
-    });
-    final abandoned = Completer<String>();
-    Future<dynamic>.sync(() => runWithToolCallSignal(abandoned.future, call))
-        .then((value) {
-      if (!done.isCompleted) done.complete(_WaitOutcome.result(value));
-    }, onError: (Object e) {
-      if (!done.isCompleted) done.complete(_WaitOutcome.failure(e));
-    });
-    try {
-      final outcome = await done.future;
-      final reason = switch (outcome.kind) {
-        _WaitKind.timedOut => ToolCallSignal.timeout,
-        _WaitKind.cancelled => ToolCallSignal.cancelled,
-        _WaitKind.detached => ToolCallSignal.pageRemoved,
-        _WaitKind.result || _WaitKind.failure => null,
-      };
-      if (reason != null) abandoned.complete(reason);
-      return outcome;
-    } finally {
-      timer?.cancel();
-      if (flight != null) _actionHandler?._endInFlight(flight);
-    }
+    return _waitInFlight(
+        _actionHandler, action, context, tool, (_) => call(),
+        limit: timeout > 0 ? Duration(milliseconds: timeout) : null);
   }
 
   // Deprecation-notice gates: emit once per process per legacy path to
@@ -611,14 +868,36 @@ class ToolActionExecutor extends ActionExecutor {
     }
   }
 
-  /// Runs a `tool` action against the subtree's ambient origin.
-  ///
-  /// Params resolve in the embedded scope, exactly as they would locally, and
-  /// the result takes the same unwrap path — a call is not a different
-  /// kind of thing because it crossed an origin, only a differently-addressed
-  /// one.
-  static Object? _pageOf(BuildContext? build) =>
-      build != null && build.mounted ? MCPPageWidget.pageOf(build) : null;
+  /// The failure a tool reported in [body], with the `code`, `message` and
+  /// `details` it gave: `event.*` of `onError` (04 §4.2). They stand in the
+  /// body or in its `error` object. [errorFirst] reads a text `error` before
+  /// `message`.
+  static ActionResult _failureIn(Object? body, {bool errorFirst = false}) {
+    const unnamed = 'Tool execution failed';
+    if (body is! Map) return ActionResult.error(body?.toString() ?? unnamed);
+    final error = body['error'];
+    final from = error is Map ? error : body;
+    final said = error is Map
+        ? from['message'] ?? body['message']
+        : errorFirst
+            ? error ?? body['message']
+            : body['message'] ?? error;
+    final code = from['code'] ?? body['code'];
+    final details = from['details'] ?? body['details'];
+    return ActionResult.error(
+      (said ?? (errorFirst ? unnamed : body)).toString(),
+      errorCode: code is String && code.isNotEmpty ? code : null,
+      errorDetails: details is Map
+          ? details.map((key, value) => MapEntry('$key', value))
+          : null,
+    );
+  }
+
+  /// The failure of a call that threw. A host names it with a [HostError].
+  static ActionResult _failureThrown(Object thrown) => thrown is HostError
+      ? ActionResult.error(thrown.message,
+          errorCode: thrown.code, errorDetails: thrown.details)
+      : ActionResult.error(thrown.toString());
 
   void _clearLoading(
       RenderContext context, String? binding, String? text, String? indicator) {
@@ -636,8 +915,8 @@ class ToolActionExecutor extends ActionExecutor {
       RenderContext context, String tool, _WaitOutcome outcome) async {
     if (outcome.kind == _WaitKind.timedOut) {
       final timeout = (action['timeout'] as num?)?.toInt() ?? 30000;
-      final onTimeout = action['onTimeout'];
-      if (onTimeout is Map<String, dynamic>) {
+      final onTimeout = _callbackOf(action['onTimeout']);
+      if (onTimeout != null) {
         await DispatchOrigin.run(DispatchOrigin.timer,
             () => context.actionHandler.execute(onTimeout, context));
       }
@@ -645,8 +924,8 @@ class ToolActionExecutor extends ActionExecutor {
           errorCode: ActionResult.timeoutCode);
     }
     if (outcome.kind == _WaitKind.cancelled) {
-      final onCancel = action['onCancel'];
-      if (onCancel is Map<String, dynamic>) {
+      final onCancel = _callbackOf(action['onCancel']);
+      if (onCancel != null) {
         await context.actionHandler.execute(onCancel, context);
       }
     }
@@ -655,6 +934,12 @@ class ToolActionExecutor extends ActionExecutor {
         errorCode: ActionResult.cancelledCode);
   }
 
+  /// Runs a `tool` action against the subtree's ambient origin.
+  ///
+  /// Params resolve in the embedded scope, exactly as they would locally, and
+  /// the result takes the same unwrap path — a call is not a different
+  /// kind of thing because it crossed an origin, only a differently-addressed
+  /// one.
   Future<ActionResult> _executeThroughOrigin(
     Map<String, dynamic> action,
     RenderContext context,
@@ -675,13 +960,21 @@ class ToolActionExecutor extends ActionExecutor {
         action, context, tool, () => callOrigin(origin, tool, params));
     switch (outcome.kind) {
       case _WaitKind.result:
-        return ActionResult.success(
-            data: _maybeUnwrapMcpWire(outcome.value, tool));
+        final value = outcome.value;
+        final body = _maybeUnwrapMcpWire(value, tool);
+        if (value is Map &&
+            value['isError'] == true &&
+            value['content'] is List) {
+          return _failureIn(identical(body, value) ? null : body);
+        }
+        return ActionResult.success(data: body);
       case _WaitKind.failure:
         _logger
             .error('Tool "$tool" on origin $origin failed: ${outcome.value}');
-        return ActionResult.error(
-            'tool "$tool" failed on origin: ${outcome.value}');
+        final thrown = outcome.value;
+        return thrown is HostError
+            ? _failureThrown(thrown)
+            : ActionResult.error('tool "$tool" failed on origin: $thrown');
       case _WaitKind.timedOut:
       case _WaitKind.cancelled:
       case _WaitKind.detached:
@@ -888,7 +1181,7 @@ class ToolActionExecutor extends ActionExecutor {
             context.setValue('$loadingBinding.indicator', null);
           }
         }
-        return ActionResult.error(lastError.toString());
+        return _failureThrown(lastError as Object);
       }
 
       _logger.debug('Tool executor returned: $result');
@@ -925,9 +1218,14 @@ class ToolActionExecutor extends ActionExecutor {
       bool? mcpWireIsError;
       if (result is Map && result.containsKey('content')) {
         final unwrapped = _maybeUnwrapMcpWire(result, tool);
-        // Only treat as wire shape when the unwrap actually changed something.
-        // ignore: identical(unwrapped, result) — intentional reference check
-        if (!identical(unwrapped, result)) {
+        // The wire shape is what could be unwrapped, and what says it is an
+        // error: a failure needs no text to be one.
+        if (identical(unwrapped, result) &&
+            result['isError'] == true &&
+            result['content'] is List) {
+          mcpWireIsError = true;
+          result = null;
+        } else if (!identical(unwrapped, result)) {
           mcpWireIsError = result['isError'] as bool? ?? false;
           result = unwrapped;
         }
@@ -944,15 +1242,7 @@ class ToolActionExecutor extends ActionExecutor {
             context.setValue('$loadingBinding.indicator', null);
           }
         }
-        // Error message extraction: if the body is a Map with a `message` or
-        // `error` field, surface it; otherwise stringify.
-        String errMsg;
-        if (result is Map) {
-          errMsg = (result['message'] ?? result['error'] ?? result).toString();
-        } else {
-          errMsg = result?.toString() ?? 'Tool execution failed';
-        }
-        return ActionResult.error(errMsg);
+        return _failureIn(result);
       }
 
       // Step 3: legacy envelope shape — backward-compatible unwrap.
@@ -967,7 +1257,6 @@ class ToolActionExecutor extends ActionExecutor {
         }
         final isSuccess = result['success'] as bool? ?? false;
         final resultData = result['result'];
-        final message = result['message'] as String?;
 
         // LEGACY mirror: namespaced `tools.<tool>.result`. See deprecation
         // note above. Behavior preserved for one release.
@@ -1005,9 +1294,7 @@ class ToolActionExecutor extends ActionExecutor {
         if (isSuccess) {
           return ActionResult.success(data: resultData);
         } else {
-          final error =
-              result['error'] as String? ?? message ?? 'Tool execution failed';
-          return ActionResult.error(error);
+          return _failureIn(result, errorFirst: true);
         }
       }
 
@@ -1096,8 +1383,14 @@ class NavigationActionExecutor extends ActionExecutor {
 
   static VoidCallback? _onExitCallback;
 
-  /// Registers the host onExit callback for the exitApp action and the
-  /// host-inserted close button.
+  /// What closes the application [handler]'s runtime shows: the runtime's
+  /// own `onExit`, else the one registered for the process. Null where the
+  /// host gave neither, and no close button is drawn.
+  static VoidCallback? exitOf(ActionHandler handler) =>
+      handler.onExit ?? _onExitCallback;
+
+  /// Registers an onExit callback for every runtime of the process that was
+  /// given none of its own (`buildUI(onExit:)`).
   static void setOnExitCallback(VoidCallback callback) {
     _onExitCallback = callback;
   }
@@ -1182,21 +1475,31 @@ class NavigationActionExecutor extends ActionExecutor {
 
     final target = context.resolve<String?>(action['target']) ?? 'new';
 
+    // The host opens it (spec 06 §6.6): through its links part, or the
+    // callback it registered.
+    final links = context.capabilities.links;
     final opener = _onOpenUrlCallback;
-    if (opener == null) {
-      // Reported, never a silent no-op: the author cannot tell a host without
-      // the capability from a document that is wrong.
-      return ActionResult.error(
-          'No host handler for openUrl; cannot open $url');
-    }
-    try {
-      final opened = await opener(url, target);
-      return opened
+    final host = HostAction(
+      context.hostGate,
+      HostOperation(
+        'navigation.openUrl',
+        scope: context.documentScope,
+        target: HostTarget(uri: uri),
+        params: {'url': url, 'target': target},
+        surface: context.liveBuildContext,
+        wait: context.actionGroup,
+      ),
+    );
+    return host.through<Object>(links ?? opener, 'Host could not open $url',
+        (_, request) async {
+      if (links != null) {
+        await links.open(request, target: target);
+        return ActionResult.success();
+      }
+      return await opener!(url, target)
           ? ActionResult.success()
-          : ActionResult.error('Host could not open $url');
-    } catch (e) {
-      return ActionResult.error('Host could not open $url: $e');
-    }
+          : host.failed('Host could not open $url');
+    });
   }
 
   /// Schemes a document may never open.
@@ -1241,15 +1544,17 @@ class NavigationActionExecutor extends ActionExecutor {
     // This check runs before the per-app navigation handler below so that
     // an ApplicationShell handler registered for push/replace cannot
     // reject openApp/exitApp by returning false.
-    if (actionType == 'openApp' && _onOpenAppCallback != null) {
+    final openApp = context.actionHandler.onOpenApp ?? _onOpenAppCallback;
+    if (actionType == 'openApp' && openApp != null) {
       final appId = action['appId'] as String?;
       MCPLogger('NavigationActionExecutor')
           .debug('openApp: delegating to host callback');
-      _onOpenAppCallback!(appId, route);
+      openApp(appId, route);
       return ActionResult.success();
     }
-    if (actionType == 'exitApp' && _onExitCallback != null) {
-      _onExitCallback!.call();
+    final exit = exitOf(context.actionHandler);
+    if (actionType == 'exitApp' && exit != null) {
+      exit();
       return ActionResult.success();
     }
 
@@ -1337,13 +1642,27 @@ class NavigationActionExecutor extends ActionExecutor {
           'navigation.$actionType: no navigator is attached to this host');
     }
 
+    // The action's own `transition` stands in for the route's (16 §16.3).
+    final declared = context.resolve<Object?>(action['transition']);
+    final transition = RouteTransition.read(declared is Map
+        ? {
+            for (final entry in declared.entries)
+              entry.key: context.resolve<Object?>(entry.value),
+          }
+        : null);
+    final routes = context.routes;
+    Future<Object?> moving(Future<Object?> Function() push) =>
+        routes == null ? push() : routes.withTransition(transition, push);
+
     try {
       switch (actionType) {
         case 'push':
-          await navigatorState.pushNamed(route!, arguments: params);
+          await moving(() =>
+              navigatorState.pushNamed(route!, arguments: params));
           break;
         case 'replace':
-          await navigatorState.pushReplacementNamed(route!, arguments: params);
+          await moving(() =>
+              navigatorState.pushReplacementNamed(route!, arguments: params));
           break;
         case 'pop':
           navigatorState.pop(params);
@@ -1353,11 +1672,11 @@ class NavigationActionExecutor extends ActionExecutor {
           break;
         case 'pushAndClear':
           // Push new route and remove all previous routes from the stack
-          await navigatorState.pushNamedAndRemoveUntil(
-            route!,
-            (route) => false,
-            arguments: params,
-          );
+          await moving(() => navigatorState.pushNamedAndRemoveUntil(
+                route!,
+                (route) => false,
+                arguments: params,
+              ));
           break;
         case 'openApp':
           // Transition from dashboard rendering mode to full
@@ -1374,11 +1693,11 @@ class NavigationActionExecutor extends ActionExecutor {
           final appParams = Map<String, dynamic>.from(params ?? {});
           MCPLogger('NavigationActionExecutor')
               .debug('openApp: transitioning to app route: $appRoute');
-          await navigatorState.pushNamedAndRemoveUntil(
-            appRoute,
-            (route) => false,
-            arguments: appParams,
-          );
+          await moving(() => navigatorState.pushNamedAndRemoveUntil(
+                appRoute,
+                (route) => false,
+                arguments: appParams,
+              ));
           break;
         case 'exitApp':
           // Same: an exit callback would have been called and returned above,
@@ -1414,6 +1733,51 @@ class NavigationActionExecutor extends ActionExecutor {
 /// state change stream can therefore distinguish author-driven mutations
 /// from tool-merge / subscription / system updates.
 class StateActionExecutor extends ActionExecutor {
+  /// What the application's `security.state` answers to a write at
+  /// [binding] (07 §7.4.1); null where it goes through. A document that
+  /// declares a version before 1.5 writes as it always has.
+  static ActionResult? _heldState(String binding, RenderContext context) {
+    final document = context.documentScope;
+    final protection = document.stateProtection;
+    if (identical(protection, StateProtection.none)) return null;
+    if (!DslRule.protectedState.holds(document.dslVersion)) return null;
+    if (protection.isReadOnly(binding)) {
+      return ActionResult.error(
+        'State path "$binding" is read-only: the application lists it under '
+        '`security.state.readOnlyPaths`',
+        errorCode: 'READ_ONLY_BINDING',
+      );
+    }
+    if (!protection.isProtected(binding)) return null;
+    final part = context.capabilities.permissions;
+    if (part is! ProtectedStatePort) {
+      return ActionResult.error(
+        'State path "$binding" is protected and the host provides no part '
+        'that holds a trust level',
+        errorCode: HostErrorCodes.unsupported,
+      );
+    }
+    if ((part as ProtectedStatePort)
+        .admitsProtectedState(document.permission)) {
+      return null;
+    }
+    return ActionResult.error(
+      'State path "$binding" is protected and needs elevated trust',
+      errorCode: HostErrorCodes.permissionDenied,
+    );
+  }
+
+  /// How far `increment` and `decrement` go.
+  static num _amountOf(Map<String, dynamic> action, RenderContext context) {
+    final amount =
+        context.resolve<dynamic>(action['amount'] ?? action['value']);
+    return switch (amount) {
+      null => 1,
+      num() => amount,
+      _ => num.parse('$amount'),
+    };
+  }
+
   // Source classification for `state` actions.
   static const String _source = 'action';
 
@@ -1444,6 +1808,8 @@ class StateActionExecutor extends ActionExecutor {
         errorCode: 'READ_ONLY_BINDING',
       );
     }
+    final refused = _heldState(binding, context);
+    if (refused != null) return refused;
 
     try {
       switch (actionType) {
@@ -1453,15 +1819,13 @@ class StateActionExecutor extends ActionExecutor {
           break;
 
         case 'increment':
-          final amount =
-              action['amount'] as num? ?? action['value'] as num? ?? 1;
+          final amount = _amountOf(action, context);
           final current = context.getValue(binding) as num? ?? 0;
           context.setValue(binding, current + amount, source: _source);
           break;
 
         case 'decrement':
-          final amount =
-              action['amount'] as num? ?? action['value'] as num? ?? 1;
+          final amount = _amountOf(action, context);
           final current = context.getValue(binding) as num? ?? 0;
           context.setValue(binding, current - amount, source: _source);
           break;
@@ -1545,6 +1909,43 @@ class StateActionExecutor extends ActionExecutor {
 
 /// Executes resource actions
 class ResourceActionExecutor extends ActionExecutor {
+  /// Subscriptions that end with the page that made them (04 §4.5).
+  final Map<Object, LiveRun> _tied = {};
+
+  /// Tells the engine where the resource action on [uri] ran, so that what
+  /// the host reads for it is written there (04 §4.5).
+  void _notePlace(String uri, String binding, RenderContext context) {
+    final engine = context.engine;
+    if (engine is RuntimeEngine) {
+      engine.noteResourcePlace(uri, binding, context.stateManager);
+      engine.noteResourceVersion(uri, context.documentScope.dslVersion);
+    }
+  }
+
+  /// Notes the subscription [key]: with `autoUnsubscribe`, [release] runs
+  /// when the page or view that declared it is removed. The last subscribe
+  /// to a uri says how long it lives.
+  void _keep(Object key, Map<String, dynamic> action, RenderContext context,
+      FutureOr<void> Function() release) {
+    _letGo(key);
+    if (readBool(action['autoUnsubscribe'], context) != true) return;
+    _tied[key] = context.actionHandler.runs.add(
+      context.documentScope,
+      id: 'resource:$key',
+      onEnd: (_) async {
+        _tied.remove(key);
+        try {
+          await release();
+        } catch (e, stack) {
+          _logger.error('Unsubscribe of $key failed', e, stack);
+        }
+      },
+    );
+  }
+
+  /// The subscription [key] is over, or another takes its place.
+  void _letGo(Object key) => _tied.remove(key)?.done();
+
   /// Live origin subscriptions, per scope, keyed by origin and uri.
   ///
   /// Held on the executor rather than the engine: the engine's registry is the
@@ -1579,6 +1980,7 @@ class ResourceActionExecutor extends ActionExecutor {
 
     final subscriptions = _subscriptionsOf(context);
     if (actionType == 'unsubscribe') {
+      _letGo((subscriptions, key));
       subscriptions.remove(key)?.call();
       return ActionResult.success();
     }
@@ -1591,18 +1993,18 @@ class ResourceActionExecutor extends ActionExecutor {
       final binding = action['binding'] as String? ?? uri;
       final read = context.originResourceReader;
       if (read == null) {
-        _logger.error('Resource "\$uri" is scoped to origin \$origin but the '
+        _logger.error('Resource "$uri" is scoped to origin $origin but the '
             'host wired no origin resource reader');
         return ActionResult.error(
-            'resource "\$uri": this host cannot read from another origin');
+            'resource "$uri": this host cannot read from another origin');
       }
       try {
         final value = await read(origin, uri);
         context.setValue(binding, value);
         return ActionResult.success(data: value);
       } catch (e) {
-        _logger.error('Read "\$uri" on origin \$origin failed: \$e');
-        return ActionResult.error('read "\$uri" failed on origin: \$e');
+        _logger.error('Read "$uri" on origin $origin failed: $e');
+        return ActionResult.error('read "$uri" failed on origin: $e');
       }
     }
 
@@ -1626,6 +2028,8 @@ class ResourceActionExecutor extends ActionExecutor {
         context.setValue(binding, contents);
       });
       subscriptions[key] = dispose;
+      _keep((subscriptions, key), action, context,
+          () => subscriptions.remove(key)?.call());
       return ActionResult.success();
     } catch (e) {
       _logger.error('Subscribe to "$uri" on origin $origin failed: $e');
@@ -1633,17 +2037,226 @@ class ResourceActionExecutor extends ActionExecutor {
       if (onSubscriptionError != null) {
         await context.actionHandler.execute(
           onSubscriptionError,
-          context.createChildContext(variables: {'error': '$e'}),
+          context.createChildContext(variables: {
+            'event': {'uri': uri, 'binding': binding, 'message': '$e'},
+            'error': '$e',
+          }),
         );
       }
       return ActionResult.error('subscribe "$uri" failed on origin: $e');
     }
   }
 
+  /// The subscriptions actions hold through the host's [ResourcePort], by
+  /// the state they write to and the resource.
+  final Map<(StateManager, String), HeldResource> _held = {};
+
+  /// Ends every subscription an action made through the host's part.
+  void releaseHeld() {
+    for (final held in _held.values.toList()) {
+      held.close();
+    }
+    _held.clear();
+  }
+
+  Future<ActionResult> _resourceThroughPort(
+    Map<String, dynamic> action,
+    RenderContext context,
+    String actionType,
+    String uri,
+    ResourcePort port,
+  ) async {
+    final origin = context.origin;
+    final address = ResourceAddress(uri,
+        serverId: context.documentScope.serverId,
+        origin: origin == null ? null : Map<String, Object?>.from(origin));
+    // Where the action ran is where its values are written (03 §3.4).
+    final state = context.stateManager;
+    final key = (state.application, address.key);
+
+    if (actionType == 'unsubscribe') {
+      _letGo(key);
+      _held.remove(key)?.close();
+      return ActionResult.success();
+    }
+
+    if (actionType == 'read') {
+      final binding = action['binding'] as String? ?? uri;
+      try {
+        final value = await HeldResource.readOnce(port, address);
+        state.write(binding, value, source: 'subscription');
+        return ActionResult.success(data: value);
+      } catch (thrown) {
+        return _failed(thrown);
+      }
+    }
+
+    final binding = action['binding'] as String?;
+    if (binding == null) {
+      return ActionResult.error('Binding is required for subscribe action');
+    }
+    // Subscribing to the same resource again takes the place of the
+    // subscription before it.
+    _held.remove(key)?.close();
+    final version = context.documentScope.dslVersion;
+    final engine = context.engine;
+    var first = true;
+    final held = HeldResource(port, address, (value) {
+      state.write(binding, value, source: 'subscription');
+      // The first value is the subscription's own read, not a change.
+      if (!first && engine is RuntimeEngine) {
+        engine.countResourceChange(uri, version);
+      }
+      first = false;
+    });
+    try {
+      await held.open();
+      _held[key] = held;
+      _keep(key, action, context, () {
+        if (identical(_held[key], held)) _held.remove(key);
+        held.close();
+      });
+      return ActionResult.success();
+    } catch (thrown, stack) {
+      _logger.error('Resource subscribe failed for $uri', thrown, stack);
+      final failure =
+          _failed(thrown, 'Resource subscription failed for $uri: $thrown');
+      final onSubscriptionError = _callbackOf(action['onSubscriptionError']);
+      if (onSubscriptionError != null) {
+        await context.actionHandler.execute(
+          onSubscriptionError,
+          context.createChildContext(variables: {
+            'event': {
+              'uri': uri,
+              'binding': binding,
+              'code': failure.errorCode,
+              'message': thrown.toString(),
+            },
+          }),
+        );
+      }
+      return failure;
+    }
+  }
+
+  /// A `client://` address (08 §8.3): the host's side of the wire, wherever
+  /// the document came from. A traversal is refused before anyone is asked.
+  /// A `read` is taken whole by a host that registered the scheme's root
+  /// (`client://file`) among its client actions, and otherwise read through
+  /// the host's parts. Null where no part covers it and the host's resource
+  /// handler is to answer.
+  Future<ActionResult?> _clientResource(
+    Map<String, dynamic> action,
+    RenderContext context,
+    String actionType,
+    String uri,
+  ) async {
+    final parsed = ClientResourceSchemes.parse(uri);
+    if (parsed == null) {
+      return ActionResult.error('Path traversal not allowed: $uri',
+          errorCode: 'INVALID_PATH');
+    }
+    if (actionType != 'read') return null;
+
+    final binding = action['binding'] as String? ?? uri;
+    ActionResult landed(Object? value) {
+      context.setValue(binding, value);
+      return ActionResult.success(data: value);
+    }
+
+    final capabilities = context.capabilities;
+    final scope = context.documentScope;
+    final root = 'client://${parsed.scheme}';
+    final host = HostAction(
+      context.hostGate,
+      HostOperation(
+        root,
+        scope: scope,
+        category: root == ClientResourceSchemes.file ||
+                root == ClientResourceSchemes.workspace
+            ? ClientPermissions.fileRead
+            : null,
+        target: HostTarget(path: parsed.path),
+        params: {'uri': uri},
+        surface: context.liveBuildContext,
+        wait: context.actionGroup,
+      ),
+    );
+
+    String? directory(String name) =>
+        capabilities.deviceFacts?.fact(name, scope.permission)?.toString();
+    HostRequest? asked;
+    final resolver = ClientResourceResolver(
+      files: capabilities.files,
+      storage: capabilities.storage,
+      scope: scope,
+      userInitiated: host.operation.userInitiated,
+      context: context.liveBuildContext,
+      awaited: () => asked?.isAwaited ?? true,
+    )
+      ..workingDirectory = directory('workingDirectory')
+      ..tempDirectory = directory('tempDirectory');
+    final covered = switch (root) {
+      ClientResourceSchemes.file => resolver.files != null,
+      ClientResourceSchemes.workspace =>
+        resolver.files != null && resolver.workingDirectory != null,
+      ClientResourceSchemes.temp =>
+        resolver.files != null && resolver.tempDirectory != null,
+      ClientResourceSchemes.cache => resolver.storage != null,
+      ClientResourceSchemes.asset => true,
+      _ => false,
+    };
+    final handled =
+        context.onResourceRead != null || context.onResourceSubscribe != null;
+
+    // The host's resource handler is asked where no part covers the address,
+    // and for an asset the app's own bundle does not hold.
+    var isForHandler = false;
+    final result = await host.through<ClientResourceResolver>(
+        covered || handled ? resolver : null, uri, (resolver, request) async {
+      asked = request;
+      if (!covered) {
+        isForHandler = true;
+        return ActionResult.success();
+      }
+      final read = await resolver.resolve(uri);
+      if (!read.success) {
+        isForHandler = root == ClientResourceSchemes.asset && handled;
+        final message = read.error ?? 'Failed to read $uri';
+        return read.errorCode == null
+            ? host.failed(message)
+            : ActionResult.error(message, errorCode: read.errorCode);
+      }
+      // The payload lands as any resource's does (04 §4.5): JSON as its
+      // value, other text as text, and binary as `{blob, mimeType}`.
+      return ActionResult.success(
+          data: read.isBinary
+              ? <String, dynamic>{
+                  'blob': read.content,
+                  'mimeType': read.mimeType,
+                }
+              : read.mimeType == 'application/json'
+                  ? read.jsonContent
+                  : read.content);
+    });
+    if (isForHandler) return null;
+    return result.success ? landed(result.data) : result;
+  }
+
   static final _logger = MCPLogger('ResourceActionExecutor');
 
+  /// A read waits for its answer under its cancellation handle (04 §4.15).
   @override
   Future<ActionResult> execute(
+    Map<String, dynamic> action,
+    RenderContext context,
+  ) =>
+      action['action'] == 'read'
+          ? _asGroup(context.actionHandler, action, context,
+              (context, _) => _run(action, context))
+          : _run(action, context);
+
+  Future<ActionResult> _run(
     Map<String, dynamic> action,
     RenderContext context,
   ) async {
@@ -1689,8 +2302,30 @@ class ResourceActionExecutor extends ActionExecutor {
       return ActionResult.error('Action is required for resource action');
     }
 
+    // Read a declared resource again (03 §3.5.6): it is named, not addressed.
+    if (actionType == 'refresh') {
+      final name = context.resolve<dynamic>(action['name']);
+      final declared = context.resources;
+      if (name is! String || declared == null || !declared.declares(name)) {
+        return ActionResult.error(
+            'resource.refresh: no declared resource "$name"',
+            errorCode: HostErrorCodes.notFound);
+      }
+      try {
+        await declared.refresh(name);
+        return ActionResult.success();
+      } catch (thrown) {
+        return _failed(thrown);
+      }
+    }
+
     if (uri == null) {
       return ActionResult.error('URI is required for resource action');
+    }
+
+    if (uri.startsWith('client://')) {
+      final answered = await _clientResource(action, context, actionType, uri);
+      if (answered != null) return answered;
     }
 
     // A subtree embedded by `view` watches its OWN origin's resources, not the
@@ -1698,6 +2333,16 @@ class ResourceActionExecutor extends ActionExecutor {
     // one silently succeeds against the wrong server: it registers a
     // subscription the app's own session will never receive updates for, and
     // the reading renders empty forever.
+    // A host that supplies the resource part is asked through it, for the
+    // document's own server and for another origin alike: the runtime
+    // reads and writes at `binding` itself.
+    final port = context.capabilities.resources;
+    if (port != null &&
+        const <String>{'subscribe', 'unsubscribe', 'read'}
+            .contains(actionType)) {
+      return _resourceThroughPort(action, context, actionType, uri, port);
+    }
+
     final resourceOrigin = context.origin;
     if (resourceOrigin != null &&
         const <String>{'subscribe', 'unsubscribe', 'read'}
@@ -1718,6 +2363,7 @@ class ResourceActionExecutor extends ActionExecutor {
           // Register the subscription in the runtime engine
           if (context.engine != null) {
             context.engine.registerResourceSubscription(uri, binding);
+            _notePlace(uri, binding, context);
           }
 
           // Call the resource subscribe handler. If the host throws (e.g.
@@ -1732,6 +2378,10 @@ class ResourceActionExecutor extends ActionExecutor {
                   'Calling onResourceSubscribe handler for $uri -> $binding');
               await context.onResourceSubscribe!(uri, binding);
               _logger.debug('onResourceSubscribe handler completed');
+              _keep(uri, action, context, () async {
+                context.engine?.unregisterResourceSubscription(uri);
+                await context.onResourceUnsubscribe?.call(uri);
+              });
             } catch (subscribeError, stack) {
               _logger.error(
                   'Resource subscribe failed for $uri', subscribeError, stack);
@@ -1748,6 +2398,7 @@ class ResourceActionExecutor extends ActionExecutor {
                     'event': {
                       'uri': uri,
                       'binding': binding,
+                      'code': _failed(subscribeError).errorCode,
                       'message': subscribeError.toString(),
                     },
                   },
@@ -1755,7 +2406,7 @@ class ResourceActionExecutor extends ActionExecutor {
                 await context.actionHandler
                     .execute(onSubscriptionError, errorContext);
               }
-              return ActionResult.error(
+              return _failed(subscribeError,
                   'Resource subscription failed for $uri: $subscribeError');
             }
           } else {
@@ -1763,13 +2414,14 @@ class ResourceActionExecutor extends ActionExecutor {
             // host with no handler was told it had succeeded and then waited
             // for data nobody had asked for.
             _logger.warning('No resource subscribe handler configured');
-            return ActionResult.error(
+            return _noWay(
                 'resource.subscribe: this host has no resource subscribe handler');
           }
           break;
 
         case 'unsubscribe':
           _logger.debug('Processing unsubscribe for URI: $uri');
+          _letGo(uri);
 
           // Unregister the subscription in the runtime engine
           if (context.engine != null) {
@@ -1788,7 +2440,7 @@ class ResourceActionExecutor extends ActionExecutor {
             // host with no handler was told it had succeeded and then waited
             // for data nobody had asked for.
             _logger.warning('No resource unsubscribe handler configured');
-            return ActionResult.error(
+            return _noWay(
                 'resource.unsubscribe: this host has no resource unsubscribe handler');
           }
           break;
@@ -1797,18 +2449,22 @@ class ResourceActionExecutor extends ActionExecutor {
           final binding = action['binding'] as String? ?? uri;
           _logger.debug(
               'Processing read (one-shot) for URI: $uri -> binding: $binding');
+          _notePlace(uri, binding, context);
           // Prefer the dedicated host callback when registered. Falls back
-          // to `onResourceSubscribe` for backward compatibility with hosts
-          // that have not adopted the separate read callback.
+          // to `onResourceSubscribe` for hosts that register no read
+          // callback.
           if (context.onResourceRead != null) {
             await context.onResourceRead!(uri, binding);
           } else if (context.onResourceSubscribe != null) {
             await context.onResourceSubscribe!(uri, binding);
-            // Legacy fallback behavior: when read borrows the subscribe
-            // callback (which may return a collection), surface the first
-            // item so the binding holds a single resource.
+            // The payload stays as it arrived (04 §4.5). A document below
+            // the version of `resourcePayloadOnly` (01 §1.7.5.1) keeps the
+            // first item of an array.
             final result = context.getValue(binding);
-            if (result is List && result.isNotEmpty) {
+            if (!DslRule.resourcePayloadOnly
+                    .holds(context.documentScope.dslVersion) &&
+                result is List &&
+                result.isNotEmpty) {
               context.setValue(binding, result.first);
             }
           } else {
@@ -1816,7 +2472,7 @@ class ResourceActionExecutor extends ActionExecutor {
             // host with no handler was told it had succeeded and then waited
             // for data nobody had asked for.
             _logger.warning('No resource read handler configured');
-            return ActionResult.error(
+            return _noWay(
                 'resource.read: this host has no resource read handler');
           }
           break;
@@ -1825,14 +2481,15 @@ class ResourceActionExecutor extends ActionExecutor {
           final binding = action['binding'] as String? ?? uri;
           _logger.debug(
               'Processing list (collection) for URI: $uri -> binding: $binding');
+          _notePlace(uri, binding, context);
           // Prefer the dedicated host callback when registered. Falls back
-          // to `onResourceSubscribe` for backward compatibility.
+          // to `onResourceSubscribe`.
           if (context.onResourceList != null) {
             await context.onResourceList!(uri, binding);
           } else if (context.onResourceSubscribe != null) {
             await context.onResourceSubscribe!(uri, binding);
-            // Legacy fallback behavior: ensure the binding holds a List
-            // even when the subscribe callback returned a scalar.
+            // Ensure the binding holds a List even when the subscribe
+            // callback wrote a scalar.
             final result = context.getValue(binding);
             if (result != null && result is! List) {
               context.setValue(binding, [result]);
@@ -1842,7 +2499,7 @@ class ResourceActionExecutor extends ActionExecutor {
             // host with no handler was told it had succeeded and then waited
             // for data nobody had asked for.
             _logger.warning('No resource list handler configured');
-            return ActionResult.error(
+            return _noWay(
                 'resource.list: this host has no resource list handler');
           }
           break;
@@ -1853,9 +2510,22 @@ class ResourceActionExecutor extends ActionExecutor {
 
       return ActionResult.success();
     } catch (e) {
-      return ActionResult.error(e.toString());
+      return _failed(e);
     }
   }
+
+  /// The host has no way to do it (04 §4.5).
+  static ActionResult _noWay(String message) =>
+      ActionResult.error(message, errorCode: HostErrorCodes.unsupported);
+
+  /// What the host threw: its own code where it names one with a
+  /// [HostError], `FAILED` otherwise.
+  static ActionResult _failed(Object thrown, [String? message]) =>
+      thrown is HostError
+          ? ActionResult.error(message ?? thrown.message,
+              errorCode: thrown.code, errorDetails: thrown.details)
+          : ActionResult.error(message ?? thrown.toString(),
+              errorCode: HostErrorCodes.failed);
 }
 
 /// Executes batch actions
@@ -1883,40 +2553,28 @@ class BatchActionExecutor extends ActionExecutor {
       return ActionResult.success();
     }
 
-    final parallel = action['parallel'] as bool? ?? false;
-    // Default stopOnError to false for graceful degradation
-    final stopOnError = action['stopOnError'] as bool? ?? false;
+    // `parallel` is the older way to write `sequential: false` (§4.7.1).
+    final parallel = !(readBool(action['sequential'], context) ??
+        !(readBool(action['parallel'], context) ?? false));
+    final stopOnError = readBool(action['stopOnError'], context) ?? false;
 
+    final handler = _actionHandler!;
     try {
-      if (parallel) {
-        // Execute all actions in parallel
-        final futures = actions
-            .map((a) =>
-                _actionHandler!.execute(a as Map<String, dynamic>, context))
-            .toList();
-
-        final results = await Future.wait(futures);
-
-        // Check if any failed
-        final failed = results.any((r) => !r.success);
-        if (failed && stopOnError) {
-          return ActionResult.error('One or more actions failed');
-        }
-      } else {
-        // Execute actions sequentially
-        for (final a in actions) {
-          final result = await _actionHandler!.execute(
-            a as Map<String, dynamic>,
-            context,
-          );
-
-          if (!result.success && stopOnError) {
-            return result;
+      return await _asGroup(handler, action, context, (context, over) async {
+        if (parallel) {
+          final results = await _atOnce(handler, actions, context);
+          for (final result in results) {
+            if (over(result)) return result;
           }
+          if (stopOnError && results.any((result) => !result.success)) {
+            return ActionResult.error('One or more actions failed');
+          }
+          return ActionResult.success();
         }
-      }
-
-      return ActionResult.success();
+        return await _inOrder(handler, actions, context, over,
+                stopOnError: stopOnError) ??
+            ActionResult.success();
+      });
     } catch (e) {
       return ActionResult.error(e.toString());
     }
@@ -1946,12 +2604,12 @@ class ConditionalActionExecutor extends ActionExecutor {
       final conditionResult = context.resolve<bool>(condition);
 
       if (conditionResult) {
-        final thenAction = action['then'] as Map<String, dynamic>?;
+        final thenAction = _callbackOf(action['then']);
         if (thenAction != null) {
           return await _actionHandler!.execute(thenAction, context);
         }
       } else {
-        final elseAction = action['else'] as Map<String, dynamic>?;
+        final elseAction = _callbackOf(action['else']);
         if (elseAction != null) {
           return await _actionHandler!.execute(elseAction, context);
         }
@@ -1976,37 +2634,34 @@ class DialogActionExecutor extends ActionExecutor {
   @override
   Future<ActionResult> execute(
     Map<String, dynamic> action,
-    RenderContext context,
+    RenderContext opener,
   ) async {
+    // A dialog stands over the page, not in what opened it: a tap in it does
+    // not reach the button that opened it.
+    final context = opener.withEventNode(null);
     final dialog = action['dialog'] as Map<String, dynamic>?;
 
     if (dialog == null) {
       return ActionResult.error('Dialog configuration is required');
     }
 
-    // Canonical type names with short-form aliases for
-    // backwards compatibility.
-    final rawType = dialog['type'] as String? ?? 'alert';
-    final dialogType = _canonicalDialogType(rawType);
-    final title = context.resolve(dialog['title']) as String?;
-    // `content` may be either a string (alertDialog / snackBar) or a widget
-    // definition (legacy bottomSheet / customDialog). Widget forms are
-    // resolved from `child` first (canonical), falling back to a
-    // Map-shaped `content` for backwards compatibility.
-    final contentRaw = dialog['content'];
-    final content =
-        contentRaw is String ? context.resolve(contentRaw) as String? : null;
-    final dismissible = dialog['dismissible'] as bool? ?? true;
-    final actions = dialog['actions'] as List<dynamic>?;
+    final dialogType =
+        _canonicalDialogType(dialog['type'] as String? ?? 'alert');
+    const surfaces = DialogSurfaces();
+    final p = <String, dynamic>{...dialog, DialogSurfaces.raised: true};
+    // `isDismissible` is the sheet's own name for it.
+    final dismissible = surfaces.boolOf(
+            (dialogType == 'bottomSheet' ? dialog['isDismissible'] : null) ??
+                dialog['dismissible'],
+            context) ??
+        true;
 
     _dialogService.navigatorResolver = () => navigatorFor(context);
 
-    // One dialog at a time: `DialogService.show` refuses a second one and
-    // answers null, and the alert / simple branches below then report
-    // `success: true` for a dialog that was never drawn. Two taps in quick
+    // One dialog at a time: the service refuses a second one and answers
+    // null, the answer a dismissed dialog gives. Two taps in quick
     // succession, or a batch declaring two dialogs, would leave the document
-    // believing the user had been asked. A capability that could not
-    // be performed is reported.
+    // believing the person had been asked.
     if (_dialogService.isShowing && dialogType != 'snackBar') {
       return ActionResult.error(
         'dialog.$dialogType: another dialog is already open, so this one was '
@@ -2014,157 +2669,83 @@ class DialogActionExecutor extends ActionExecutor {
       );
     }
 
+    final exit = DialogExit(() => navigatorFor(context)?.pop());
+
+    /// The surface follows state while it is open, as a page does.
+    Widget live(
+      BuildContext shown,
+      Widget Function(RenderContext context) draw,
+    ) {
+      exit.route ??= ModalRoute.of(shown);
+      return ListenableBuilder(
+        listenable: context.stateManager,
+        builder: (at, _) => draw(context.withBuildContext(at)),
+      );
+    }
+
+    Future<void> run(Object? raw) async {
+      final action = _callbackOf(context.resolve<Object?>(raw));
+      if (action != null) await context.actionHandler.execute(action, context);
+    }
+
     try {
       bool? result;
 
       switch (dialogType) {
         case 'alert':
-          // Convert actions to DialogAction objects. Each entry
-          // uses `onTap` as the canonical handler; legacy authors may pass
-          // `action` with the same meaning.
-          final dialogActions = actions?.map((actionDef) {
-            // The label is a value position like `title` and `content`, so
-            // `{{i18n.…}}` and other bindings are resolved here too.
-            final label = context.resolve(actionDef['label'])?.toString() ?? '';
-            final handler = actionDef['onTap'] ?? actionDef['action'];
-            final primary = actionDef['primary'] as bool? ?? false;
-
-            return DialogAction(
-              text: label,
-              onPressed: () async {
-                final navigatorContext = navigatorFor(context)?.context;
-                if (navigatorContext == null) return;
-
-                if (handler == 'close') {
-                  Navigator.of(navigatorContext).pop();
-                  return;
-                }
-                if (handler is Map<String, dynamic>) {
-                  // Close first, then fire the action, so the page rebuild
-                  // happens after the dialog is no longer on top of the
-                  // Navigator — avoids rendering the page with the dialog
-                  // still partially disposed.
-                  Navigator.of(navigatorContext).pop();
-                  await context.actionHandler.execute(handler, context);
-                  return;
-                }
-                // No handler provided — just close the dialog.
-                Navigator.of(navigatorContext).pop();
-              },
-              isDefault: primary,
-            );
-          }).toList();
-
-          await _dialogService.show(
-            content: Text(content ?? ''),
-            title: title,
-            actions: dialogActions,
+        case 'simple':
+          // With nothing to choose from it says what it has to say.
+          final options = context.resolve<Object?>(dialog['options']);
+          final chooses = dialogType == 'simple' &&
+              ((options is List && options.isNotEmpty) ||
+                  dialog['children'] is List);
+          await _dialogService.present<void>(
+            (shown) => live(
+              shown,
+              (at) => chooses
+                  ? surfaces.simple(p, at, exit: exit)
+                  : surfaces.alert(p, at, exit: exit),
+            ),
             barrierDismissible: dismissible,
-            type: DialogType.alert,
           );
           result = true;
           break;
 
-        case 'simple':
-          final options = dialog['options'] as List<dynamic>?;
-          if (options != null && options.isNotEmpty) {
-            final onSelect = dialog['onSelect'] as Map<String, dynamic>?;
-            final simpleActions = options.map((opt) {
-              final optMap = opt as Map<String, dynamic>;
-              final label = context.resolve(optMap['label'])?.toString() ?? '';
-              final value = optMap['value'];
-              return DialogAction(
-                text: label,
-                onPressed: () async {
-                  final navigatorContext = navigatorFor(context)?.context;
-                  if (navigatorContext == null) return;
-                  Navigator.of(navigatorContext).pop();
-                  if (onSelect != null) {
-                    final eventContext = context.createChildContext(
-                      variables: {
-                        'event': {'value': value, 'type': 'select'},
-                      },
-                    );
-                    await context.actionHandler.execute(onSelect, eventContext);
-                  }
-                },
-              );
-            }).toList();
-            await _dialogService.show(
-              content: const SizedBox.shrink(),
-              title: title,
-              actions: simpleActions,
-              barrierDismissible: dismissible,
-              type: DialogType.alert,
-            );
-            result = true;
-          } else {
-            await _dialogService.showAlert(
-              message: content ?? '',
-              title: title,
-            );
-            result = true;
-          }
-          break;
-
         case 'bottomSheet':
-          final childDef = _dialogChild(dialog);
-          if (childDef != null) {
-            // `isDismissible` (Flutter-style canonical for
-            // bottomSheet); `dismissible` accepted as shared dialog alias.
-            final sheetDismissible =
-                (dialog['isDismissible'] as bool?) ?? dismissible;
-            result = await _dialogService.showBottomSheet<bool>(
-              content: context.renderer.renderWidget(childDef, context),
-              isDismissible: sheetDismissible,
-              enableDrag: dialog['enableDrag'] as bool? ?? true,
-              backgroundColor: dialog['backgroundColor'] != null
-                  ? _parseColor(dialog['backgroundColor'] as String, context)
-                  : null,
-            );
-          }
+          if (!DialogSurfaces.hasContent(p)) break;
+          result = await _dialogService.presentSheet<bool>(
+            (shown) => live(shown, (at) => surfaces.sheetBody(p, at)),
+            isDismissible: dismissible,
+            enableDrag: surfaces.boolOf(dialog['enableDrag'], context) ?? true,
+            backgroundColor: surfaces.parseColor(
+                context.resolve(dialog['color'] ?? dialog['backgroundColor']),
+                context),
+            elevation: surfaces.dimensionOf(dialog['elevation'], context),
+            shape: DialogSurfaces.shapeOf(dialog['shape'], context,
+                radius: 16, topOnly: true),
+            clipBehavior: dialog['clipBehavior'] == null
+                ? null
+                : DialogSurfaces.clipOf(dialog['clipBehavior'], context),
+            constraints:
+                surfaces.constraintsOf(dialog['constraints'], context),
+          );
+          await run(dialog['onClosing']);
+          await exit.route?.completed;
           break;
 
         case 'custom':
-          final childDef = _dialogChild(dialog);
-          if (childDef != null) {
-            result = await _dialogService.show<bool>(
-              content: context.renderer.renderWidget(childDef, context),
-              title: title,
-              barrierDismissible: dismissible,
-              type: DialogType.custom,
-            );
-          }
+          if (!DialogSurfaces.hasContent(p)) break;
+          result = await _dialogService.present<bool>(
+            (shown) => live(shown, (at) => surfaces.custom(p, at)),
+            barrierDismissible: dismissible,
+          );
           break;
 
         case 'snackBar':
-          final message = contentRaw is String
-              ? context.resolve<String?>(contentRaw) ?? ''
-              : (dialog['message'] as String? ?? '');
-          final duration = (dialog['duration'] as num?)?.toInt() ?? 4000;
-          final snackAction = dialog['action'] as Map<String, dynamic>?;
           final navigatorContext = navigatorFor(context)?.context;
           if (navigatorContext != null) {
-            SnackBarAction? uiAction;
-            if (snackAction != null) {
-              final label = snackAction['label']?.toString() ?? '';
-              final tapAction = snackAction['onTap'] as Map<String, dynamic>?;
-              uiAction = SnackBarAction(
-                label: label,
-                onPressed: () {
-                  if (tapAction != null) {
-                    context.actionHandler.execute(tapAction, context);
-                  }
-                },
-              );
-            }
-            ScaffoldMessenger.of(navigatorContext).showSnackBar(
-              SnackBar(
-                content: Text(message),
-                duration: Duration(milliseconds: duration),
-                action: uiAction,
-              ),
-            );
+            surfaces.showBar(
+                ScaffoldMessenger.of(navigatorContext), p, context);
           }
           result = true;
           break;
@@ -2173,40 +2754,19 @@ class DialogActionExecutor extends ActionExecutor {
           return ActionResult.error('Unknown dialog type: $dialogType');
       }
 
-      // Handle onDismiss action if dialog was dismissed
-      if (result == null && action['onDismiss'] != null) {
-        final onDismiss = action['onDismiss'] as Map<String, dynamic>;
-        await context.actionHandler.execute(onDismiss, context);
+      // A bar tells of its end itself, once it has gone.
+      if (dialogType != 'snackBar' && !exit.chosen) {
+        await run(dialog['onClose']);
       }
+
+      // `onDismiss` belongs to the action: nothing was answered.
+      if (result == null) await run(action['onDismiss']);
 
       return ActionResult.success(data: result);
     } catch (e) {
       _logger.error('Error showing dialog: $e');
       return ActionResult.error(e.toString());
     }
-  }
-
-  /// Dialog colors through the one color parser.
-  ///
-  /// The previous copy read `#RRGGBB` with `int.parse` and no alpha channel,
-  /// so a six-digit hex became `0x00RRGGBB` — fully transparent. A dialog
-  /// asked for a background and got none.
-  Color? _parseColor(String colorString, RenderContext context) =>
-      DslColor.parse(
-        colorString,
-        slotResolver: context.themeManager.getColorValue,
-        where: 'dialog color',
-      );
-
-  /// Resolves the widget content for `customDialog` / `bottomSheet`.
-  /// Canonical key is `child`; legacy authors may pass a
-  /// widget-shaped `content`.
-  Map<String, dynamic>? _dialogChild(Map<String, dynamic> dialog) {
-    final child = dialog['child'];
-    if (child is Map<String, dynamic>) return child;
-    final content = dialog['content'];
-    if (content is Map<String, dynamic>) return content;
-    return null;
   }
 
   /// Maps canonical dialog widget type names to internal
@@ -2238,15 +2798,20 @@ class ClientActionExecutorWrapper extends ActionExecutor {
 
   ClientActionExecutorWrapper(this._clientHandler);
 
-  /// Expose the underlying PermissionManager for external access
-  PermissionManager get permissionManager => _clientHandler.permissionManager;
+  /// The handler client actions are executed by.
+  ClientActionHandler get clientHandler => _clientHandler;
 
   @override
   Future<ActionResult> execute(
     Map<String, dynamic> action,
     RenderContext context,
   ) async {
-    final result = await _clientHandler.execute(action, context);
+    final type = action['type'];
+    // Every client action waits for the host, and the host may ask a person
+    // first (04 §4.15).
+    final result = type is String
+        ? await _cancellable(type, action, context)
+        : await _clientHandler.execute(action, context);
 
     // `bindResult` works here too, as it does for `tool` actions.
     //
@@ -2263,6 +2828,41 @@ class ClientActionExecutorWrapper extends ActionExecutor {
       context.setValue(bindResult, result.data);
     }
     return result;
+  }
+
+  /// Runs the action under its cancellation handle (§4.15). Its `timeout` is the host's to keep: it runs from the call to
+  /// the host, not from a confirmation a person is still reading.
+  Future<ActionResult> _cancellable(
+    String type,
+    Map<String, dynamic> action,
+    RenderContext context,
+  ) async {
+    final outcome = await _waitInFlight(context.actionHandler, action, context,
+        type, (run) => _clientHandler.execute(action, context, wait: run));
+    switch (outcome.kind) {
+      case _WaitKind.result:
+        final result = outcome.value as ActionResult;
+        final onTimeout = _callbackOf(action['onTimeout']);
+        if (result.errorCode == ActionResult.timeoutCode &&
+            onTimeout != null) {
+          await DispatchOrigin.run(DispatchOrigin.timer,
+              () => context.actionHandler.execute(onTimeout, context));
+        }
+        return result;
+      case _WaitKind.failure:
+        // ignore: only_throw_errors
+        throw outcome.value as Object;
+      case _WaitKind.cancelled:
+        final onCancel = _callbackOf(action['onCancel']);
+        if (onCancel != null) {
+          await context.actionHandler.execute(onCancel, context);
+        }
+      case _WaitKind.timedOut:
+      case _WaitKind.detached:
+        break;
+    }
+    return ActionResult.error('"$type" was cancelled',
+        errorCode: ActionResult.cancelledCode);
   }
 }
 
@@ -2286,7 +2886,8 @@ class ChannelActionExecutor extends ActionExecutor {
     RenderContext context,
   ) async {
     final type = action['type'] as String?;
-    final channelName = action['channel'] as String?;
+    final channelName =
+        resolveBindings(action['channel'], context)?.toString();
 
     if (type == null) {
       return ActionResult.error('Channel action type is required');
@@ -2315,12 +2916,13 @@ class ChannelActionExecutor extends ActionExecutor {
       return ActionResult.error('Channel name is required for channel.$op');
     }
 
-    if (channelManager == null) {
+    // An embedded definition acts on its own channels, and on one of the
+    // document around it where it declares none of that name.
+    final manager = context.channels?.holderOf(channelName) ?? channelManager;
+    if (manager == null) {
       _logger.warning('No ChannelManager available for channel.$op');
       return ActionResult.error('ChannelManager not configured');
     }
-
-    final manager = channelManager!;
 
     if (!manager.hasChannel(channelName)) {
       // Reported, not skipped. The log line existed, but the *document* was
@@ -2340,12 +2942,7 @@ class ChannelActionExecutor extends ActionExecutor {
     try {
       switch (op) {
         case 'start':
-          final refused =
-              await manager.admit(channelName, surface: context.buildContext);
-          if (refused != null) return _refused(channelName, refused);
-          await manager.startChannel(channelName);
-          _logger.debug('Channel started: $channelName');
-          return ActionResult.success();
+          return await _start(manager, channelName, action, context);
 
         case 'stop':
           await manager.stopChannel(channelName);
@@ -2353,26 +2950,31 @@ class ChannelActionExecutor extends ActionExecutor {
           return ActionResult.success();
 
         case 'toggle':
-          if (!manager.isActive(channelName)) {
-            final refused =
-                await manager.admit(channelName, surface: context.buildContext);
-            if (refused != null) return _refused(channelName, refused);
+          // A toggle that stops ends the run under the callbacks of the
+          // action that started it and starts none, so it attaches none
+          // of its own (08 §8.6.4). A toggle that starts is a start.
+          if (manager.isRunning(channelName)) {
+            await manager.stopChannel(channelName);
+            _logger.debug('Channel toggled off: $channelName');
+            return ActionResult.success();
           }
-          await manager.toggleChannel(channelName);
-          _logger.debug('Channel toggled: $channelName');
-          return ActionResult.success();
+          return await _start(manager, channelName, action, context);
 
         case 'restart':
-          await manager.stopChannel(channelName);
-          final refused =
-              await manager.admit(channelName, surface: context.buildContext);
-          if (refused != null) return _refused(channelName, refused);
-          await manager.startChannel(channelName);
-          _logger.debug('Channel restarted: $channelName');
-          return ActionResult.success();
+          try {
+            await manager.stopChannel(channelName);
+          } on Object catch (error) {
+            // The run is over whether or not its transport closed cleanly.
+            _logger.warning('Channel $channelName did not close: $error');
+          }
+          return await _start(manager, channelName, action, context);
 
         case 'send':
-          final data = action['data'];
+          // What is sent is the action's `payload` (08 §8.6.3); `data` is
+          // the same field under the name earlier documents wrote.
+          final data = resolveBindings(
+              action.containsKey('payload') ? action['payload'] : action['data'],
+              context);
           _logger.debug('Channel send to $channelName: $data');
           await manager.sendToChannel(channelName, data);
           return ActionResult.success();
@@ -2382,8 +2984,63 @@ class ChannelActionExecutor extends ActionExecutor {
       }
     } catch (e) {
       _logger.error('Channel action error: $e');
-      return ActionResult.error('Channel action failed: $e');
+      // The failure carries the code the host named, or the one of a
+      // failure it did not name (08 §8.2.5): `FAILED` for a document that
+      // declares 1.5, none for an earlier one.
+      return ActionResult.error(
+        e is HostError ? e.message : 'Channel action failed: $e',
+        // What a channel of this type cannot do is told apart from what
+        // failed, as the channel's own `onError` tells it.
+        errorCode: e is HostError
+            ? e.code
+            : e is UnsupportedError
+                ? HostErrorCodes.unsupported
+                : manager.holds(DslRule.failureCodes, channelName)
+                    ? HostErrorCodes.failed
+                    : null,
+        errorDetails: <String, dynamic>{'channel': channelName},
+      );
     }
+  }
+
+  /// Starts [channelName] for [action]. The callbacks [action] wrote are
+  /// those of the run it starts (08 §8.6.4): a channel that is running
+  /// keeps the run it has, with the callbacks of the action that started
+  /// it, and the start changes nothing.
+  Future<ActionResult> _start(
+    ChannelManager manager,
+    String channelName,
+    Map<String, dynamic> action,
+    RenderContext context,
+  ) async {
+    final starts = !manager.isRunning(channelName);
+    if (starts) {
+      // Kept with the run, which may outlive the widget it was started from.
+      final from = context.documentScope;
+      manager.startsFrom(channelName,
+          scope: from, surface: context.liveBuildContext);
+      manager.startsWith(
+        channelName,
+        action,
+        // Where the action ran: its list item, its embedded view, its page.
+        scope: (callback, variables) => DispatchOrigin.run(
+            DispatchOrigin.runtime,
+            () => context.actionHandler.execute(
+                callback,
+                context.createChildContext(variables: variables)
+                  ..documentScope = from)),
+      );
+      final id = resolveBindings(action['id'], context);
+      if (id is String && id.isNotEmpty) manager.nameRun(channelName, id);
+    }
+    final run = manager.runOf(channelName);
+    final refused = await manager.startChannel(channelName);
+    if (refused != null) return _refused(channelName, refused);
+    if (starts && manager.runOf(channelName) == run) {
+      manager.startedWith(channelName, action);
+    }
+    _logger.debug('Channel started: $channelName');
+    return ActionResult.success();
   }
 }
 
@@ -2405,34 +3062,31 @@ class ParallelActionExecutor extends ActionExecutor {
       return ActionResult.error('Actions list is required for parallel');
     }
 
+    final handler = _actionHandler!;
     try {
-      final futures = actions
-          .map((a) =>
-              _actionHandler!.execute(a as Map<String, dynamic>, context))
-          .toList();
-
-      final results = await Future.wait(futures);
-      final hasError = results.any((r) => !r.success);
-
-      // Execute onAnyError callback if any action errored
-      if (hasError) {
-        final onAnyError = action['onAnyError'] as Map<String, dynamic>?;
-        if (onAnyError != null) {
-          await _actionHandler!.execute(onAnyError, context);
+      return await _asGroup(handler, action, context, (context, over) async {
+        final results = await _atOnce(handler, actions, context);
+        for (final result in results) {
+          if (over(result)) return result;
         }
-      }
+        final hasError = results.any((result) => !result.success);
 
-      // Execute onAllComplete callback after all parallel actions complete
-      final onAllComplete = action['onAllComplete'] as Map<String, dynamic>?;
-      if (onAllComplete != null) {
-        await _actionHandler!.execute(onAllComplete, context);
-      }
+        // Execute onAnyError callback if any action errored
+        if (hasError) {
+          final onAnyError = _callbackOf(action['onAnyError']);
+          if (onAnyError != null) await handler.execute(onAnyError, context);
+        }
 
-      if (hasError) {
-        return ActionResult.error('One or more parallel actions failed');
-      }
+        // Execute onAllComplete callback after all parallel actions complete
+        final onAllComplete = _callbackOf(action['onAllComplete']);
+        if (onAllComplete != null) {
+          await handler.execute(onAllComplete, context);
+        }
 
-      return ActionResult.success();
+        return hasError
+            ? ActionResult.error('One or more parallel actions failed')
+            : ActionResult.success();
+      });
     } catch (e) {
       return ActionResult.error(e.toString());
     }
@@ -2460,25 +3114,19 @@ class SequenceActionExecutor extends ActionExecutor {
     // Default stopOnError to true for sequence (Spec v1.0 L2976)
     final stopOnError = action['stopOnError'] as bool? ?? true;
 
+    final handler = _actionHandler!;
     try {
-      for (final a in actions) {
-        final result = await _actionHandler!.execute(
-          a as Map<String, dynamic>,
-          context,
-        );
+      return await _asGroup(handler, action, context, (context, over) async {
+        final ended = await _inOrder(handler, actions, context, over,
+            stopOnError: stopOnError);
+        if (ended != null) return ended;
 
-        if (!result.success && stopOnError) {
-          return result;
-        }
-      }
+        // Execute onComplete callback after all sequential actions complete
+        final onComplete = _callbackOf(action['onComplete']);
+        if (onComplete != null) await handler.execute(onComplete, context);
 
-      // Execute onComplete callback after all sequential actions complete
-      final onComplete = action['onComplete'] as Map<String, dynamic>?;
-      if (onComplete != null) {
-        await _actionHandler!.execute(onComplete, context);
-      }
-
-      return ActionResult.success();
+        return ActionResult.success();
+      });
     } catch (e) {
       return ActionResult.error(e.toString());
     }
@@ -2639,49 +3287,59 @@ class NotificationActionExecutor extends ActionExecutor {
     Map<String, dynamic> action,
     RenderContext context,
   ) async {
-    final message = action['message'] as String?;
-    if (message == null || message.isEmpty) {
+    final message = context.resolve<Object?>(action['message']);
+    if (message == null || message == '') {
       return ActionResult.error('Message is required for notification action');
     }
+    // A value that is no text shows nothing the document meant to say.
+    if (message is! String) {
+      return ActionResult.error(
+          'The message of a notification resolves to $message, not to text');
+    }
 
-    final severity = action['severity'] as String? ?? 'info';
-    final duration = action['duration'] as int? ?? 3000;
-    final position = action['position'] as String? ?? 'bottom';
-    // Try 'action' key first, then fallback to 'actionButton'
-    final actionButton =
-        (action['action'] ?? action['actionButton']) as Map<String, dynamic>?;
+    final severity = readString(action['severity'], context) ?? 'info';
+    final duration = readNumber(action['duration'], context)?.round() ?? 3000;
+    final position = readString(action['position'], context) ?? 'bottom';
+    // `actionButton` is an older name of `action`.
+    final button =
+        context.resolve<Object?>(action['action'] ?? action['actionButton']);
 
     try {
       final buildContext = context.buildContext;
       if (buildContext != null && buildContext.mounted) {
         SnackBarAction? snackBarAction;
-        if (actionButton != null) {
-          final label = actionButton['label'] as String? ?? 'Action';
-          final clickAction = actionButton['click'] as Map<String, dynamic>?;
+        if (button is Map) {
+          // `click` is an older name of `onTap`.
+          final onTap =
+              readAction(button['onTap'] ?? button['click'], context);
           snackBarAction = SnackBarAction(
-            label: label,
+            // An action the document left unlabelled has no label (spec 12
+            // §12.11).
+            label: readString(button['label'], context) ?? '',
             onPressed: () {
-              if (clickAction != null) {
-                context.handleAction(clickAction);
-              }
+              if (onTap != null) context.handleAction(onTap);
             },
           );
         }
 
+        final height = MediaQuery.sizeOf(buildContext).height;
+        // A bar rises from the bottom edge; the others float this far above.
+        final double? above = switch (position) {
+          'top' => height - 150,
+          'center' => (height - 48) / 2,
+          _ => null,
+        };
         final snackBar = SnackBar(
-          content: Text(context.resolve(message) as String? ?? message),
+          content: Text(message),
           duration: Duration(milliseconds: duration),
           backgroundColor: _severityColor(severity),
-          behavior: position == 'top'
-              ? SnackBarBehavior.floating
-              : SnackBarBehavior.fixed,
-          margin: position == 'top'
-              ? EdgeInsets.only(
-                  bottom: MediaQuery.of(buildContext).size.height - 150,
-                  left: 16,
-                  right: 16,
-                )
-              : null,
+          behavior: above == null
+              ? SnackBarBehavior.fixed
+              : SnackBarBehavior.floating,
+          margin: above == null
+              ? null
+              : EdgeInsets.only(
+                  bottom: max(0, above), left: 16, right: 16),
           action: snackBarAction,
         );
         ScaffoldMessenger.of(buildContext).showSnackBar(snackBar);
@@ -2725,6 +3383,13 @@ class AnimationActionExecutor extends ActionExecutor {
 
     _logger.debug('Animation action: $animAction on target: $target');
 
+    // The declared form (16 §16.2) drives the widget itself.
+    if (action['property'] != null ||
+        action['animation'] != null ||
+        action['animations'] != null) {
+      return _play(action, context.resolve<String?>(target) ?? target, context);
+    }
+
     // Animation actions are resolved at the widget level via animation controllers
     // Store the animation command in state for the target widget to pick up
     context.setValue('_animations.$target.action', animAction);
@@ -2735,6 +3400,40 @@ class AnimationActionExecutor extends ActionExecutor {
       context.setValue('_animations.$target.curve', action['curve']);
     }
 
+    return ActionResult.success();
+  }
+
+  static ActionResult _play(
+    Map<String, dynamic> action,
+    String target,
+    RenderContext context,
+  ) {
+    final tracks = animationTracksOf(action, context);
+    if (tracks.isEmpty) {
+      return ActionResult.error(
+          'The animation on "$target" names nothing to animate');
+    }
+    final widget = context.animations?.targetOf(target);
+    if (widget == null) {
+      return ActionResult.error(
+        'No widget with the id "$target" is on screen',
+        errorCode: 'ANIMATION_TARGET_NOT_FOUND',
+      );
+    }
+    for (final track in tracks) {
+      if (!widget.canDrive(track.property)) {
+        return ActionResult.error(
+            '"${track.property}" of "$target" cannot be animated');
+      }
+    }
+    final onComplete =
+        _callbackOf(context.resolve<Object?>(action['onComplete']));
+    widget.play(
+      tracks,
+      onComplete: onComplete == null
+          ? null
+          : () => unawaited(context.actionHandler.execute(onComplete, context)),
+    );
     return ActionResult.success();
   }
 }
@@ -2757,11 +3456,11 @@ class CancelActionExecutor extends ActionExecutor {
 
     _logger.debug('Cancelling action: $target');
 
-    final ended = _actionHandler?.cancelInFlight(target) ?? 0;
+    final ended = _actionHandler?.runs.cancel(target) ?? 0;
     _logger.debug('Cancelled $ended running action(s) for $target');
 
     // Execute onCancel callback if provided
-    final onCancel = action['onCancel'] as Map<String, dynamic>?;
+    final onCancel = _callbackOf(action['onCancel']);
     if (onCancel != null) {
       try {
         await context.handleAction(onCancel);
@@ -2854,7 +3553,6 @@ class IdentityActionExecutor extends ActionExecutor {
 /// Executes permission revoke actions (v1.1)
 class PermissionRevokeActionExecutor extends ActionExecutor {
   static final _logger = MCPLogger('PermissionRevokeActionExecutor');
-  ActionHandler? _actionHandler;
 
   @override
   Future<ActionResult> execute(
@@ -2906,15 +3604,28 @@ class PermissionRevokeActionExecutor extends ActionExecutor {
     // The grant itself is withdrawn first (spec 08 §8.7): stored grants are
     // cleared, running actions under it end refused, and channels that run
     // under it stop. The state write below then redraws what shows a status.
-    final manager = _actionHandler?.permissionManager;
-    final channels = _actionHandler?.channelManager;
+    // Revoking is the host's (06 §6.6.3): with no part to carry it out the
+    // action fails, and nothing is marked revoked that nobody revoked.
+    final scope = context.documentScope;
+    final revoked = await HostAction(
+      context.hostGate,
+      HostOperation('permission',
+          scope: scope, params: action, surface: context.liveBuildContext),
+    ).through(context.capabilities.permissions, 'permission',
+        (port, request) async {
+      await port.revoke(request, permissions);
+      return ActionResult.success();
+    });
+    if (!revoked.success) return revoked;
+    final identity = scope.permission.identity;
     for (final permission in permissions) {
-      _logger.debug('Revoking permission: $permission');
-      if (manager != null) {
-        await manager.revokePermission(permission);
-        await channels
-            ?.stopChannelsRequiring(manager.canonicalName(permission));
-      }
+      _logger.debug('Revoked permission: $permission');
+      // A host whose part tells of no revocations has it take effect too.
+      context.actionHandler.runs.endRevoked(PermissionRevoked(
+        PermissionRules.canonicalName(permission),
+        serverId: identity,
+        forUnnamed: identity == null,
+      ));
       // Update permission state binding
       context.setValue('permissions.$permission.status', 'revoked');
     }
@@ -2933,19 +3644,21 @@ class EventActionExecutor extends ActionExecutor {
     RenderContext context,
   ) async {
     final eventAction = action['action'] as String? ?? 'emit';
-    final event = action['event'] as String?;
+    final event = (action['event'] ?? action['name']) as String?;
 
     if (event == null || event.isEmpty) {
       return ActionResult.error('Event name is required for event action');
     }
 
     if (eventAction == 'emit') {
-      final data = action['data'];
+      final data = context.resolve<dynamic>(action['data']);
       _logger.debug('Emitting event: $event');
       // Store event data in state for listeners to pick up
       context.setValue('_events.$event.data', data);
       context.setValue(
           '_events.$event.timestamp', DateTime.now().toIso8601String());
+      context.actionHandler.events.emit(event, data, context,
+          bubble: readBool(action['bubble'], context) ?? false);
       return ActionResult.success();
     }
 
@@ -3184,36 +3897,6 @@ class PaymentActionExecutor extends ActionExecutor {
   }
 }
 
-/// How an [InFlightAction] wait was ended from outside.
-enum InFlightEnd { cancelled, detached }
-
-/// A running action that `cancel` (§4.11) or the removal of its page
-/// (§4.15) can end.
-class InFlightAction {
-  InFlightAction._(this.id, {this.owner, this.cancellable = false});
-
-  /// Cancellation id: the action's `id`, or its tool name.
-  final String id;
-
-  /// The page it was started from ([MCPPageWidget.pageOf]), when there is
-  /// one.
-  final Object? owner;
-
-  /// Whether an explicit `cancel` may end it (the action's `cancellable`).
-  final bool cancellable;
-
-  final Completer<InFlightEnd> _ended = Completer<InFlightEnd>();
-
-  /// Whether the wait has been ended from outside.
-  bool get isEnded => _ended.isCompleted;
-
-  bool _cancel(InFlightEnd end) {
-    if (_ended.isCompleted) return false;
-    _ended.complete(end);
-    return true;
-  }
-}
-
 enum _WaitKind { result, failure, timedOut, cancelled, detached }
 
 class _WaitOutcome {
@@ -3221,8 +3904,8 @@ class _WaitOutcome {
   const _WaitOutcome.timedOut() : this._(_WaitKind.timedOut);
   _WaitOutcome.result(dynamic value) : this._(_WaitKind.result, value);
   _WaitOutcome.failure(Object error) : this._(_WaitKind.failure, error);
-  _WaitOutcome.ended(InFlightEnd end)
-      : this._(end == InFlightEnd.cancelled
+  _WaitOutcome.ended(LiveRunEnd end)
+      : this._(end == LiveRunEnd.cancelled
             ? _WaitKind.cancelled
             : _WaitKind.detached);
 

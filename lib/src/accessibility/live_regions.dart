@@ -203,12 +203,17 @@ class StatusLiveRegion extends StatelessWidget {
   final Duration? autoDismiss;
   final VoidCallback? onDismiss;
 
+  /// The name of the dismiss control, as the host's words part gives it for
+  /// `action.dismiss` (spec 12 §12.11). With none the control is unnamed.
+  final String? dismissLabel;
+
   const StatusLiveRegion({
     super.key,
     required this.message,
     this.type = LiveRegionType.status,
     this.autoDismiss,
     this.onDismiss,
+    this.dismissLabel,
   });
 
   @override
@@ -262,7 +267,7 @@ class StatusLiveRegion extends StatelessWidget {
                   size: 18,
                 ),
                 onPressed: onDismiss,
-                tooltip: 'Dismiss',
+                tooltip: (dismissLabel?.isEmpty ?? true) ? null : dismissLabel,
               ),
           ],
         ),
@@ -365,7 +370,17 @@ class _LiveRegionBuilderState extends State<LiveRegionBuilder> {
 /// Progress indicator with live region announcements
 class AccessibleProgressIndicator extends StatefulWidget {
   final double? value;
+
+  /// The name read with the percentage. The caller supplies it — the
+  /// document's own label, or the host's word for `a11y.progress` (spec 12
+  /// §12.11). The runtime carries no word of its own: with no label the
+  /// percentage is announced alone and the indicator has no semantic label.
   final String? label;
+
+  /// The semantic value of an indicator with no [value]. The caller supplies
+  /// the host's word for `a11y.loading` (spec 12 §12.11); with none the
+  /// indicator has no semantic value.
+  final String? loadingLabel;
   final bool announceProgress;
   final Duration announcementInterval;
 
@@ -373,6 +388,7 @@ class AccessibleProgressIndicator extends StatefulWidget {
     super.key,
     this.value,
     this.label,
+    this.loadingLabel,
     this.announceProgress = true,
     this.announcementInterval = const Duration(seconds: 5),
   });
@@ -423,7 +439,7 @@ class _AccessibleProgressIndicatorState
     _announcementTimer = Timer.periodic(widget.announcementInterval, (_) {
       if (widget.value != null && widget.value != _lastAnnouncedValue) {
         final percentage = (widget.value! * 100).round();
-        final message = '${widget.label ?? 'Progress'}: $percentage%';
+        final message = _progressMessage(percentage);
 
         _announce(message, TextDirection.ltr);
         _lastAnnouncedValue = widget.value;
@@ -433,10 +449,17 @@ class _AccessibleProgressIndicatorState
     // Announce immediately
     if (widget.value != null) {
       final percentage = (widget.value! * 100).round();
-      final message = '${widget.label ?? 'Progress'}: $percentage%';
+      final message = _progressMessage(percentage);
       _announce(message, TextDirection.ltr);
       _lastAnnouncedValue = widget.value;
     }
+  }
+
+  String _progressMessage(int percentage) {
+    final label = widget.label;
+    return label == null || label.isEmpty
+        ? '$percentage%'
+        : '$label: $percentage%';
   }
 
   void _stopAnnouncementTimer() {
@@ -457,10 +480,12 @@ class _AccessibleProgressIndicatorState
         : const LinearProgressIndicator();
 
     return Semantics(
-      label: widget.label ?? 'Progress indicator',
+      label: (widget.label?.isEmpty ?? true) ? null : widget.label,
       value: widget.value != null
           ? '${(widget.value! * 100).round()}%'
-          : 'Loading',
+          : ((widget.loadingLabel?.isEmpty ?? true)
+              ? null
+              : widget.loadingLabel),
       child: progressIndicator,
     );
   }
@@ -473,6 +498,16 @@ class AccessibleFormField extends StatefulWidget {
   final TextEditingController? controller;
   final String? Function(String?)? validator;
   final bool announceErrors;
+
+  /// What is announced when an error goes away. The caller supplies the
+  /// host's word for `a11y.errorCleared` (spec 12 §12.11); the runtime
+  /// carries no word of its own, and with none nothing is announced.
+  final String? errorClearedLabel;
+
+  /// What an announced error is introduced by. The caller supplies the
+  /// host's word for `a11y.error` (spec 12 §12.11); with none the error text
+  /// is announced alone.
+  final String? errorLabel;
   final InputDecoration? decoration;
   final TextInputType? keyboardType;
   final bool obscureText;
@@ -484,6 +519,8 @@ class AccessibleFormField extends StatefulWidget {
     this.controller,
     this.validator,
     this.announceErrors = true,
+    this.errorClearedLabel,
+    this.errorLabel,
     this.decoration,
     this.keyboardType,
     this.obscureText = false,
@@ -547,12 +584,15 @@ class _AccessibleFormFieldState extends State<AccessibleFormField> {
           if (error != null) {
             LiveRegionManager.instance.announce(
               '${widget.fieldId}_error',
-              'Error: $error',
+              (widget.errorLabel?.isEmpty ?? true)
+                  ? error
+                  : '${widget.errorLabel}: $error',
             );
-          } else if (previous != null) {
+          } else if (previous != null &&
+              (widget.errorClearedLabel?.isNotEmpty ?? false)) {
             LiveRegionManager.instance.announce(
               '${widget.fieldId}_error',
-              'Error cleared',
+              widget.errorClearedLabel!,
             );
           }
         }

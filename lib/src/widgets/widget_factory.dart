@@ -1,12 +1,95 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart'
-    show lineHeightMultiplier;
+    show DslRule, lineHeightMultiplier;
 
+import '../events/event_tree.dart';
+import '../accessibility/accessibility_properties.dart';
 import '../renderer/render_context.dart';
+import 'accessibility/min_tap_target.dart';
 import '../utils/color_parser.dart';
+
+/// [build] with [insets] as fixed sides, for a widget whose inset parameter
+/// cannot follow the text direction on its own. Insets that already name
+/// fixed sides pass straight through, with no widget added.
+Widget withFixedInsets(EdgeInsetsGeometry? insets, Widget Function(EdgeInsets? insets) build) =>
+    insets == null || insets is EdgeInsets
+        ? build(insets as EdgeInsets?)
+        : Builder(builder: (context) => build(insets.resolve(Directionality.of(context))));
+
+/// A `BorderRadius` value: a number for every corner, or a map of `all` and
+/// the corners that differ from it. The `Start` / `End` corner names follow
+/// the text direction of the place the shape is drawn in; the `Left` /
+/// `Right` names are fixed corners. A map that names both kinds adds them.
+BorderRadiusGeometry? readBorderRadius(dynamic value) {
+  if (value is num) return BorderRadius.circular(value.toDouble());
+  if (value is! Map) return null;
+  double? at(String key) {
+    final v = value[key];
+    return v is num ? v.toDouble() : null;
+  }
+
+  final all = at('all');
+  final ts = at('topStart'), te = at('topEnd'), bs = at('bottomStart'), be = at('bottomEnd');
+  final tl = at('topLeft'), tr = at('topRight'), bl = at('bottomLeft'), br = at('bottomRight');
+  final directional = ts != null || te != null || bs != null || be != null;
+  final fixed = tl != null || tr != null || bl != null || br != null;
+  Radius r(double? v, [double? rest]) => Radius.circular(v ?? rest ?? 0);
+  if (!directional) {
+    return BorderRadius.only(topLeft: r(tl, all), topRight: r(tr, all), bottomLeft: r(bl, all), bottomRight: r(br, all));
+  }
+  final corners = BorderRadiusDirectional.only(
+    topStart: r(ts, all),
+    topEnd: r(te, all),
+    bottomStart: r(bs, all),
+    bottomEnd: r(be, all),
+  );
+  if (!fixed) return corners;
+  return corners.add(BorderRadius.only(topLeft: r(tl), topRight: r(tr), bottomLeft: r(bl), bottomRight: r(br)));
+}
+
+/// [built] with [wrap] around it, kept where its parent can still read it: a
+/// flex child, a positioned one and a bar with a preferred size stay the
+/// outermost widget. A `Spacer` is a gap and takes nothing.
+Widget insideParentData(Widget built, Widget Function(Widget child) wrap) =>
+    switch (built) {
+      Expanded() =>
+        Expanded(key: built.key, flex: built.flex, child: wrap(built.child)),
+      Flexible() => Flexible(
+          key: built.key,
+          flex: built.flex,
+          fit: built.fit,
+          child: wrap(built.child),
+        ),
+      Positioned() => Positioned(
+          key: built.key,
+          left: built.left,
+          top: built.top,
+          right: built.right,
+          bottom: built.bottom,
+          width: built.width,
+          height: built.height,
+          child: wrap(built.child),
+        ),
+      PositionedDirectional() => PositionedDirectional(
+          key: built.key,
+          start: built.start,
+          top: built.top,
+          end: built.end,
+          bottom: built.bottom,
+          width: built.width,
+          height: built.height,
+          child: wrap(built.child),
+        ),
+      PreferredSizeWidget() => PreferredSize(
+          preferredSize: built.preferredSize, child: wrap(built)),
+      Spacer() => built,
+      _ => wrap(built),
+    };
 
 /// Base class for widget factories
 abstract class WidgetFactory {
+  const WidgetFactory();
+
   /// Build a widget from definition and context
   Widget build(
     Map<String, dynamic> definition,
@@ -100,12 +183,12 @@ abstract class WidgetFactory {
       }
     }
 
-    // Handle accessibility (MCP UI DSL v1.0)
-    widget = _applyAccessibility(widget, properties, context);
+    widget = AccessibilityProperties.of(properties, context).apply(widget);
 
     // Handle key / testKey — wrap with KeyedSubtree for widget identity
     // testKey takes precedence over key (design doc: testKey is for testing)
-    final testKey = stringOf(properties['testKey'], context);
+    final testKey =
+        stringOf(properties['testKey'] ?? properties['testId'], context);
     final keyProp = stringOf(properties['key'], context);
     final widgetKey = testKey ?? keyProp;
     if (widgetKey != null) {
@@ -115,74 +198,79 @@ abstract class WidgetFactory {
       );
     }
 
+    _carriesCommon[widget] = true;
     return widget;
   }
 
-  /// Apply accessibility properties to widget
-  Widget _applyAccessibility(
-    Widget widget,
-    Map<String, dynamic> properties,
+  /// The widgets [applyCommonWrappers] handed back.
+  static final Expando<bool> _carriesCommon = Expando<bool>();
+
+  /// Whether this factory applies the common properties inside the widget it
+  /// builds, where the outermost one cannot show it.
+  bool get appliesCommonInside => false;
+
+  /// The common properties of 02 §2.2 on [built], where this factory left
+  /// them out. `visible` is the renderer's, and `enabled` belongs to the
+  /// widgets that declare it.
+  Widget completeCommon(
+    Widget built,
+    Map<String, dynamic> definition,
     RenderContext context,
   ) {
-    // Get accessibility properties
-    // Canonical camelCase keys with kebab-case fallback (backward compatibility)
-    final ariaLabel = context.resolve<String?>(
-        properties['ariaLabel'] ?? properties['aria-label']);
-    final ariaHidden = context.resolve<bool>(
-        properties['ariaHidden'] ?? properties['aria-hidden'] ?? false);
-    final ariaRole = context.resolve<String?>(
-        properties['ariaRole'] ?? properties['aria-role']);
-    final ariaDescription = context.resolve<String?>(
-        properties['ariaDescription'] ?? properties['aria-description']);
-    final ariaLiveRegion = context.resolve<String?>(
-        properties['ariaLive'] ?? properties['aria-live']);
-
-    // If aria-hidden is true, exclude from semantics tree
-    if (ariaHidden) {
-      return ExcludeSemantics(
-        child: widget,
-      );
-    }
-
-    // Apply semantic properties if any are specified
-    if (ariaLabel != null ||
-        ariaRole != null ||
-        ariaDescription != null ||
-        ariaLiveRegion != null) {
-      // Convert aria-live to Flutter's liveness
-      bool? isLiveRegion;
-      if (ariaLiveRegion != null) {
-        isLiveRegion =
-            ariaLiveRegion == 'polite' || ariaLiveRegion == 'assertive';
-      }
-
-      widget = Semantics(
-        label: ariaLabel,
-        hint: ariaDescription,
-        liveRegion: isLiveRegion,
-        // Map common ARIA roles to Flutter semantic properties
-        button: ariaRole == 'button',
-        link: ariaRole == 'link',
-        header: ariaRole == 'heading',
-        textField: ariaRole == 'textbox',
-        image: ariaRole == 'img',
-        slider: ariaRole == 'slider',
-        checked: ariaRole == 'checkbox'
-            ? null
-            : null, // Checkbox state handled by widget itself
-        child: widget,
-      );
-    }
-
-    return widget;
+    final carries = _carriesCommon[built] == true;
+    // The mark says this definition's properties are on it. A widget that
+    // hands on the branch it chose as it is has its own still to add.
+    _carriesCommon[built] = null;
+    if (appliesCommonInside || carries) return built;
+    if (!definition.keys.any(_commonNames.contains)) return built;
+    final properties = extractProperties(definition)
+      ..remove('visible')
+      ..remove('enabled');
+    return insideParentData(
+        built, (child) => applyCommonWrappers(child, properties, context));
   }
+
+  static const Set<String> _commonNames = {
+    'tooltip', 'click', 'accessibility', 'key', 'testKey', 'testId',
+    'semanticLabel', 'ariaLabel', 'aria-label', 'ariaHint', 'aria-hint',
+    'ariaRole', 'aria-role', 'role', 'ariaLive', 'aria-live', 'ariaHidden',
+    'aria-hidden', 'ariaDescription', 'aria-description',
+  };
 
   /// An `EdgeInsets` slot, read the way the registry declares it — a number,
   /// the `{value, unit}` dimension object, the `{all|horizontal|top|…}` map,
   /// or a binding resolving to any of them. `parseEdgeInsets` alone takes the
   /// raw value, so a bound padding produced no inset and no diagnostic.
+  ///
+  /// The result names fixed sides, so `start` and `end` count as left and
+  /// right here. A slot that can follow the text direction reads [insetsOf].
   EdgeInsets? edgeInsetsOf(dynamic raw, RenderContext context) =>
       parseEdgeInsets(readScalar(raw, context));
+
+  /// An `EdgeInsets` slot whose `start` and `end` follow the text direction
+  /// of the place it is laid out in; `left` and `right` stay fixed sides and
+  /// add to them. Without `start` or `end` the result is the plain
+  /// [EdgeInsets] that [edgeInsetsOf] gives.
+  EdgeInsetsGeometry? insetsOf(dynamic raw, RenderContext context) =>
+      parseInsets(readScalar(raw, context));
+
+  /// [insetsOf] for a value that is already resolved.
+  EdgeInsetsGeometry? parseInsets(dynamic value) {
+    if (value is! Map || (!value.containsKey('start') && !value.containsKey('end')) || value.containsKey('all')) {
+      return parseEdgeInsets(value);
+    }
+    final fixed = EdgeInsets.only(
+      left: parseDimension(value['left']) ?? 0,
+      right: parseDimension(value['right']) ?? 0,
+    );
+    final directional = EdgeInsetsDirectional.only(
+      start: parseDimension(value['start']) ?? 0,
+      end: parseDimension(value['end']) ?? 0,
+      top: parseDimension(value['top']) ?? parseDimension(value['vertical']) ?? 0,
+      bottom: parseDimension(value['bottom']) ?? parseDimension(value['vertical']) ?? 0,
+    );
+    return fixed == EdgeInsets.zero ? directional : directional.add(fixed);
+  }
 
   /// Parse EdgeInsets
   EdgeInsets? parseEdgeInsets(dynamic value) {
@@ -208,9 +296,9 @@ abstract class WidgetFactory {
       }
 
       return EdgeInsets.only(
-        left: parseDimension(value['left']) ?? 0,
+        left: (parseDimension(value['left']) ?? 0) + (parseDimension(value['start']) ?? 0),
         top: parseDimension(value['top']) ?? 0,
-        right: parseDimension(value['right']) ?? 0,
+        right: (parseDimension(value['right']) ?? 0) + (parseDimension(value['end']) ?? 0),
         bottom: parseDimension(value['bottom']) ?? 0,
       );
     }
@@ -239,6 +327,11 @@ abstract class WidgetFactory {
     return parseAlignment(value);
   }
 
+  /// An `Alignment` slot, read the way the registry declares it: see
+  /// [readAlignment].
+  AlignmentGeometry? alignmentOf(dynamic raw, RenderContext context) =>
+      readAlignment(raw, context);
+
 
   /// Parse a DSL color value into a Flutter [Color].
   ///
@@ -261,19 +354,14 @@ abstract class WidgetFactory {
     );
   }
 
-  /// Parse Alignment
+  /// An alignment name in visual coordinates: `start` is the left and `end`
+  /// the right whatever the text direction. A widget's `Alignment` slot is
+  /// read with [alignmentOf], which follows the text direction.
   Alignment? parseAlignment(dynamic value) {
     if (value == null) return null;
 
     if (value is String) {
       switch (value) {
-        // Alignment primitive — directional canonical
-        // (topStart / topEnd / bottomStart / bottomEnd, RTL-aware
-        // per Material 3). Visual aliases (topLeft / topRight /
-        // bottomLeft / bottomRight) are accepted at runtime for
-        // backward compat with bundles authored against pre-1.3
-        // spec drafts; the schema only validates the directional
-        // form.
         case 'topStart':
         case 'topLeft':
           return Alignment.topLeft;
@@ -404,7 +492,22 @@ abstract class WidgetFactory {
   List<dynamic>? listOf(dynamic raw, RenderContext context) =>
       readList(raw, context);
 
+  /// A list whose entries the factory resolves one by one: written out, it
+  /// is left as it is; a binding is resolved to the list it names.
+  List<dynamic>? entriesOf(dynamic raw, RenderContext context) =>
+      raw is List ? raw : listOf(raw, context);
+
+  /// [child] as one thing to tap, at least 48×48 to the touch where the
+  /// document's version asks for it (13 §13.6). For the parts of a widget; the
+  /// renderer does it for a widget that is one target as a whole.
+  static Widget tapTarget(Widget child, RenderContext context) =>
+      DslRule.touchTarget.holds(context.documentScope.dslVersion)
+          ? MinTapTarget(child: child)
+          : child;
+
   /// Parse BoxConstraints
+  /// Constraints written as a literal object. [constraintsOf] reads the slot
+  /// of a document, bindings included.
   BoxConstraints? parseConstraints(dynamic value) {
     if (value == null) return null;
 
@@ -418,6 +521,19 @@ abstract class WidgetFactory {
     }
 
     return null;
+  }
+
+  /// A `constraints` slot: the object, a binding to one, or an object whose
+  /// limits are bindings. A box reads it the way it reads its `width`.
+  BoxConstraints? constraintsOf(Object? raw, RenderContext context) {
+    final value = context.resolve<Object?>(raw);
+    if (value is! Map) return null;
+    return BoxConstraints(
+      minWidth: dimensionOf(value['minWidth'], context) ?? 0,
+      maxWidth: dimensionOf(value['maxWidth'], context) ?? double.infinity,
+      minHeight: dimensionOf(value['minHeight'], context) ?? 0,
+      maxHeight: dimensionOf(value['maxHeight'], context) ?? double.infinity,
+    );
   }
 
   // ===== M3 token shorthand resolvers =====================================
@@ -472,21 +588,9 @@ abstract class WidgetFactory {
         borderRadius: BorderRadius.circular(uniform.toDouble()),
       );
     }
-    final tl = (shape['topStart'] ?? shape['topLeft']) as num?;
-    final tr = (shape['topEnd'] ?? shape['topRight']) as num?;
-    final bl = (shape['bottomStart'] ?? shape['bottomLeft']) as num?;
-    final br = (shape['bottomEnd'] ?? shape['bottomRight']) as num?;
-    if (tl != null || tr != null || bl != null || br != null) {
-      return RoundedRectangleBorder(
-        borderRadius: BorderRadius.only(
-          topLeft: Radius.circular(tl?.toDouble() ?? 0),
-          topRight: Radius.circular(tr?.toDouble() ?? 0),
-          bottomLeft: Radius.circular(bl?.toDouble() ?? 0),
-          bottomRight: Radius.circular(br?.toDouble() ?? 0),
-        ),
-      );
-    }
-    return null;
+    const names = ['topStart', 'topEnd', 'bottomStart', 'bottomEnd', 'topLeft', 'topRight', 'bottomLeft', 'bottomRight'];
+    if (!names.any((n) => shape[n] is num)) return null;
+    return RoundedRectangleBorder(borderRadius: readBorderRadius(shape)!);
   }
 
   /// Resolve an M3 elevation level token (`level0` … `level5`) to its
@@ -631,10 +735,15 @@ List<Map<String, dynamic>> readActions(dynamic raw, RenderContext context) {
 /// `sequence`, which is what running them in order means — not to its
 /// first entry, which would silently drop the rest.
 Map<String, dynamic>? readAction(dynamic raw, RenderContext context) {
+  // `{delegate, action}` is a handler for descendants, not for the widget.
+  if (EventNode.isSelectorForm(raw)) return null;
   final actions = readActions(raw, context);
   if (actions.isEmpty) return null;
-  if (actions.length == 1) return actions.first;
-  return <String, dynamic>{'type': 'sequence', 'actions': actions};
+  final action = actions.length == 1
+      ? actions.first
+      : <String, dynamic>{'type': 'sequence', 'actions': actions};
+  EventHandlerMark.note(action, raw, context);
+  return action;
 }
 
 /// A `physics` slot — scroll response, read the same way by every scrollable:
@@ -662,6 +771,39 @@ ScrollPhysics? readScrollPhysics(dynamic raw, RenderContext context) {
       return const AlwaysScrollableScrollPhysics();
   }
   return null;
+}
+
+/// An `Alignment` slot: a name, an `{x, y}` pair in -1..1, or a binding to
+/// either.
+///
+/// The `Start` / `End` names follow the text direction — `topStart` is the
+/// top left where text runs left to right and the top right where it runs
+/// right to left. The `Left` / `Right` names and an `{x, y}` pair are visual
+/// and stay where they are.
+AlignmentGeometry? readAlignment(dynamic raw, RenderContext context) {
+  final v = raw is String ? readScalar(raw, context) : context.resolve<Object?>(raw);
+  if (v is Map) {
+    final x = v['x'], y = v['y'];
+    return x is num && y is num ? Alignment(x.toDouble(), y.toDouble()) : null;
+  }
+  return switch (v) {
+    'topStart' => AlignmentDirectional.topStart,
+    'topCenter' => Alignment.topCenter,
+    'topEnd' => AlignmentDirectional.topEnd,
+    'centerStart' => AlignmentDirectional.centerStart,
+    'center' => Alignment.center,
+    'centerEnd' => AlignmentDirectional.centerEnd,
+    'bottomStart' => AlignmentDirectional.bottomStart,
+    'bottomCenter' => Alignment.bottomCenter,
+    'bottomEnd' => AlignmentDirectional.bottomEnd,
+    'topLeft' => Alignment.topLeft,
+    'topRight' => Alignment.topRight,
+    'centerLeft' => Alignment.centerLeft,
+    'centerRight' => Alignment.centerRight,
+    'bottomLeft' => Alignment.bottomLeft,
+    'bottomRight' => Alignment.bottomRight,
+    _ => null,
+  };
 }
 
 /// An enum-valued slot: resolve the binding, then take the value only if it

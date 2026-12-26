@@ -12,7 +12,7 @@ class FittedBoxWidgetFactory extends WidgetFactory {
     // Extract properties
     final fit = _parseBoxFit(readEnum(properties['fit'], context)) ?? BoxFit.contain;
     final alignment =
-        parseAlignment(properties['alignment']) ?? Alignment.center;
+        alignmentOf(properties['alignment'], context) ?? Alignment.center;
     final clipBehavior = _parseClip(properties['clipBehavior']) ?? Clip.none;
 
     // Extract child widget (support both 'child' and 'children' per MCP UI DSL spec)

@@ -14,10 +14,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_mcp_ui_runtime/src/binding/client_binding_resolver.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../support/built_in_calls.dart';
+
 void main() {
   late ClientBindingResolver resolver;
 
-  setUp(() => resolver = ClientBindingResolver());
+  // Device facts are the host's (spec 08 §8.5); these tests read them as a
+  // host that installed the stock parts hands them out.
+  setUp(() {
+    resolver = ClientBindingResolver();
+    installBuiltInFacts(resolver);
+  });
 
   group('what counts as a client binding', () {
     test('only a fully wrapped client expression', () {
@@ -80,7 +87,6 @@ void main() {
       resolver.setSystemInfoPermission(false);
       expect(resolver.resolve('{{client.env.PATH}}'), isNull);
 
-      resolver.clearCache();
       resolver.setSystemInfoPermission(true);
       expect(resolver.resolve('{{client.env.PATH}}'), isNotNull,
           reason: 'the grant is what opens the namespace');
@@ -97,7 +103,6 @@ void main() {
         'PRIVATE_KEY',
         'NPM_AUTH_TOKEN',
       ]) {
-        resolver.clearCache();
         expect(resolver.resolve('{{client.env.$name}}'), isNull,
             reason: '$name must never reach a document');
       }
@@ -111,10 +116,8 @@ void main() {
       // be answered with a value the OS never had.
       resolver.setSystemInfoPermission(true);
       expect(resolver.resolve('{{client.env.PATH}}'), isNotNull);
-      resolver.clearCache();
       expect(resolver.resolve('{{client.env.path}}'), isNull);
 
-      resolver.clearCache();
       resolver.setSystemInfoPermission(false);
       expect(resolver.resolve('{{client.env.path}}'), isNull,
           reason: 'and it is still refused without the grant');
@@ -155,7 +158,6 @@ void main() {
         'theme.textOnError',
         'theme.textOnBackground',
       ]) {
-        resolver.clearCache();
         final value = resolver.resolve('{{client.$path}}');
         expect(value, isA<String>(), reason: '$path answered ${value.runtimeType}');
         expect(value as String, matches(RegExp(r'^#[0-9a-fA-F]{6,8}$')),
@@ -171,48 +173,26 @@ void main() {
       resolver.setHostTheme(ThemeData.dark());
       expect(resolver.resolve('{{client.theme}}'), 'dark');
 
-      resolver.clearCache();
       resolver.setHostTheme(ThemeData.light());
       expect(resolver.resolve('{{client.theme.mode}}'), 'light');
     });
   });
 
-  group('cache', () {
-    test('a resolved value is served from the cache while it is valid', () {
+  group('nothing is kept between reads', () {
+    test('a permission that is taken back closes the next read', () {
       resolver.setSystemInfoPermission(true);
-      final first = resolver.resolve('{{client.env.PATH}}');
-
-      // Revoking the permission does not change the cached answer — which is
-      // the point of pinning it: the cache is a read-through, and a host that
-      // revokes must clear it.
-      resolver.setSystemInfoPermission(false);
-      expect(resolver.resolve('{{client.env.PATH}}'), first);
-
-      resolver.clearCache();
-      expect(resolver.resolve('{{client.env.PATH}}'), isNull,
-          reason: 'after a clear the revoked permission is what answers');
-    });
-
-    test('caching can be turned off', () {
-      resolver
-        ..cacheEnabled = false
-        ..setSystemInfoPermission(true);
       expect(resolver.resolve('{{client.env.PATH}}'), isNotNull);
 
       resolver.setSystemInfoPermission(false);
-      expect(resolver.resolve('{{client.env.PATH}}'), isNull,
-          reason: 'with the cache off, every read asks again');
-    });
-
-    test('an expired cache is refreshed', () async {
-      resolver
-        ..cacheDurationSeconds = 0
-        ..setSystemInfoPermission(true);
-      expect(resolver.resolve('{{client.env.PATH}}'), isNotNull);
-
-      resolver.setSystemInfoPermission(false);
-      await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(resolver.resolve('{{client.env.PATH}}'), isNull);
+    });
+
+    test('a fact that changed is answered as it is now', () {
+      var name = 'first';
+      resolver.hostFact = (fact, _) => fact == 'userName' ? name : null;
+      expect(resolver.resolve('{{client.userName}}'), 'first');
+      name = 'second';
+      expect(resolver.resolve('{{client.userName}}'), 'second');
     });
   });
 
@@ -233,7 +213,6 @@ void main() {
       expect(all, isNotEmpty);
       for (final entry in all.entries) {
         if (entry.key.startsWith('env')) continue;
-        resolver.clearCache();
         expect(resolver.resolve('{{client.${entry.key}}}'), entry.value,
             reason: '${entry.key} disagreed between the two readers');
       }

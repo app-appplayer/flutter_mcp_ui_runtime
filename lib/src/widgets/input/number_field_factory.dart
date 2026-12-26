@@ -41,7 +41,10 @@ class NumberFieldFactory extends WidgetFactory {
     if (errorValue is String && errorValue.isNotEmpty) {
       errorText = errorValue;
     } else if (errorValue == true) {
-      errorText = 'Invalid value';
+      // `error: true` marks the field invalid. The message is the host's
+      // word for `validation.number` (spec 12 §12.11); with no word the
+      // field is marked invalid with no text.
+      errorText = context.word('validation.number');
     } else {
       errorText = null;
     }
@@ -108,24 +111,12 @@ class NumberFieldFactory extends WidgetFactory {
 
     /// Runs the document's `onChange` with the new value visible as
     /// `{{event.value}}`.
-    ///
-    /// The event is published through a child context like every other input
-    /// widget; the substitution of `{{event.value}}` keys inside `params` is
-    /// kept for documents written against it.
     void fireChange(num? value) {
-      final changeAction = properties['onChange'] ?? properties['change'];
-      if (changeAction is! Map<String, dynamic>) return;
-      final eventData = Map<String, dynamic>.from(changeAction);
-      if (eventData['params'] is Map<String, dynamic>) {
-        final params = Map<String, dynamic>.from(
-            eventData['params'] as Map<String, dynamic>);
-        params.forEach((key, raw) {
-          if (raw == '{{event.value}}') params[key] = value;
-        });
-        eventData['params'] = params;
-      }
+      final onChange =
+          actionOf(properties['onChange'] ?? properties['change'], context);
+      if (onChange == null) return;
       context.actionHandler.execute(
-        eventData,
+        onChange,
         context.createChildContext(
           variables: {
             'event': {'value': value, 'type': 'change'},
@@ -163,6 +154,8 @@ class NumberFieldFactory extends WidgetFactory {
       min: min,
       max: max,
       stepper: step > 0 && showStepper,
+      decreaseWord: context.wordOrNull('number.decrease'),
+      increaseWord: context.wordOrNull('number.increase'),
       enabled: enabled,
       decimal: effectiveDecimals > 0,
       inputFormatters: inputFormatters,
@@ -224,6 +217,8 @@ class _NumberField extends StatefulWidget {
     required this.min,
     required this.max,
     required this.stepper,
+    this.decreaseWord,
+    this.increaseWord,
     required this.enabled,
     required this.decimal,
     required this.inputFormatters,
@@ -243,6 +238,10 @@ class _NumberField extends StatefulWidget {
   final num? min;
   final num? max;
   final bool stepper;
+
+  /// The names of the two controls beside the field (12 §12.11).
+  final String? decreaseWord;
+  final String? increaseWord;
   final bool enabled;
   final bool decimal;
   final List<TextInputFormatter> inputFormatters;
@@ -340,11 +339,13 @@ class _NumberFieldState extends State<_NumberField> {
       children: [
         IconButton(
           icon: const Icon(Icons.remove),
+          tooltip: widget.decreaseWord,
           onPressed: widget.enabled ? () => _stepBy(-widget.step) : null,
         ),
         Expanded(child: field),
         IconButton(
           icon: const Icon(Icons.add),
+          tooltip: widget.increaseWord,
           onPressed: widget.enabled ? () => _stepBy(widget.step) : null,
         ),
       ],

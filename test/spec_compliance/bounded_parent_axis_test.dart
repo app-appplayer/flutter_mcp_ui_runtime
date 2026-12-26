@@ -232,7 +232,7 @@ Future<bool> _failsUnbounded(
 /// Widget names appearing in the first column of §2.15's table.
 Set<String> _documentedFromSpec() {
   final file = File(
-    p.join(_repoRoot(), 'specs', 'mcp_ui_dsl', 'spec', '1.4', '02_Widgets.md'),
+    p.join(_repoRoot(), 'specs', 'mcp_ui_dsl', 'spec', '1.5', '02_Widgets.md'),
   );
   if (!file.existsSync()) return const <String>{};
   final lines = file.readAsLinesSync();

@@ -10,6 +10,14 @@ import 'package:flutter_mcp_ui_runtime/src/plugins/plugin_hooks.dart';
 import 'package:flutter_mcp_ui_runtime/src/runtime/cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../support/host_parts/built_in_host_parts.dart';
+
+/// A manager that keeps its state through the stock storage part, as a host
+/// that installs the stock parts has it.
+CacheManager _cache() {
+  final storage = BuiltInStoragePort();
+  return CacheManager(enableDebugMode: true)..storageSource = () => storage;
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -18,10 +26,10 @@ void main() {
     setUp(() => SharedPreferences.setMockInitialValues(<String, Object>{}));
 
     test('state survives into a second manager through the store', () async {
-      final first = CacheManager(enableDebugMode: true);
+      final first = _cache();
       await first.cacheState('example.com:jobs', <String, dynamic>{'tab': 2});
 
-      final second = CacheManager(enableDebugMode: true);
+      final second = _cache();
       await second.loadPersistedState('example.com:jobs');
 
       expect(second.getCachedState('example.com:jobs'), <String, dynamic>{
@@ -32,7 +40,7 @@ void main() {
 
     test('a state that cannot be encoded is not written, and does not throw',
         () async {
-      final manager = CacheManager(enableDebugMode: true);
+      final manager = _cache();
 
       // A function is not JSON: the encode throws inside the persist step.
       await manager.cacheState('example.com:jobs', <String, dynamic>{
@@ -49,7 +57,7 @@ void main() {
       SharedPreferences.setMockInitialValues(<String, Object>{
         'mcp_ui_state_example.com:jobs': 'not json',
       });
-      final manager = CacheManager(enableDebugMode: true);
+      final manager = _cache();
 
       await manager.loadPersistedState('example.com:jobs');
 
@@ -59,12 +67,12 @@ void main() {
     });
 
     test('clearing removes what was persisted', () async {
-      final manager = CacheManager(enableDebugMode: true);
+      final manager = _cache();
       await manager.cacheState('example.com:jobs', <String, dynamic>{'a': 1});
 
       await manager.clearAll();
 
-      final second = CacheManager(enableDebugMode: true);
+      final second = _cache();
       await second.loadPersistedState('example.com:jobs');
       expect(second.getCachedState('example.com:jobs'), isNull);
     });

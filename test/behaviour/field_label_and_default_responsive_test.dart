@@ -11,6 +11,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_mcp_ui_runtime/flutter_mcp_ui_runtime.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 void main() {
   final live = <MCPUIRuntime>[];
@@ -22,9 +23,10 @@ void main() {
   });
 
   Future<void> pump(WidgetTester tester, Map<String, dynamic> content,
-      {Map<String, dynamic>? state}) async {
+      {Map<String, dynamic>? state, bool words = false}) async {
     final runtime = MCPUIRuntime();
     live.add(runtime);
+    if (words) runtime.engine.capabilities = BuiltInHostParts.all();
     final definition = <String, dynamic>{'type': 'page', 'content': content};
     if (state != null) {
       definition['runtime'] = {
@@ -73,10 +75,27 @@ void main() {
       expect(find.text('14:00'), findsOneWidget);
     });
 
-    testWidgets('a picker without a value still prompts', (tester) async {
-      await pump(tester, {'type': 'datePicker', 'label': 'Day'});
+    testWidgets('a picker without a value shows its placeholder under the label',
+        (tester) async {
+      await pump(tester,
+          {'type': 'datePicker', 'label': 'Day', 'placeholder': 'Pick one'});
       expect(find.text('Day'), findsOneWidget);
-      expect(find.text('Select Date'), findsOneWidget);
+      expect(find.text('Pick one'), findsOneWidget);
+    });
+
+    testWidgets('a labelled picker without a value names itself once',
+        (tester) async {
+      // 12 §12.11 — the host's prompt is for a picker with no value and no
+      // `label`; the label above the button already names this one.
+      await pump(tester, {'type': 'datePicker', 'label': 'Day'}, words: true);
+      expect(find.text('Day'), findsOneWidget);
+      expect(find.text('Select date'), findsNothing);
+    });
+
+    testWidgets('an unlabelled picker without a value prompts in the host\'s '
+        'word', (tester) async {
+      await pump(tester, {'type': 'datePicker'}, words: true);
+      expect(find.text('Select date'), findsOneWidget);
     });
   });
 

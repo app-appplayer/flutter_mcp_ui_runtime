@@ -18,7 +18,7 @@ class BadgeWidgetFactory extends WidgetFactory {
     final smallSize = boolOf(properties['smallSize'], context) ?? false;
     final isLabelVisible = boolOf(properties['isLabelVisible'], context) ?? true;
     final offset = _parseOffset(properties['offset']);
-    final alignment = parseAlignment(properties['alignment']);
+    final alignment = alignmentOf(properties['alignment'], context);
 
     // Build child widget
     Widget? child;

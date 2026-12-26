@@ -14,6 +14,7 @@ import 'package:flutter_mcp_ui_runtime/flutter_mcp_ui_runtime.dart';
 import 'package:flutter_mcp_ui_runtime/src/widgets/advanced/trend_factory.dart';
 
 import 'painted_probe.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 const _red = Color(0xFFFF0000);
 const _blue = Color(0xFF0000FF);
@@ -81,9 +82,13 @@ void main() {
     WidgetTester tester,
     Map<String, dynamic> trend, {
     Map<String, dynamic>? state,
+    bool words = true,
   }) async {
     final runtime = MCPUIRuntime();
     live.add(runtime);
+    // The return-to-live control takes its words from the host (spec 12
+    // §12.11).
+    if (words) runtime.engine.capabilities = BuiltInHostParts.all();
     final definition = <String, dynamic>{'type': 'page', 'content': trend};
     if (state != null) {
       definition['runtime'] = {
@@ -696,6 +701,24 @@ void main() {
       await tester.tap(find.text('Live'));
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.text('Live'), findsNothing);
+      await finish(tester);
+    });
+
+    testWidgets('with no words part the live control has no words and works',
+        (tester) async {
+      await render(tester, doc(), words: false);
+      Finder control() => find.descendant(
+          of: find.byType(TrendView),
+          matching: find.byWidgetPredicate(
+              (w) => w is Semantics && w.properties.button == true));
+      expect(control(), findsNothing);
+      await tester.drag(find.byType(TrendView), const Offset(120, 0));
+      await tester.pump();
+      expect(find.text('Live'), findsNothing);
+      expect(control(), findsOneWidget);
+      await tester.tap(control());
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(control(), findsNothing);
       await finish(tester);
     });
   });

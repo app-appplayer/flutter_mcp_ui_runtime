@@ -21,6 +21,8 @@ import 'package:flutter_mcp_ui_runtime/src/runtime/default_widgets.dart';
 import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
 import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
+import 'package:flutter_mcp_ui_runtime/src/capabilities/runtime_capabilities.dart';
+import 'package:flutter_mcp_ui_runtime/src/host/host_parts.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -331,140 +333,105 @@ void main() {
   });
 
   group('the confirmation gate', () {
-    Future<ActionResult> fire(
-      WidgetTester tester,
-      RenderContext context,
-      Map<String, dynamic> action,
-    ) {
-      final pending = handler.execute(action, context);
-      return pending;
-    }
+    // A confirmation is the host's window (spec 04 §4.12): the runtime asks
+    // the host's confirmation part and opens nothing itself.
+    late _Confirm confirm;
 
-    testWidgets('a client action with requireConfirmation asks first, and '
-        'Cancel stops it', (tester) async {
-      late BuildContext ctx;
-      await tester.pumpWidget(MaterialApp(
-        home: Builder(builder: (context) {
-          ctx = context;
-          return const Scaffold(body: Text('page'));
-        }),
-      ));
-      final context = contextFor(ctx);
+    setUp(() {
+      confirm = _Confirm();
+      handler.capabilitiesSource = () => RuntimeCapabilities(confirm: confirm);
+    });
 
-      final pending = fire(tester, context, {
+    test('a client action with requireConfirmation asks the host first, and '
+        'declining stops it', () async {
+      confirm.answer = false;
+
+      final result = await handler.execute({
         'type': 'client.exec',
         'requireConfirmation': true,
         'command': 'rm -rf /',
-      });
-      await tester.pumpAndSettle();
+      }, contextFor(null));
 
-      expect(find.text('Confirmation Required'), findsOneWidget);
-      await tester.tap(find.text('Cancel'));
-      await tester.pumpAndSettle();
-
-      final result = await pending;
+      expect(confirm.asked, [null],
+          reason: 'with no sentence of the document\'s the host asks in its '
+              'own words');
       expect(result.success, isFalse);
-      expect(result.error, contains('cancelled by user'),
+      expect(result.errorCode, 'CANCELED',
           reason: 'the whole point of the gate: declining has to stop the '
-              'action, not just close the dialog');
+              'action');
     });
 
-    testWidgets('confirmMessage is what the user is shown', (tester) async {
-      late BuildContext ctx;
-      await tester.pumpWidget(MaterialApp(
-        home: Builder(builder: (context) {
-          ctx = context;
-          return const Scaffold(body: Text('page'));
-        }),
-      ));
+    test('confirmMessage is what the host is handed', () async {
+      confirm.answer = false;
 
-      final pending = fire(tester, contextFor(ctx), {
+      await handler.execute({
         'type': 'client.exec',
         'confirmMessage': 'This will delete the archive. Continue?',
         'command': 'rm archive',
-      });
-      await tester.pumpAndSettle();
+      }, contextFor(null));
 
-      expect(find.text('This will delete the archive. Continue?'),
-          findsOneWidget,
+      expect(confirm.asked, ['This will delete the archive. Continue?'],
           reason: 'a generic "are you sure" tells the user nothing about what '
               'they are agreeing to');
-
-      await tester.tap(find.text('Cancel'));
-      await tester.pumpAndSettle();
-      await pending;
     });
 
-    testWidgets('Confirm carries the action on to its executor',
-        (tester) async {
-      late BuildContext ctx;
-      await tester.pumpWidget(MaterialApp(
-        home: Builder(builder: (context) {
-          ctx = context;
-          return const Scaffold(body: Text('page'));
-        }),
-      ));
+    test('confirming carries the action on to the operation', () async {
+      confirm.answer = true;
 
-      // A client verb with no executor behind it: the gate is what is under
-      // test, and the two outcomes are then told apart by the error alone.
-      // (A verb that really runs — `client.exec` — never returns inside a
-      // widget test's fake-async zone, so it cannot be used to measure this.)
-      final pending = fire(tester, contextFor(ctx), {
-        'type': 'client.nosuchverb',
+      final result = await handler.execute({
+        'type': 'client.exec',
         'requireConfirmation': true,
-      });
-      await tester.pumpAndSettle();
+        'command': 'ls',
+      }, contextFor(null));
 
-      await tester.tap(find.text('Confirm'));
-      await tester.pumpAndSettle();
-
-      final result = await pending;
-      expect(result.error, contains('Unknown action type'),
-          reason: 'the two buttons have to lead somewhere different — a '
-              'Confirm that ends the action the same way Cancel does is a '
-              'dialog that only ever refuses, and every test here so far '
-              'pressed Cancel');
+      // This host supplies no part that runs commands, so the two outcomes
+      // are told apart by the code alone.
+      expect(confirm.asked, hasLength(1));
+      expect(result.errorCode, 'UNSUPPORTED',
+          reason: 'the two answers have to lead somewhere different — a '
+              'confirmation that ends the action the way declining does is a '
+              'gate that only ever refuses');
     });
 
-    testWidgets('a non-client action is never gated', (tester) async {
-      late BuildContext ctx;
-      await tester.pumpWidget(MaterialApp(
-        home: Builder(builder: (context) {
-          ctx = context;
-          return const Scaffold(body: Text('page'));
-        }),
-      ));
+    test('with no confirmation part the action is not performed', () async {
+      handler.capabilitiesSource = () => RuntimeCapabilities.none;
 
+      final result = await handler.execute({
+        'type': 'client.getSystemInfo',
+        'requireConfirmation': true,
+      }, contextFor(null));
+
+      expect(result.success, isFalse);
+      expect(result.errorCode, 'UNSUPPORTED',
+          reason: 'nobody was there to ask, so nobody agreed');
+    });
+
+    test('a non-client action is never gated', () async {
       final result = await handler.execute({
         'type': 'state',
         'action': 'set',
         'binding': 'x',
         'value': 1,
         'requireConfirmation': true,
-      }, contextFor(ctx));
-      await tester.pumpAndSettle();
+      }, contextFor(null));
 
-      expect(find.text('Confirmation Required'), findsNothing,
-          reason: 'setting state is not a capability; a dialog in front of it '
-              'would train the user to tap Confirm without reading');
+      expect(confirm.asked, isEmpty,
+          reason: 'setting state is not a capability; a question in front of '
+              'it would train the user to agree without reading');
       expect(result.success, isTrue);
       expect(stateManager.get('x'), 1);
     });
-
-    testWidgets('with no surface to ask on the action proceeds unconfirmed — '
-        'pinned', (tester) async {
-      // Recorded rather than asserted as desirable. On a headless render there
-      // is no BuildContext, the gate is skipped, and the action runs. The
-      // permission manager is what refuses in that situation (its own
-      // fail-closed branch), so this is not the only line of defence — but a
-      // host relying on `requireConfirmation` alone gets nothing here.
-      final result = await handler.execute({
-        'type': 'client.getSystemInfo',
-        'requireConfirmation': true,
-      }, contextFor(null));
-
-      expect(result, isNotNull);
-      expect(find.text('Confirmation Required'), findsNothing);
-    });
   });
+}
+
+/// A host confirmation part that records what it is asked.
+class _Confirm implements ConfirmPort {
+  bool answer = false;
+  final List<String?> asked = [];
+
+  @override
+  Future<bool> confirm(HostRequest request, {String? message}) async {
+    asked.add(message);
+    return answer;
+  }
 }

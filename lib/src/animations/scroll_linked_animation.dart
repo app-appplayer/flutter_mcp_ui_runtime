@@ -1,6 +1,6 @@
 import 'gesture_animation.dart';
 
-/// Scroll-linked animation controller for MCP UI DSL v1.1.
+/// An `animation` whose `driver` is `scroll` (16 §16.8).
 ///
 /// Properties interpolate between defined values as the user scrolls
 /// within a target scrollable widget.
@@ -34,9 +34,9 @@ class ScrollLinkedAnimationController {
   }
 
   /// Get interpolated property values for a given scroll offset
-  Map<String, double> getPropertyValues(double scrollOffset) {
+  Map<String, Object?> getPropertyValues(double scrollOffset) {
     final progress = calculateProgress(scrollOffset);
-    final values = <String, double>{};
+    final values = <String, Object?>{};
     for (final entry in properties.entries) {
       values[entry.key] = entry.value.interpolate(progress);
     }

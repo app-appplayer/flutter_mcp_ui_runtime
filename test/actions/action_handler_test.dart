@@ -8,6 +8,7 @@ import 'package:flutter_mcp_ui_runtime/src/binding/binding_engine.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
 import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart' show StateActionDefinition;
+import '../support/host_parts/built_in_host_parts.dart';
 
 void main() {
   late ActionHandler actionHandler;
@@ -15,7 +16,10 @@ void main() {
   late StateManager stateManager;
 
   setUp(() {
-    actionHandler = ActionHandler();
+    // The stock parts under the built-in policy, as a host that changes
+    // nothing wires them.
+    final parts = BuiltInHostParts.all();
+    actionHandler = ActionHandler()..capabilitiesSource = () => parts;
     stateManager = StateManager();
     final bindingEngine = BindingEngine();
     final themeManager = ThemeManager();

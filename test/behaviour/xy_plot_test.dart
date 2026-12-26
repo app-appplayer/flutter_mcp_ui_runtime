@@ -7,6 +7,7 @@ import 'package:flutter_mcp_ui_runtime/flutter_mcp_ui_runtime.dart';
 import 'package:flutter_mcp_ui_runtime/src/widgets/advanced/xy_plot_factory.dart';
 
 import 'painted_probe.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 const _red = Color(0xFFFF0000);
 
@@ -22,9 +23,10 @@ void main() {
   final key = UniqueKey();
 
   Future<MCPUIRuntime> render(WidgetTester tester, Map<String, dynamic> plot,
-      {Map<String, dynamic>? state}) async {
+      {Map<String, dynamic>? state, bool words = false}) async {
     final runtime = MCPUIRuntime();
     live.add(runtime);
+    if (words) runtime.engine.capabilities = BuiltInHostParts.all();
     runtime.registerWidget('xyPlot', XyPlotWidgetFactory());
     await runtime.initialize({
       'type': 'page',
@@ -260,7 +262,7 @@ void main() {
         },
       ],
       'yAxis': {'unit': 'A'},
-    });
+    }, words: true);
     await tester.pump();
     final summary = r.stateManager.get<Map>('plotSummary');
     expect(summary, isNotNull);

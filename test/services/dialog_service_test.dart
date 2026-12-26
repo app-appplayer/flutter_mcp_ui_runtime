@@ -105,7 +105,7 @@ void main() {
         // The service requires a navigatorKey to be set in MaterialApp
         // This test verifies the expected behavior when it's not provided
         expect(
-          () => dialogService.showAlert(message: 'Test'),
+          () => dialogService.showAlert(message: 'Test', confirmText: 'OK'),
           throwsA(isA<StateError>()),
         );
       });

@@ -24,6 +24,20 @@ class PositionedWidgetFactory extends WidgetFactory {
       child = context.renderer.renderWidget(childData, context);
     }
 
+    // `start` and `end` follow the text direction of the stack; with either
+    // present the fixed sides are not read.
+    if (properties.containsKey('start') || properties.containsKey('end')) {
+      return PositionedDirectional(
+        start: dimensionOf(properties['start'], context),
+        top: top,
+        end: dimensionOf(properties['end'], context),
+        bottom: bottom,
+        width: width,
+        height: height,
+        child: child,
+      );
+    }
+
     return Positioned(
       left: left,
       top: top,

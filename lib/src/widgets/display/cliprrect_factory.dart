@@ -36,36 +36,7 @@ class ClipRRectWidgetFactory extends WidgetFactory {
     return applyCommonWrappers(clipRRect, properties, context);
   }
 
-  BorderRadius? _parseBorderRadius(dynamic value) {
-    if (value == null) return null;
-
-    if (value is num) {
-      return BorderRadius.circular(value.toDouble());
-    }
-
-    if (value is Map<String, dynamic>) {
-      if (value.containsKey('all')) {
-        return BorderRadius.circular(value['all'].toDouble());
-      }
-
-      // BorderRadius primitive: directional canonical
-      // (topStart / topEnd / bottomStart / bottomEnd). Visual aliases
-      // (topLeft / topRight / bottomLeft / bottomRight) are accepted
-      // at runtime for backward compat.
-      final tl = (value['topStart'] ?? value['topLeft']) as num?;
-      final tr = (value['topEnd'] ?? value['topRight']) as num?;
-      final bl = (value['bottomStart'] ?? value['bottomLeft']) as num?;
-      final br = (value['bottomEnd'] ?? value['bottomRight']) as num?;
-      return BorderRadius.only(
-        topLeft: Radius.circular(tl?.toDouble() ?? 0),
-        topRight: Radius.circular(tr?.toDouble() ?? 0),
-        bottomLeft: Radius.circular(bl?.toDouble() ?? 0),
-        bottomRight: Radius.circular(br?.toDouble() ?? 0),
-      );
-    }
-
-    return null;
-  }
+  BorderRadiusGeometry? _parseBorderRadius(dynamic value) => readBorderRadius(value);
 
   Clip? _parseClip(String? value) {
     switch (value) {

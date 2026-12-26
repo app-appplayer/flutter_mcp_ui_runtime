@@ -143,7 +143,9 @@ class DropdownWidgetFactory extends WidgetFactory {
                 // with `style.fontSize`).
                 height: tokens.itemHeight ?? 0,
                 padding: tokens.itemPadding,
-                child: Text(
+                child: _StartHere(
+                  here: i == selectedIndex,
+                  child: Text(
                   entries[i].value,
                   style: (style ?? const TextStyle()).copyWith(
                     // Menu items inherit `style.fontSize` (DSL spec
@@ -151,6 +153,7 @@ class DropdownWidgetFactory extends WidgetFactory {
                     fontSize: style?.fontSize ?? 13,
                     color: cs.onSurface,
                   ),
+                ),
                 ),
               ),
           ],
@@ -241,4 +244,29 @@ class DropdownWidgetFactory extends WidgetFactory {
         return null;
     }
   }
+}
+
+/// The option the keyboard starts from as the menu opens: the chosen one.
+class _StartHere extends StatefulWidget {
+  const _StartHere({required this.here, required this.child});
+
+  final bool here;
+  final Widget child;
+
+  @override
+  State<_StartHere> createState() => _StartHereState();
+}
+
+class _StartHereState extends State<_StartHere> {
+  @override
+  void initState() {
+    super.initState();
+    if (!widget.here) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Focus.maybeOf(context)?.requestFocus();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

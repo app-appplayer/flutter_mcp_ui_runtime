@@ -18,6 +18,8 @@ import 'dart:io';
 
 import 'package:flutter_mcp_ui_runtime/src/client_resources/client_resource_resolver.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../support/built_in_calls.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -29,7 +31,7 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     root = await Directory.systemTemp.createTemp('mcp_file_');
-    resolver = ClientResourceResolver()..setWorkingDirectory(root.path);
+    resolver = builtInResolver()..setWorkingDirectory(root.path);
     await resolver.init();
   });
 
@@ -229,7 +231,7 @@ void main() {
     });
 
     test('with no working directory set, the scheme says so', () async {
-      final bare = ClientResourceResolver();
+      final bare = builtInResolver();
       await bare.init();
 
       final result = await bare.resolve('client://workspace/a.txt');
@@ -306,7 +308,7 @@ void main() {
       SharedPreferences.setMockInitialValues(<String, Object>{
         'unrelated_host_setting': 'keep me',
       });
-      final fresh = ClientResourceResolver();
+      final fresh = builtInResolver();
       await fresh.init();
       await fresh.write('client://cache/a', '1');
       await fresh.write('client://cache/b', '2');
@@ -324,7 +326,7 @@ void main() {
     test('cache works without an explicit init', () async {
       // `init()` is lazy on this path; a host that never called it should get
       // a working cache rather than a null-check failure.
-      final lazy = ClientResourceResolver();
+      final lazy = builtInResolver();
       final written = await lazy.write('client://cache/lazy', 'ok');
       expect(written.success, isTrue, reason: written.error);
       expect((await lazy.resolve('client://cache/lazy')).content, 'ok');

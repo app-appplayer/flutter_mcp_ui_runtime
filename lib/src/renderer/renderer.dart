@@ -1,10 +1,20 @@
+import 'dart:async' show scheduleMicrotask;
+
+import '../events/event_tree.dart';
+import '../events/page_events.dart';
+import '../events/tap_zone.dart';
+import '../widgets/accessibility/min_tap_target.dart';
+import '../host/failure_reporter.dart';
 import '../form_factor/form_factor.dart';
 import '../i18n/i18n_manager.dart';
 import 'package:flutter/material.dart';
+import '../accessibility/accessibility_properties.dart';
+import '../animations/animation_target.dart';
 import '../widgets/lifecycle_host.dart';
+import '../widgets/widget_factory.dart' show insideParentData, readAction;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart' as core
-    show WidgetDefinition, PageDefinition, WidgetSpecRegistry;
+    show WidgetDefinition, PageDefinition, WidgetSpecRegistry, DslRule;
 
 import '../runtime/widget_registry.dart';
 import '../binding/binding_engine.dart';
@@ -73,12 +83,20 @@ class Renderer {
     final props = pageDefinition['properties'];
     final pin = FormFactor.pinOf(pageDefinition['responsive'] ??
         (props is Map ? props['responsive'] : null));
-    final page = _renderPageBody(pageDefinition);
+    final page = PageEvents(
+      declared: {if (props is Map) ...props.cast<String, dynamic>(), ...pageDefinition},
+      contextOf: createRootContext,
+      child: _renderPageBody(pageDefinition),
+    );
     // A page document renders into its host's tree, which has no runtime
     // scope: classify here so `theme.breakpoints` counts for it too.
     return Builder(
-      builder: (ctx) => FormFactor.scope(ctx, page,
-          pin: pin, boundaries: themeManager.breakpoints),
+      builder: (ctx) => FormFactor.scope(
+          ctx,
+          // Tab follows `accessibility.focusOrder`, then reading order.
+          FocusTraversalGroup(policy: OrderedTraversalPolicy(), child: page),
+          pin: pin,
+          boundaries: themeManager.breakpoints),
     );
   }
 
@@ -144,7 +162,7 @@ class Renderer {
       final renderCtx = createRootContext(ctx);
       return Scaffold(
         appBar: _buildAppBar(properties['appBar'], renderCtx),
-        body: content != null ? renderWidget(content, renderCtx) : Container(),
+        body: pageBody(content != null ? renderWidget(content, renderCtx) : Container()),
         floatingActionButton: _buildFloatingActionButton(
           properties['floatingAction'],
           renderCtx,
@@ -192,17 +210,30 @@ class Renderer {
     );
   }
 
+  /// A page's content, placed at the top on the side text starts from. The
+  /// content is offered the page's size and takes what it needs, as a
+  /// scaffold offers it; a scaffold alone puts it on the left whatever the
+  /// text direction.
+  static Widget pageBody(Widget content) =>
+      Align(alignment: AlignmentDirectional.topStart, child: content);
+
   Widget _renderDrawerPage(
     Map<String, dynamic> properties,
     Map<String, dynamic>? content,
   ) {
     final context = createRootContext(null);
     final drawer = properties['drawer'] as Map<String, dynamic>?;
+    final onClose = readAction(drawer?['onClose'], context);
 
     return Scaffold(
       appBar: _buildAppBar(properties['appBar'], context),
       drawer: drawer != null ? renderWidget(drawer, context) : null,
-      body: content != null ? renderWidget(content, context) : Container(),
+      onDrawerChanged: onClose == null
+          ? null
+          : (opened) {
+              if (!opened) context.handleAction(onClose);
+            },
+      body: pageBody(content != null ? renderWidget(content, context) : Container()),
     );
   }
 
@@ -250,41 +281,56 @@ class Renderer {
       definition: definition,
       context: context,
       label: (definition['type'] as String?) ?? 'widget',
-      child: _renderWidgetCore(definition, context),
+      child: _shown(definition, _animatable(definition, context)),
     );
     final wrap = _widgetWrapper;
     if (wrap == null) return built;
-    // ParentDataWidgets (Expanded / Flexible / Positioned) must remain a
-    // direct child of their parent (Row, Column, Stack) so the parent's
-    // RenderObject can read their ParentData. Wrapping the
-    // ParentDataWidget itself with anything (e.g. a host-supplied
-    // MetaData) would hide it from the parent and collapse the layout.
-    // Push the wrap *inside* the ParentDataWidget instead.
-    if (built is Expanded) {
-      return Expanded(
-        flex: built.flex,
-        child: wrap(built.child, definition),
+    return insideParentData(built, (child) => wrap(child, definition));
+  }
+
+  /// [built] as the same kind of widget whether it is hidden or not. Among
+  /// the children of a parent, one that turns into another kind takes the
+  /// state of its neighbours with it — text half typed in the next field.
+  static Widget _shown(Map<String, dynamic> definition, Widget built) =>
+      (definition['visible'] == null && definition['offlineBehavior'] == null) ||
+              built is ParentDataWidget ||
+              built is PreferredSizeWidget
+          ? built
+          : _Shown(child: built);
+
+  /// [definition] where the `animation` action can reach it (16 §16.2): a
+  /// widget with an `id`, or one that declares an animation of its own.
+  Widget _animatable(Map<String, dynamic> definition, RenderContext context) {
+    final built = _renderWidgetCore(definition, context);
+    final id = definition['id'] == null
+        ? null
+        : context.resolve<Object?>(definition['id'])?.toString();
+    final plays = AnimationTarget.playsByItself(definition) ||
+        AnimationTarget.isDriven(definition);
+    if (id == null && !plays) return built;
+    final service = context.animations;
+    if (service == null && !plays) return built;
+    var kept = true;
+    final wrapped = insideParentData(built, (child) {
+      kept = identical(child, built);
+      return AnimationTarget(
+        id: id,
+        definition: definition,
+        context: context,
+        service: service,
+        rebuild: (replaced) {
+          final again =
+              _renderWidgetCore({...definition, ...replaced}, context);
+          // What stays outside belongs to the parent and is not redrawn.
+          if (kept) return again;
+          var inner = again;
+          insideParentData(again, (child) => inner = child);
+          return inner;
+        },
+        child: child,
       );
-    }
-    if (built is Flexible) {
-      return Flexible(
-        flex: built.flex,
-        fit: built.fit,
-        child: wrap(built.child, definition),
-      );
-    }
-    if (built is Positioned) {
-      return Positioned(
-        left: built.left,
-        top: built.top,
-        right: built.right,
-        bottom: built.bottom,
-        width: built.width,
-        height: built.height,
-        child: wrap(built.child, definition),
-      );
-    }
-    return wrap(built, definition);
+    });
+    return wrapped;
   }
 
   /// Slots the runtime itself reads on any widget, so a child sitting in one
@@ -377,8 +423,25 @@ class Renderer {
       }
     }
 
+    if (definition.containsKey('offlineBehavior') ||
+        definition.containsKey('offlineTooltip')) {
+      return _offlineAware(definition, context);
+    }
+
+    // What the widget draws stands under it on an event's path.
+    final node = EventNode.under(
+        context, definition,
+        ownTap: core.WidgetSpecRegistry.getSpec(type)
+                ?.parameters
+                .containsKey('onTap') ??
+            true);
+    context = node.context;
+
     // Check cache first if caching is enabled and widget is cacheable
-    if (_widgetCache.enabled && _isCacheable(definition, type)) {
+    final cacheable = _widgetCache.enabled &&
+        !node.inTapZone &&
+        _isCacheable(definition, type);
+    if (cacheable) {
       final contextData = _extractCacheableContext(context);
       final cachedWidget = _widgetCache.get(definition, contextData);
       if (cachedWidget != null) {
@@ -399,7 +462,15 @@ class Renderer {
         data: {'type': type, 'phase': 'before'},
       );
 
-      final widget = factory.build(definition, context);
+      final built = factory.build(node.built, context);
+      final widget = _withEvents(
+          AccessibilityProperties.withDefaultRole(
+              type,
+              definition,
+              core.WidgetSpecRegistry.getSpec(type) == null
+                  ? built
+                  : factory.completeCommon(built, node.built, context)),
+          node);
 
       // Fire plugin onRender hook after rendering
       PluginHookManager.instance.fireHookSync(
@@ -408,7 +479,7 @@ class Renderer {
       );
 
       // Cache the widget if caching is enabled and it's cacheable
-      if (_widgetCache.enabled && _isCacheable(definition, type)) {
+      if (cacheable) {
         final contextData = _extractCacheableContext(context);
         _widgetCache.put(definition, contextData, widget);
       }
@@ -430,6 +501,119 @@ class Renderer {
       return _errorWidget(message, definition,
           error: e, stackTrace: stackTrace);
     }
+  }
+
+  /// A widget that says what it is without a network (15 §15.7).
+  Widget _offlineAware(Map<String, dynamic> definition, RenderContext context) {
+    final offline = context.isOffline;
+    final behavior = context.resolve<dynamic>(definition['offlineBehavior']);
+    if (offline && behavior == 'hide') return const SizedBox.shrink();
+    if (offline && behavior == 'fallback') {
+      final fallback = definition['offlineFallback'];
+      return fallback is Map<String, dynamic>
+          ? renderWidget(fallback, context)
+          : const SizedBox.shrink();
+    }
+    final tooltip =
+        context.resolve<dynamic>(definition['offlineTooltip'])?.toString();
+    final built = _renderWidgetCore(
+        {...definition}
+          ..remove('offlineBehavior')
+          ..remove('offlineTooltip'),
+        context);
+    // The same tree with and without a network, so what the widget holds —
+    // text half typed — stays.
+    return insideParentData(built, (child) {
+      if (behavior == 'disable') {
+        child = Semantics(
+          enabled: offline ? false : null,
+          child: ExcludeFocus(
+            excluding: offline,
+            child: IgnorePointer(
+              ignoring: offline,
+              child: Opacity(opacity: offline ? 0.38 : 1, child: child),
+            ),
+          ),
+        );
+      }
+      if (tooltip != null && tooltip.isNotEmpty) {
+        child = TooltipVisibility(
+          visible: offline,
+          child: Tooltip(
+            message: tooltip,
+            excludeFromSemantics: !offline,
+            child: child,
+          ),
+        );
+      }
+      return child;
+    });
+  }
+
+  /// [built] with what the events of [node] need around it.
+  Widget _withEvents(Widget built, EventNode node) {
+    final subscribes = node.property('on') is Map;
+    final enlarge = _takesTaps(node) &&
+        core.DslRule.touchTarget
+            .holds(node.context.documentScope.dslVersion);
+    if (!subscribes && !enlarge && !node.inTapZone) return built;
+    return insideParentData(built, (child) {
+      if (enlarge) child = MinTapTarget(child: child);
+      if (node.gathersTaps) {
+        child = TapZone(node: node, child: child);
+      } else if (node.inTapZone) {
+        child = TapZoneMember(node: node, child: child);
+      }
+      if (subscribes) child = EventSubscription(node: node, child: child);
+      return child;
+    });
+  }
+
+  /// The widgets that are one thing to tap whatever they declare.
+  static const Set<String> _tapped = {
+    'button', 'iconButton', 'checkbox', 'radio', 'toggle', 'listItem', //
+    'popupMenuButton', 'select', 'link', 'fileInput', 'voiceInput',
+  };
+
+  static bool _takesTaps(EventNode node) =>
+      _tapped.contains(node.definition['type']) ||
+      EventNames.pointer.any((event) {
+        final handler = node.handlerOf(event);
+        return handler != null &&
+            !(event == EventNames.tap && node.gathersTaps);
+      });
+
+  /// Hands the orientation the page on screen asks for to the host, where it
+  /// is not the one it has (14 §14.4.2).
+  ///
+  /// [page] is what asks, so that [releaseOrientation] knows whether another
+  /// page has taken its place.
+  void lockOrientation(String? asked, {Object? page}) {
+    _orientationOf = page;
+    final orientation = switch (asked) {
+      'portrait' || 'landscape' => asked!,
+      _ => 'any',
+    };
+    if (orientation == _orientationLock) return;
+    _orientationLock = orientation;
+    final port = actionHandler.capabilitiesSource().orientationLock;
+    if (port == null) return;
+    // A page asks while it is built; the host may rebuild in answer.
+    scheduleMicrotask(() async {
+      try {
+        await port.lock(orientation);
+      } catch (e, stack) {
+        _logger.error('The orientation lock failed', e, stack);
+      }
+    });
+  }
+
+  String _orientationLock = 'any';
+  Object? _orientationOf;
+
+  /// [page] is off the screen: with no page after it nothing is locked.
+  void releaseOrientation(Object page) {
+    if (identical(_orientationOf, page)) lockOrientation(null);
   }
 
   /// Render multiple child widget definitions
@@ -533,7 +717,7 @@ class Renderer {
   Future<Object?> Function(Map<String, dynamic> origin, String uri)?
       originResourceReader;
 
-  AppBar? _buildAppBar(
+  PreferredSizeWidget? _buildAppBar(
     Map<String, dynamic>? appBarDef,
     RenderContext context,
   ) {
@@ -542,8 +726,9 @@ class Renderer {
     // If it already has a type, use the factory
     if (appBarDef['type'] != null) {
       final widget = renderWidget(appBarDef, context);
-      if (widget is AppBar) {
-        return widget;
+      // A bar kept in its size by what surrounds it is a bar as well.
+      if (widget is AppBar || widget is PreferredSize) {
+        return widget as PreferredSizeWidget;
       } else if (widget is PreferredSizeWidget) {
         // Wrap in AppBar if it's a PreferredSizeWidget
         return AppBar(
@@ -626,8 +811,13 @@ class Renderer {
       }
     });
 
+    final state = context.stateManager;
     return {
-      'stateData': context.stateManager.getState(),
+      'stateData': state.getState(),
+      // A page reads `app.*` past what it holds under the same name
+      // (03 §3.4), so the application's state counts beside its own.
+      if (!identical(state.application, state))
+        'applicationState': state.application.getState(),
       // ThemeManager state full fingerprint — identity of the active
       // `_themeData` map ref + declared mode + host brightness override
       // + resolved effective mode. Captures every token (color slots /
@@ -650,6 +840,7 @@ class Renderer {
       // neither may answer for the other.
       'locale': context.i18nManager.currentLocale,
       'formFactor': context.formFactorName,
+      'orientation': context.orientationName,
     };
   }
 
@@ -699,6 +890,7 @@ class Renderer {
       // must not share a cached widget across calls or sessions, since the
       // expanded subtree's event closures capture the live RenderContext
       // (state manager, action handler) of the active engine.
+      'offlineWrapper', 'OfflineWidgetWrapper', 'offlineFallback',
       'use',
     };
 
@@ -718,6 +910,8 @@ class Renderer {
   bool _hasEventHandlers(Map<String, dynamic> properties) {
     const eventHandlers = {
       // Canonical v1.0 names (on + PascalCase)
+      'on',
+      'delegate',
       'onTap',
       'onDoubleTap',
       'onLongPress',
@@ -726,6 +920,9 @@ class Renderer {
       'onFocus',
       'onBlur',
       'onHover',
+      // Drawn by whether there is a network
+      'offlineBehavior',
+      'offlineTooltip',
       // Legacy aliases (backward compatibility)
       'onPressed',
       'onClick',
@@ -844,5 +1041,23 @@ class Renderer {
         'widgetType': widgetType,
       },
     );
+    // Every failure is handed to the host (spec 06 §6.6.7).
+    FailureReporter(actionHandler.capabilitiesSource).report(
+      actionHandler.documentScope,
+      message,
+      action: widgetType?.toString(),
+      error: error,
+      stackTrace: stackTrace,
+    );
   }
+}
+
+/// A widget that may be hidden.
+class _Shown extends StatelessWidget {
+  const _Shown({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => child;
 }

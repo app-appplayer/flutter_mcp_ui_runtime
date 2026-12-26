@@ -18,8 +18,6 @@ import 'package:flutter_mcp_ui_runtime/src/binding/binding_expression.dart';
 import 'package:flutter_mcp_ui_runtime/src/binding/resource_binding_resolver.dart';
 import 'package:flutter_mcp_ui_runtime/src/assets/asset_ref.dart';
 import 'package:flutter_mcp_ui_runtime/src/capabilities/runtime_capabilities.dart';
-import 'package:flutter_mcp_ui_runtime/src/client_resources/client_resource_resolver.dart'
-    show ClientResourceResolver;
 import 'package:flutter_mcp_ui_runtime/src/client_resources/resource_dependency_resolver.dart';
 import 'package:flutter_mcp_ui_runtime/src/core/client_resource_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/core/service_locator.dart';
@@ -31,6 +29,8 @@ import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
 import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../support/built_in_calls.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// A service that moves its own status the way a real one does — a connection
@@ -148,7 +148,7 @@ void main() {
       SharedPreferences.setMockInitialValues(<String, Object>{
         'mcp_client_cache_theme': '{"primary":"#000"}',
       });
-      final resources = ClientResourceResolver();
+      final resources = builtInResolver();
       await resources.init();
       final resolver = ResourceDependencyResolver(resources);
 
@@ -294,7 +294,7 @@ void main() {
       expect(DslAppMetadata.fromJson(<String, dynamic>{'name': 'x'}).splash, isNull);
     });
 
-    test('a channel merges its lifecycle block into params', () {
+    test('a channel reads its lifecycle block beside its params', () {
       final channel = ChannelConfig.fromJson(<String, dynamic>{
         'type': 'websocket',
         'params': <String, dynamic>{'url': 'ws://host'},
@@ -307,10 +307,8 @@ void main() {
       expect(channel.autoStart, isTrue);
       expect(channel.autoDispose, isTrue);
       expect(channel.params, containsPair('url', 'ws://host'),
-          reason: 'the lifecycle block must be added to the params, not '
-              'replace them — a merge that drops the url leaves the channel '
-              'with nowhere to connect');
-      expect(channel.params, containsPair('autoStart', true));
+          reason: 'reading the lifecycle block must not cost the channel its '
+              'parameters');
     });
   });
 

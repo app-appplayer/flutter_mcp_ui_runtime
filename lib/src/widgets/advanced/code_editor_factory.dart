@@ -3,71 +3,138 @@
 /// Provides a code editor with syntax highlighting and line numbers.
 library code_editor_factory;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderEditable;
+import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter/services.dart';
+import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart'
+    show DslRule;
 
+import '../../host/host_gate.dart';
 import '../../renderer/render_context.dart';
+import '../../utils/mcp_logger.dart';
 import '../widget_factory.dart';
+import 'code_folding.dart';
+import 'code_highlighter.dart';
 
-/// Editor palette — `(background, text, lineNumber)` triple resolved
-/// from the `theme` property. Each entry is the canonical fixed color
-/// set for that named editor theme.
-class _EditorPalette {
-  const _EditorPalette(this.background, this.text, this.lineNumber);
+/// An editor theme (spec 10 §10.14): the surface, its text and line
+/// numbers, and the colour of each kind of highlighted text.
+class EditorPalette {
+  const EditorPalette(
+      this.background, this.text, this.lineNumber, this.tokens);
   final Color background;
   final Color text;
   final Color lineNumber;
+  final Map<CodeToken, Color> tokens;
 }
 
-/// Languages the enum advertises. The runtime currently
-/// renders all of them as plain monospace text — actual syntax
-/// highlighting is on a separate implementation track. Listing the
-/// canonical names here keeps the runtime in lockstep with the spec
-/// (no silent fall-through when authors emit a documented value) and
-/// gives the future highlighter a single source of truth.
-const Set<String> _editorSupportedLanguages = {
-  'plaintext',
-  'javascript',
-  'typescript',
-  'python',
-  'java',
-  'kotlin',
-  'swift',
-  'rust',
-  'c',
-  'cpp',
-  'csharp',
-  'ruby',
-  'php',
-  'sql',
-};
+/// The palette [name] names; null where it names none.
+EditorPalette? editorPalette(String name) => switch (name) {
+      'vsLight' || 'light' => const EditorPalette(Color(0xFFFFFFFF), Color(0xFF1F2328), Color(0xFF6E7681), {
+        CodeToken.comment: Color(0xFF008000),
+        CodeToken.string: Color(0xFFA31515),
+        CodeToken.number: Color(0xFF098658),
+        CodeToken.keyword: Color(0xFF0000FF),
+        CodeToken.tag: Color(0xFF800000),
+        CodeToken.key: Color(0xFF0451A5),
+        CodeToken.heading: Color(0xFF800000),
+        CodeToken.code: Color(0xFFA31515),
+      }),
+      'vsDark' || 'dark' => const EditorPalette(Color(0xFF1E1E1E), Color(0xFFD4D4D4), Color(0xFF858585), {
+        CodeToken.comment: Color(0xFF6A9955),
+        CodeToken.string: Color(0xFFCE9178),
+        CodeToken.number: Color(0xFFB5CEA8),
+        CodeToken.keyword: Color(0xFF569CD6),
+        CodeToken.tag: Color(0xFF569CD6),
+        CodeToken.key: Color(0xFF9CDCFE),
+        CodeToken.heading: Color(0xFF569CD6),
+        CodeToken.code: Color(0xFFCE9178),
+      }),
+      'monokai' => const EditorPalette(Color(0xFF272822), Color(0xFFF8F8F2), Color(0xFF75715E), {
+        CodeToken.comment: Color(0xFF88846F),
+        CodeToken.string: Color(0xFFE6DB74),
+        CodeToken.number: Color(0xFFAE81FF),
+        CodeToken.keyword: Color(0xFFF92672),
+        CodeToken.tag: Color(0xFFF92672),
+        CodeToken.key: Color(0xFFA6E22E),
+        CodeToken.heading: Color(0xFFA6E22E),
+        CodeToken.code: Color(0xFFE6DB74),
+      }),
+      'solarizedLight' => const EditorPalette(Color(0xFFFDF6E3), Color(0xFF586E75), Color(0xFF93A1A1), {
+        CodeToken.comment: Color(0xFF93A1A1),
+        CodeToken.string: Color(0xFF2AA198),
+        CodeToken.number: Color(0xFFD33682),
+        CodeToken.keyword: Color(0xFF859900),
+        CodeToken.tag: Color(0xFF268BD2),
+        CodeToken.key: Color(0xFF268BD2),
+        CodeToken.heading: Color(0xFFCB4B16),
+        CodeToken.code: Color(0xFF2AA198),
+      }),
+      'solarizedDark' => const EditorPalette(Color(0xFF002B36), Color(0xFF93A1A1), Color(0xFF586E75), {
+        CodeToken.comment: Color(0xFF586E75),
+        CodeToken.string: Color(0xFF2AA198),
+        CodeToken.number: Color(0xFFD33682),
+        CodeToken.keyword: Color(0xFF859900),
+        CodeToken.tag: Color(0xFF268BD2),
+        CodeToken.key: Color(0xFF268BD2),
+        CodeToken.heading: Color(0xFFCB4B16),
+        CodeToken.code: Color(0xFF2AA198),
+      }),
+      'github' => const EditorPalette(Color(0xFFFFFFFF), Color(0xFF24292F), Color(0xFF6E7781), {
+        CodeToken.comment: Color(0xFF6E7781),
+        CodeToken.string: Color(0xFF0A3069),
+        CodeToken.number: Color(0xFF0550AE),
+        CodeToken.keyword: Color(0xFFCF222E),
+        CodeToken.tag: Color(0xFF116329),
+        CodeToken.key: Color(0xFF0550AE),
+        CodeToken.heading: Color(0xFF0550AE),
+        CodeToken.code: Color(0xFF0A3069),
+      }),
+      'dracula' => const EditorPalette(Color(0xFF282A36), Color(0xFFF8F8F2), Color(0xFF6272A4), {
+        CodeToken.comment: Color(0xFF6272A4),
+        CodeToken.string: Color(0xFFF1FA8C),
+        CodeToken.number: Color(0xFFBD93F9),
+        CodeToken.keyword: Color(0xFFFF79C6),
+        CodeToken.tag: Color(0xFFFF79C6),
+        CodeToken.key: Color(0xFF8BE9FD),
+        CodeToken.heading: Color(0xFFBD93F9),
+        CodeToken.code: Color(0xFF50FA7B),
+      }),
+      _ => null,
+    };
 
-_EditorPalette _resolveEditorPalette(String name) {
-  switch (name) {
-    case 'vsLight':
-    case 'light':
-      return const _EditorPalette(
-          Color(0xFFFFFFFF), Color(0xFF1F2328), Color(0xFF6E7681));
-    case 'monokai':
-      return const _EditorPalette(
-          Color(0xFF272822), Color(0xFFF8F8F2), Color(0xFF75715E));
-    case 'solarizedLight':
-      return const _EditorPalette(
-          Color(0xFFFDF6E3), Color(0xFF586E75), Color(0xFF93A1A1));
-    case 'solarizedDark':
-      return const _EditorPalette(
-          Color(0xFF002B36), Color(0xFF93A1A1), Color(0xFF586E75));
-    case 'github':
-      return const _EditorPalette(
-          Color(0xFFFFFFFF), Color(0xFF24292F), Color(0xFF6E7781));
-    case 'dracula':
-      return const _EditorPalette(
-          Color(0xFF282A36), Color(0xFFF8F8F2), Color(0xFF6272A4));
-    case 'vsDark':
-    case 'dark':
-    default:
-      return const _EditorPalette(
-          Color(0xFF1E1E1E), Color(0xFFD4D4D4), Color(0xFF858585));
+final MCPLogger _logger = MCPLogger('CodeEditorWidgetFactory');
+final Set<String> _warned = {};
+
+/// Says once that [value] is none [property] takes and what stands for it.
+/// An editor is built again with every change around it.
+void _warnUnknown(String property, String value, String fallback) {
+  if (_warned.add('$property=$value')) {
+    _logger.warning(
+        'codeEditor: "$value" is not a $property; using $fallback');
+  }
+}
+
+/// Copies [text] through the host's clipboard part (spec 06 §6.6). The
+/// person pressing the control is the consent, so the request is the
+/// widget's own, not a `client.clipboard` action. With no part, or where the
+/// host refuses, the failure goes to the host and nothing is drawn.
+Future<void> _copy(String text, RenderContext context) async {
+  try {
+    await context.hostGate.call(
+      HostOperation(
+        'codeEditor.copy',
+        scope: context.documentScope,
+        userInitiated: true,
+        surface: context.liveBuildContext,
+        reports: true,
+      ),
+      context.capabilities.clipboard,
+      (clipboard, request) => clipboard.write(request, text),
+    );
+  } on Exception catch (_) {
+    // Reported by the gate; the press ends here.
   }
 }
 
@@ -85,14 +152,13 @@ class CodeEditorWidgetFactory extends WidgetFactory {
         : (binding != null ? context.getState(binding) : '');
     final code = rawCode?.toString() ?? '';
     final rawLang = readEnum(properties['language'], context) ?? 'plaintext';
-    // Canonicalise legacy `plain` to `plaintext`; keep declared spec
-    // languages as-is so callers can later add highlighting per name.
-    final language = rawLang == 'plain' ? 'plaintext' : rawLang;
-    // Recognise the spec-declared set so a future highlighter can read
-    // off the same vocabulary; unknown values fall back to plaintext.
-    final declaredLanguage = _editorSupportedLanguages.contains(language)
-        ? language
-        : 'plaintext';
+    // `plain` is another spelling of `plaintext`. A language not named by
+    // the spec is shown as plain text (§10.14).
+    var language = rawLang == 'plain' ? 'plaintext' : rawLang;
+    if (!codeLanguages.contains(language)) {
+      _warnUnknown('language', language, 'plaintext');
+      language = 'plaintext';
+    }
     final readOnly = boolOf(properties['readOnly'], context) ?? false;
     final showLineNumbers = boolOf(properties['showLineNumbers'], context) ?? true;
     final fontSize = (dimensionOf(properties['fontSize'], context))?.toDouble() ?? 14.0;
@@ -113,7 +179,18 @@ class CodeEditorWidgetFactory extends WidgetFactory {
     // `vsLight` / `vsDark` / `monokai` / `solarizedLight` /
     // `solarizedDark` / `github` / `dracula`). Legacy `light` / `dark`
     // strings are accepted as aliases of `vsLight` / `vsDark`.
-    final palette = _resolveEditorPalette(theme);
+    //
+    // An unknown name is `vsLight` (§10.14). A document that declares a
+    // version before 1.5 is drawn in the default theme, as it always was.
+    var palette = editorPalette(theme);
+    if (palette == null) {
+      final fallback = DslRule.editorThemeFallback
+              .holds(context.documentScope.dslVersion)
+          ? 'vsLight'
+          : 'vsDark';
+      _warnUnknown('theme', theme, fallback);
+      palette = editorPalette(fallback)!;
+    }
     final defaultBg = palette.background;
     final defaultText = palette.text;
     final defaultLineNum = palette.lineNumber;
@@ -127,9 +204,20 @@ class CodeEditorWidgetFactory extends WidgetFactory {
     // Action handlers
     final onChange = actionOf(properties['onChange'] ?? properties['change'], context);
 
+    // `copyable` offers a copy-to-clipboard control over the editor surface.
+    final copyable = context.resolve<bool>(properties['copyable'] ?? false);
+
+    // An earlier document sees every line, as it always did.
+    final folds = CodeFolding.applies(language) &&
+        DslRule.codeFolding.holds(context.documentScope.dslVersion);
+
     Widget editor = _CodeEditor(
+      folds: folds,
+      expandAll: boolOf(properties['expandAll'], context) ?? true,
       code: code,
-      language: declaredLanguage,
+      language: language,
+      tokenColors: palette.tokens,
+      copyable: copyable,
       readOnly: readOnly,
       tabSize: tabSize,
       showLineNumbers: showLineNumbers,
@@ -142,28 +230,6 @@ class CodeEditorWidgetFactory extends WidgetFactory {
       context: context,
     );
 
-    // `copyable` offers a copy-to-clipboard control over the editor surface.
-    // Declared in 1.4 and never wired, so a document asking for it got a
-    // plain editor with no way to tell the control was missing.
-    final copyable = context.resolve<bool>(properties['copyable'] ?? false);
-    if (copyable) {
-      editor = Stack(
-        children: [
-          Positioned.fill(child: editor),
-          Positioned(
-            top: 4,
-            right: 4,
-            child: IconButton(
-              tooltip: 'Copy',
-              iconSize: 18,
-              icon: const Icon(Icons.copy),
-              onPressed: () => Clipboard.setData(ClipboardData(text: code)),
-            ),
-          ),
-        ],
-      );
-    }
-
     editor = SizedBox(
       width: width,
       height: height,
@@ -175,8 +241,15 @@ class CodeEditorWidgetFactory extends WidgetFactory {
 }
 
 class _CodeEditor extends StatefulWidget {
+  /// Whether regions can be folded at all.
+  final bool folds;
+
+  /// Whether every region is open on load.
+  final bool expandAll;
   final String code;
   final String language;
+  final Map<CodeToken, Color> tokenColors;
+  final bool copyable;
   final bool readOnly;
 
   /// Spaces inserted when Tab is pressed.
@@ -191,8 +264,12 @@ class _CodeEditor extends StatefulWidget {
   final RenderContext context;
 
   const _CodeEditor({
+    required this.folds,
+    required this.expandAll,
     required this.code,
     required this.language,
+    required this.tokenColors,
+    required this.copyable,
     required this.readOnly,
     this.tabSize = 2,
     required this.showLineNumbers,
@@ -210,14 +287,117 @@ class _CodeEditor extends StatefulWidget {
 }
 
 class _CodeEditorState extends State<_CodeEditor> {
-  late TextEditingController _controller;
+  late HighlightingController _controller;
   late ScrollController _scrollController;
   late ScrollController _lineNumberScrollController;
+  late final CodeFolding _folding = CodeFolding(tabSize: widget.tabSize);
+  final GlobalKey _field = GlobalKey();
+
+  /// How tall each line is drawn; a long one takes several rows.
+  List<double> _heights = const [];
+  Object? _measured;
+
+  /// The text the regions were last read from.
+  String? _read;
+
+  /// Reads the regions again after the text or the caret has moved.
+  void _follow() {
+    final text = _controller.text;
+    final loaded = (_read ?? '').isEmpty && text.isNotEmpty;
+    var changed = _read != text;
+    if (changed) {
+      _folding
+        ..tabSize = widget.tabSize
+        ..update(text);
+      _read = text;
+    }
+    if (loaded && widget.folds && !widget.expandAll) _folding.foldAll();
+    final caret = _controller.selection.extentOffset;
+    // What the caret goes to is shown, so nothing is edited out of sight.
+    if (caret >= 0 && _folding.reveal(caret)) changed = true;
+    if (!changed) return;
+    _controller.hidden = widget.folds ? _folding.hidden : const [];
+    // The text may be pushed while the tree is built.
+    if (WidgetsBinding.instance.schedulerPhase !=
+        SchedulerPhase.persistentCallbacks) {
+      setState(() {});
+    }
+  }
+
+  void _toggle(int line) {
+    _folding.toggle(line);
+    final caret = _controller.selection.extentOffset;
+    final hidden = _folding.hidden;
+    if (hidden.any((range) => caret >= range.start && caret <= range.end) &&
+        _folding.isFolded(line)) {
+      _controller.selection =
+          TextSelection.collapsed(offset: _folding.endOf(line));
+    }
+    setState(() => _controller.hidden = hidden);
+  }
+
+  /// Reads from the drawn text how tall its lines are.
+  void _measure() {
+    if (!mounted) return;
+    RenderEditable? found;
+    void find(RenderObject node) {
+      if (node is RenderEditable) {
+        found = node;
+      } else if (found == null) {
+        node.visitChildren(find);
+      }
+    }
+
+    final field = _field.currentContext?.findRenderObject();
+    if (field == null) return;
+    find(field);
+    final text = found;
+    if (text == null || !text.hasSize) return;
+    final key = (
+      _controller.text,
+      _controller.hidden,
+      text.size.width,
+      text.textScaler,
+      text.text?.style,
+    );
+    if (key == _measured) return;
+    _measured = key;
+    final painter = TextPainter(
+      text: text.text,
+      textDirection: text.textDirection,
+      textScaler: text.textScaler,
+      strutStyle: text.strutStyle,
+      locale: text.locale,
+      textHeightBehavior: text.textHeightBehavior,
+      textWidthBasis: text.textWidthBasis,
+    )..layout(
+        // The room a field keeps for its caret.
+        maxWidth: (text.size.width - text.cursorWidth - 1)
+            .clamp(0, double.infinity));
+    final heights = <double>[];
+    var height = 0.0;
+    for (final row in painter.computeLineMetrics()) {
+      height += row.height;
+      if (row.hardBreak) {
+        heights.add(height);
+        height = 0;
+      }
+    }
+    painter.dispose();
+    if (listEquals(heights, _heights)) return;
+    setState(() => _heights = heights);
+  }
 
   @override
   void initState() {
     super.initState();
-    _controller = TextEditingController(text: widget.code);
+    _controller = HighlightingController(
+      text: widget.code,
+      language: widget.language,
+      colors: widget.tokenColors,
+    );
+    _follow();
+    _controller.addListener(_follow);
     _scrollController = ScrollController();
     _lineNumberScrollController = ScrollController();
 
@@ -228,6 +408,9 @@ class _CodeEditorState extends State<_CodeEditor> {
   @override
   void didUpdateWidget(_CodeEditor oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _controller
+      ..language = widget.language
+      ..colors = widget.tokenColors;
     // Keep the editor in sync when the bound `code` prop changes after
     // the first build (e.g. state is hydrated asynchronously). Only push
     // the new text when it actually differs — rewriting the same string
@@ -272,10 +455,18 @@ class _CodeEditorState extends State<_CodeEditor> {
 
   @override
   Widget build(BuildContext context) {
-    final lines = _controller.text.split('\n');
-    final lineCount = lines.length;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _measure());
+    final lineCount = _folding.lines.length;
+    final hidden = _controller.hidden;
+    final row = widget.fontSize * widget.lineHeight;
+    double heightOf(int line) => line < _heights.length &&
+            _heights.length == lineCount
+        ? _heights[line]
+        : _folding.isHidden(line, hidden)
+            ? 0
+            : row;
 
-    return Container(
+    final surface = Container(
       decoration: BoxDecoration(
         color: widget.backgroundColor,
         borderRadius: BorderRadius.circular(8),
@@ -286,10 +477,11 @@ class _CodeEditorState extends State<_CodeEditor> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Line numbers
-          if (widget.showLineNumbers)
+          // Line numbers, and the controls of the regions
+          if (widget.showLineNumbers || widget.folds)
             Container(
-              width: 50,
+              width: (widget.showLineNumbers ? 50 : 0) +
+                  (widget.folds ? 20 : 0),
               padding: const EdgeInsets.symmetric(vertical: 12),
               decoration: BoxDecoration(
                 border: Border(
@@ -303,21 +495,12 @@ class _CodeEditorState extends State<_CodeEditor> {
                 padding: EdgeInsets.zero,
                 controller: _lineNumberScrollController,
                 itemCount: lineCount,
-                itemBuilder: (context, index) {
-                  return SizedBox(
-                    height: widget.fontSize * widget.lineHeight,
-                    child: Text(
-                      '${index + 1}',
-                      textAlign: TextAlign.right,
-                      style: TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: widget.fontSize,
-                        height: widget.lineHeight,
-                        color: widget.lineNumberColor,
-                      ),
-                    ),
-                  );
-                },
+                itemExtentBuilder: (index, _) =>
+                    index < lineCount ? heightOf(index) : null,
+                itemBuilder: (context, index) =>
+                    _folding.isHidden(index, hidden)
+                        ? const SizedBox.shrink()
+                        : _gutterLine(index, row),
               ),
             ),
           // Code editor
@@ -330,7 +513,13 @@ class _CodeEditorState extends State<_CodeEditor> {
                   const SingleActivator(LogicalKeyboardKey.tab): _insertTab,
                 },
                 child: TextField(
+                key: _field,
                 controller: _controller,
+                // A line drawn with no height keeps none. A disabled strut
+                // still gives each line the default font's.
+                strutStyle: hidden.isEmpty
+                    ? null
+                    : const StrutStyle(fontSize: 0.01, height: 1),
                 readOnly: widget.readOnly,
                 maxLines: null,
                 onChanged: _onChanged,
@@ -351,6 +540,66 @@ class _CodeEditorState extends State<_CodeEditor> {
           ),
         ],
       ),
+    );
+    if (!widget.copyable) return surface;
+    return Stack(
+      children: [
+        Positioned.fill(child: surface),
+        Positioned(
+          top: 4,
+          right: 4,
+          child: IconButton(
+            tooltip: widget.context.wordOrNull('action.copy'),
+            iconSize: 18,
+            icon: const Icon(Icons.copy),
+            // What the editor holds now, edits included.
+            onPressed: () => _copy(_controller.text, widget.context),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _gutterLine(int line, double row) {
+    final number = Text(
+      '${line + 1}',
+      textAlign: TextAlign.right,
+      style: TextStyle(
+        fontFamily: 'monospace',
+        fontSize: widget.fontSize,
+        height: widget.lineHeight,
+        color: widget.lineNumberColor,
+      ),
+    );
+    final folded = _folding.isFolded(line);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (widget.showLineNumbers) Expanded(child: number),
+        if (widget.folds)
+          SizedBox(
+            width: 20,
+            height: row,
+            child: !_folding.regions.containsKey(line)
+                ? null
+                : Semantics(
+                    button: true,
+                    expanded: !folded,
+                    label: widget.context.wordOrNull(
+                        folded ? 'codeEditor.unfold' : 'codeEditor.fold'),
+                    child: InkWell(
+                      onTap: () => _toggle(line),
+                      child: Icon(
+                        folded ? Icons.chevron_right : Icons.expand_more,
+                        size: row < 16 ? row : 16,
+                        color: folded
+                            ? widget.textColor
+                            : widget.lineNumberColor,
+                      ),
+                    ),
+                  ),
+          ),
+      ],
     );
   }
 

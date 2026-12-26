@@ -1,10 +1,11 @@
 import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart' as core;
+import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' show VoidCallback;
 
-import '../models/ui_definition.dart';
 import '../renderer/render_context.dart';
-import '../routing/page_state_scope.dart';
 import 'binding_expression.dart';
+import 'binding_source.dart';
 import 'client_binding_resolver.dart';
 import 'permission_binding_resolver.dart';
 import 'channel_binding_resolver.dart';
@@ -125,8 +126,80 @@ class BindingEngine {
   /// Get the sync binding resolver for external configuration
   SyncBindingResolver get syncBindingResolver => _syncBindingResolver;
 
+  /// Who answers each prefix of the namespace. A path no source owns is the
+  /// document's state.
+  late final Map<String, PathSource> _sources = {
+    'client': _clientBindingResolver,
+    'permissions': _permissionBindingResolver,
+    'channels': _channelBindingResolver,
+    'resources': _resourceBindingResolver,
+    'sync': _syncBindingResolver,
+    'runtime': RuntimeBindingSource(core.MCPUIDSLVersion.current, _read),
+    'i18n': const I18nBindingSource(),
+  };
+
   BindingEngine() {
     _registerDefaultTransforms();
+    _clientBindingResolver.onChanged = (paths) => changed('client', paths);
+  }
+
+  // --- Drawing again -------------------------------------------------------
+
+  /// The paths of the sources a document has read.
+  final Set<String> _pathsRead = {};
+
+  /// Those that draw what was read: the document, and each one embedded.
+  final Set<VoidCallback> _drawers = {};
+  bool _drawDue = false;
+
+  /// Calls [draw] when something a document read has changed.
+  void addDrawer(VoidCallback draw) => _drawers.add(draw);
+
+  void removeDrawer(VoidCallback draw) => _drawers.remove(draw);
+
+  /// Something under [prefix] has changed: [paths] below it, or any of them
+  /// where null. What was drawn from it is drawn again; a document that read
+  /// none of it is not. Changes made in one turn are drawn once, and never
+  /// inside the build that noticed them.
+  void changed(String prefix, [Set<String>? paths]) {
+    if (_drawDue || !_wasRead(prefix, paths)) return;
+    _drawDue = true;
+    scheduleMicrotask(() {
+      _drawDue = false;
+      for (final draw in _drawers.toList()) {
+        draw();
+      }
+    });
+  }
+
+  bool _wasRead(String prefix, Set<String>? paths) {
+    final roots = paths == null
+        ? [prefix]
+        : [for (final path in paths) '$prefix.$path'];
+    return _pathsRead.any((read) =>
+        roots.any((root) => read == root || read.startsWith('$root.')));
+  }
+
+  /// The value of [path], which its source owns.
+  Object? _read(BindingPath path, RenderContext context) {
+    _pathsRead.add('$path');
+    try {
+      return _sources[path.prefix]!.read(path, context);
+    } catch (e) {
+      // A source reads objects of the host's; one that fails has no value.
+      _logger.debug('Binding source failed for $path: $e');
+      return null;
+    }
+  }
+
+  /// Whether a source has [path]. One that does not have it yet may come to:
+  /// a page is drawn before its channels are declared. So the path counts as
+  /// read either way, and what was drawn from it follows.
+  bool _isOwned(BindingPath path, RenderContext context) {
+    final source = _sources[path.prefix];
+    if (source == null) return false;
+    _pathsRead.add('$path');
+    return source.owns(path, context);
   }
 
   void _registerDefaultTransforms() {
@@ -290,42 +363,6 @@ class BindingEngine {
         }
       }
 
-      // v1.1: Check for client binding
-      if (_clientBindingResolver.isClientBinding(value)) {
-        final clientValue = _clientBindingResolver.resolve(value);
-        _logger.debug('Client binding resolved: $value -> $clientValue');
-        return _convertToType<T>(clientValue);
-      }
-
-      // v1.1: Check for permissions binding
-      if (_permissionBindingResolver.isPermissionBinding(value)) {
-        final permValue = _permissionBindingResolver.resolve(value,
-            page: _declarationOn(context));
-        _logger.debug('Permission binding resolved: $value -> $permValue');
-        return _convertToType<T>(permValue);
-      }
-
-      // v1.1: Check for channels binding
-      if (_channelBindingResolver.isChannelBinding(value)) {
-        final channelValue = _channelBindingResolver.resolve(value);
-        _logger.debug('Channel binding resolved: $value -> $channelValue');
-        return _convertToType<T>(channelValue);
-      }
-
-      // v1.1: Check for resources binding
-      if (_resourceBindingResolver.isResourceBinding(value)) {
-        final resourceValue = _resourceBindingResolver.resolve(value);
-        _logger.debug('Resource binding resolved: $value -> $resourceValue');
-        return _convertToType<T>(resourceValue);
-      }
-
-      // v1.1: Check for sync binding
-      if (_syncBindingResolver.isSyncBinding(value)) {
-        final syncValue = _syncBindingResolver.resolve(value);
-        _logger.debug('Sync binding resolved: $value -> $syncValue');
-        return _convertToType<T>(syncValue);
-      }
-
       if (isBindingExpression(value)) {
         _logger.debug('isBindingExpression true for: "$value"');
         return _resolveBinding<T>(value, context);
@@ -407,25 +444,10 @@ class BindingEngine {
     // `{{i18n.itemCount({count: 5})}}` is one binding (§12.2.2).
     for (final span in _bindingSpans(content)) {
       final fullMatch = content.substring(span.$1, span.$2); // "{{count}}"
-      final expression = span.$3; // e.g., "count"
 
       try {
-        dynamic finalValue;
-        final i18n = _resolveI18nForm(expression, context);
-        if (i18n != null) {
-          finalValue = i18n;
-        } else {
-          // Convert to BindingExpression for evaluation (with caching)
-          final parsed = _convertCachedToBinding(expression);
-          final resolvedValue = _evaluateExpression(parsed, context);
-
-          // Apply transform if specified
-          finalValue = resolvedValue;
-          if (parsed.transform != null &&
-              _transforms.containsKey(parsed.transform)) {
-            finalValue = _transforms[parsed.transform]!(resolvedValue);
-          }
-        }
+        final dynamic finalValue =
+            _resolveBinding<dynamic>(fullMatch, context);
 
         // Replace the binding with the resolved value (format numbers nicely)
         String valueString;
@@ -592,6 +614,14 @@ class BindingEngine {
     final i18n = _resolveI18nForm(expr, context);
     if (i18n != null) return _convertToType<T>(i18n);
 
+    // A name may hold a `-` (`channels.my-feed.state`): it is one where a
+    // source answers for it, and a subtraction where none does.
+    final path = BindingPath.parse(expr);
+    if (path != null && path.isAmbiguous && _isOwned(path, context)) {
+      final value = _read(path, context);
+      if (value != null) return _convertToType<T>(value);
+    }
+
     // Convert to BindingExpression for evaluation (with caching)
     final parsed = _convertCachedToBinding(expr);
 
@@ -736,6 +766,9 @@ class BindingEngine {
       BindingExpression expr, RenderContext context) {
     // Path has already been converted from a?.b?.c to a.b.c
     // We need to safely traverse the path, returning null if any part is null
+    final path = BindingPath.parse(expr.path);
+    if (path != null && _isOwned(path, context)) return _read(path, context);
+
     final parts = expr.path.split('.');
     dynamic current = context.getValue(parts[0]);
 
@@ -752,10 +785,14 @@ class BindingEngine {
 
   /// Evaluate an index access expression (items[0], data['key'])
   dynamic _evaluateIndexAccess(BindingExpression expr, RenderContext context) {
+    final index = _evaluateExpression(expr.left!, context);
+
+    // A source's name may stand in the brackets: `channels["my-feed"]`.
+    final path = BindingPath.parse(expr.path)?.then('$index');
+    if (path != null && _isOwned(path, context)) return _read(path, context);
+
     final obj = _evaluateSimple(expr.path, context);
     if (obj == null) return null;
-
-    final index = _evaluateExpression(expr.left!, context);
 
     if (obj is List && index is num) {
       final idx = index.toInt();
@@ -792,14 +829,6 @@ class BindingEngine {
   }
 
   /// Evaluate a simple path expression
-  /// The permission declaration of the page [context] renders on.
-  static PermissionsConfig? _declarationOn(RenderContext context) {
-    final surface = context.buildContext;
-    return surface != null && surface.mounted
-        ? MCPPageWidget.declarationOf(surface)
-        : null;
-  }
-
   dynamic _evaluateSimple(String path, RenderContext context) {
     // Check for theme path
     if (path.startsWith('theme.')) {
@@ -808,20 +837,11 @@ class BindingEngine {
       return themeValue;
     }
 
-    // `permissions.*` reads what the host holds, wherever the path stands:
-    // alone, inside a sentence, or inside a comparison (spec 03 §3.5.3).
-    if (path.startsWith('permissions.') &&
-        _permissionBindingResolver.handles(path.substring(12))) {
-      return _permissionBindingResolver.resolvePath(path.substring(12),
-          page: _declarationOn(context));
-    }
-
-    // Check for i18n.* prefix - resolves i18n translation keys
-    if (path.startsWith('i18n.')) {
-      final i18nKey = path.substring(5);
-      final translated = context.i18nManager.translate(i18nKey);
-      _logger.debug('I18n binding resolved: $path -> $translated');
-      return translated;
+    // What a source answers is read from it, wherever the path stands:
+    // alone, inside a sentence, or inside an expression (spec 03 §3.5.3).
+    final source = BindingPath.parse(path);
+    if (source != null && _isOwned(source, context)) {
+      return _read(source, context);
     }
 
     // Check for event.* prefix - resolves event data from render context
@@ -860,16 +880,6 @@ class BindingEngine {
         return _resolveNestedPath(root, path.substring(dot + 1));
       }
       return null;
-    }
-
-    // Check for sync.* prefix - resolves sync operation status
-    if (path.startsWith('sync.')) {
-      return _resolveSyncBinding(path.substring(5), context);
-    }
-
-    // Check for runtime.* prefix - resolves runtime capability info
-    if (path.startsWith('runtime.')) {
-      return _resolveRuntimeBinding(path.substring(8), context);
     }
 
     // Check if this is a registered binding
@@ -917,6 +927,11 @@ class BindingEngine {
       return appResult;
     }
 
+    // State written without a scope is the page's, and comes before the
+    // theme (03 §3.4): a page may name its state `mode` or `color`.
+    final ownResult = context.stateManager.get<dynamic>(path);
+    if (ownResult != null) return ownResult;
+
     // Try theme
     final themeResult = context.themeManager.getThemeValue(path);
     if (themeResult != null) {
@@ -939,99 +954,8 @@ class BindingEngine {
 
   /// Resolve a nested path within a map (e.g., "data.name" in a map)
   dynamic _resolveNestedPath(Map<String, dynamic> map, String path) {
-    final parts = path.split('.');
-    dynamic current = map;
-    for (final part in parts) {
-      if (current is Map<String, dynamic>) {
-        current = current[part];
-      } else {
-        return null;
-      }
-    }
-    return current;
-  }
-
-  /// Resolve sync.* bindings from the sync manager
-  /// Name of an enum value reached through a dynamic receiver.
-  ///
-  /// Also accepts a plain string, so a host wiring its own sync object is
-  /// read the same way as the built-in one.
-  static String _enumName(dynamic value) =>
-      value is Enum ? value.name : value.toString();
-
-  dynamic _resolveSyncBinding(String path, RenderContext context) {
-    // Access the sync manager via the runtime engine if available
-    final engine = context.engine;
-    if (engine == null) {
-      _logger.debug('Sync binding: no engine available for $path');
-      return null;
-    }
-
-    try {
-      // Try to get sync manager from the engine
-      final syncManager = engine.syncManager;
-      if (syncManager == null) {
-        _logger.debug('Sync binding: no sync manager available for $path');
-        return null;
-      }
-
-      switch (path) {
-        // `.name` is an EXTENSION getter on `Enum`, and extensions do not
-        // resolve on a dynamic receiver — which `engine.syncManager` always
-        // is here, since the engine is held as `dynamic` to break the import
-        // cycle. So `syncManager.status.name` threw NoSuchMethodError, the
-        // catch below swallowed it, and every interpolated `{{sync.status}}`
-        // came back empty: a status line that says nothing at all rather
-        // than "syncing".
-        case 'status':
-          return _enumName(syncManager.status);
-        case 'saving':
-        case 'syncing':
-          return _enumName(syncManager.status) == 'syncing';
-        case 'pending':
-          return syncManager.hasPending;
-        case 'pendingCount':
-          return syncManager.pendingCount;
-        case 'lastError':
-          return syncManager.lastError;
-        case 'lastSyncAt':
-        case 'lastSyncTime':
-          return syncManager.lastSyncTime?.toIso8601String();
-        case 'syncedCount':
-          return syncManager.syncedCount;
-        case 'failedCount':
-          return syncManager.failedCount;
-        default:
-          _logger.warning('Unknown sync binding path: $path');
-          return null;
-      }
-    } catch (e) {
-      _logger.debug('Sync binding resolution failed for $path: $e');
-      return null;
-    }
-  }
-
-  /// Resolve runtime.* bindings for runtime capability info
-  dynamic _resolveRuntimeBinding(String path, RenderContext context) {
-    switch (path) {
-      case 'version':
-        // The highest DSL version this runtime implements. Core owns the
-        // number; a literal here drifts from the schema and the claim.
-        return core.MCPUIDSLVersion.current;
-      case 'platform':
-        return _clientBindingResolver.resolve('{{client.platform}}');
-      case 'locale':
-        return _clientBindingResolver.resolve('{{client.locale}}');
-      case 'debug':
-        return _clientBindingResolver.resolve('{{client.isDebug}}');
-      case 'formFactor':
-        // The active class (§14.1.3), the same answer responsive values and
-        // widgets use.
-        return context.formFactorName;
-      default:
-        _logger.debug('Unknown runtime binding path: $path');
-        return null;
-    }
+    final parsed = BindingPath.parse('value.$path');
+    return parsed == null ? null : BindingPath.walk(map, parsed.steps);
   }
 
   /// Evaluate a conditional expression

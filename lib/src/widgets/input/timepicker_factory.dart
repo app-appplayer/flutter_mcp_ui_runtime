@@ -17,7 +17,16 @@ class TimePickerWidgetFactory extends WidgetFactory {
     final fieldLabel = properties['label'] != null
         ? context.resolve<String?>(properties['label'])
         : null;
-    const label = 'Select Time';
+    // The prompt of an empty picker (spec 12 §12.11): the document's
+    // `placeholder`; else nothing where `label` already names the field
+    // above the button; else the host's word for `timePicker.select`. With
+    // none the button is its icon alone.
+    final placeholder = stringOf(properties['placeholder'], context) ?? '';
+    final label = placeholder.isNotEmpty
+        ? placeholder
+        : (fieldLabel?.isNotEmpty ?? false)
+            ? ''
+            : context.word('timePicker.select');
     final initialTime = properties['initialTime'] != null
         ? (_parseTimeOfDay(properties['initialTime']) ?? TimeOfDay.now())
         : TimeOfDay.now();
@@ -137,7 +146,7 @@ class TimePickerWidgetFactory extends WidgetFactory {
           onPressed: onPressed,
           icon: Icon(icon),
           // The icon form names the field in its tooltip.
-          tooltip: tooltip ?? label,
+          tooltip: tooltip ?? (label.isEmpty ? null : label),
         );
     }
   }

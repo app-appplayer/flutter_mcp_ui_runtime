@@ -26,6 +26,8 @@ import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../support/built_in_calls.dart';
+
 void main() {
   late ShellActionExecutor executor;
   late RenderContext context;
@@ -51,7 +53,7 @@ void main() {
   });
 
   Future<Map<String, dynamic>?> run(Map<String, dynamic> action) async {
-    final result = await executor.exec(action, context);
+    final result = await executor.execBuiltIn(action, context);
     return result.success ? result.data as Map<String, dynamic> : null;
   }
 
@@ -61,7 +63,7 @@ void main() {
 
     test('a shell command is refused by name rather than reported as run',
         () async {
-      final result = await executor.exec(
+      final result = await executor.execBuiltIn(
           const {'command': '/bin/echo hello'}, context);
 
       expect(result.success, isFalse);
@@ -92,7 +94,7 @@ void main() {
       // two would leave a document unable to tell "could not run it" from
       // "ran it and it said no".
       final result =
-          await executor.exec({'command': '/bin/sh -c "exit 3"'}, context);
+          await executor.execBuiltIn({'command': '/bin/sh -c "exit 3"'}, context);
 
       expect(result.success, isTrue);
       final data = result.data as Map<String, dynamic>;
@@ -217,7 +219,7 @@ void main() {
 
     test('a directory that does not exist is refused before anything runs',
         () async {
-      final result = await executor.exec(
+      final result = await executor.execBuiltIn(
         {'command': '/bin/echo hi', 'cwd': '/no/such/directory'},
         context,
       );
@@ -260,19 +262,19 @@ void main() {
 
   group('what cannot be run', () {
     test('no command at all is refused by name', () async {
-      final result = await executor.exec(<String, dynamic>{}, context);
+      final result = await executor.execBuiltIn(<String, dynamic>{}, context);
       expect(result.success, isFalse);
       expect(result.error, contains('Command'));
     });
 
     test('an empty command is refused', () async {
-      final result = await executor.exec({'command': ''}, context);
+      final result = await executor.execBuiltIn({'command': ''}, context);
       expect(result.success, isFalse);
       expect(result.error, contains('Command'));
     });
 
     test('a command of nothing but spaces is refused as malformed', () async {
-      final result = await executor.exec({'command': '   '}, context);
+      final result = await executor.execBuiltIn({'command': '   '}, context);
       expect(result.success, isFalse);
       expect(result.error, contains('Invalid command format'),
           reason: 'this is the branch where the parser produced no parts — '
@@ -281,14 +283,14 @@ void main() {
 
     test('an executable that is not there is reported, not thrown', () async {
       final result =
-          await executor.exec({'command': '/no/such/binary'}, context);
+          await executor.execBuiltIn({'command': '/no/such/binary'}, context);
       expect(result.success, isFalse);
       expect(result.error, contains('Failed to execute'));
     });
 
     test('a command that runs too long is killed and reported', () async {
       final started = DateTime.now();
-      final result = await executor.exec(
+      final result = await executor.execBuiltIn(
         {'command': '/bin/sleep 30', 'timeout': 300},
         context,
       );

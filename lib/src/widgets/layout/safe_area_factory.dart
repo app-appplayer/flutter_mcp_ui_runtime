@@ -34,7 +34,7 @@ class SafeAreaWidgetFactory extends WidgetFactory {
     final right = boolOf(properties['right'], context) ?? true;
 
     // Minimum padding
-    final minimum = edgeInsetsOf(properties['minimum'], context) ?? EdgeInsets.zero;
+    final minimum = insetsOf(properties['minimum'], context) ?? EdgeInsets.zero;
 
     // Maintain bottom view padding (useful for keyboard avoidance)
     final maintainBottomViewPadding =
@@ -63,14 +63,18 @@ class SafeAreaWidgetFactory extends WidgetFactory {
       child = context.buildWidget(childDef);
     }
 
-    final safeArea = SafeArea(
-      top: top,
-      bottom: bottom,
-      left: left,
-      right: right,
-      minimum: minimum,
-      maintainBottomViewPadding: maintainBottomViewPadding,
-      child: child ?? const SizedBox.shrink(),
+    final content = child ?? const SizedBox.shrink();
+    final safeArea = withFixedInsets(
+      minimum,
+      (minimum) => SafeArea(
+        top: top,
+        bottom: bottom,
+        left: left,
+        right: right,
+        minimum: minimum ?? EdgeInsets.zero,
+        maintainBottomViewPadding: maintainBottomViewPadding,
+        child: content,
+      ),
     );
 
     return applyCommonWrappers(safeArea, properties, context);

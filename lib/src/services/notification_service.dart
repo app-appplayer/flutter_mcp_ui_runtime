@@ -17,6 +17,17 @@ class NotificationService extends RuntimeService {
   final Map<String, NotificationChannel> _channels = {};
   final Map<String, VoidCallback> _actionHandlers = {};
 
+  /// Answers a word of spec 12 §12.11 by key: the host's words part for the
+  /// active locale, wired by the engine. The service carries no title of its
+  /// own, so a notification raised with no `title` takes the host's word for
+  /// its kind, and has no title where there is no word.
+  String? Function(String key)? words;
+
+  String _titleFor(String? title, String key) {
+    if (title != null) return title;
+    return words?.call(key) ?? '';
+  }
+
   /// Distinguishes notifications raised within the same millisecond.
   ///
   /// The convenience helpers below used to key off
@@ -188,7 +199,7 @@ class NotificationService extends RuntimeService {
   Future<void> showInfo(String message, {String? title}) async {
     await showNotification(
       id: _generatedId(),
-      title: title ?? 'Information',
+      title: _titleFor(title, 'notification.info'),
       body: message,
       type: NotificationType.inApp,
       priority: NotificationImportance.low,
@@ -199,7 +210,7 @@ class NotificationService extends RuntimeService {
   Future<void> showSuccess(String message, {String? title}) async {
     await showNotification(
       id: _generatedId(),
-      title: title ?? 'Success',
+      title: _titleFor(title, 'notification.success'),
       body: message,
       type: NotificationType.inApp,
       priority: NotificationImportance.defaultImportance,
@@ -210,7 +221,7 @@ class NotificationService extends RuntimeService {
   Future<void> showError(String message, {String? title}) async {
     await showNotification(
       id: _generatedId(),
-      title: title ?? 'Error',
+      title: _titleFor(title, 'notification.error'),
       body: message,
       type: NotificationType.inApp,
       priority: NotificationImportance.high,
@@ -221,7 +232,7 @@ class NotificationService extends RuntimeService {
   Future<void> showWarning(String message, {String? title}) async {
     await showNotification(
       id: _generatedId(),
-      title: title ?? 'Warning',
+      title: _titleFor(title, 'notification.warning'),
       body: message,
       type: NotificationType.inApp,
       priority: NotificationImportance.high,

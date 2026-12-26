@@ -5,7 +5,7 @@ library permission_prompt;
 
 import 'package:flutter/material.dart';
 
-import 'permission_storage.dart';
+import 'package:flutter_mcp_ui_runtime/src/permissions/permission_storage.dart';
 
 /// Shows a permission request dialog
 class PermissionPrompt {

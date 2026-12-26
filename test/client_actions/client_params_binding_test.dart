@@ -18,6 +18,7 @@ import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 class _Port implements NotificationPort {
   final List<NotificationRequest> posted = [];
@@ -60,6 +61,10 @@ void main() {
       'type': 'page',
       'content': {'type': 'box'},
     });
+    // The stock parts under the built-in policy, as a host that changes
+    // nothing wires them.
+    engine.capabilities = BuiltInHostParts.all();
+    actions.capabilitiesSource = () => engine.capabilities;
     context = RenderContext(
       renderer: Renderer(
         widgetRegistry: WidgetRegistry(),
@@ -82,7 +87,8 @@ void main() {
 
   test('client.notification posts the bound title and body', () async {
     final port = _Port();
-    engine.capabilities = RuntimeCapabilities(notification: port);
+    engine.capabilities = BuiltInHostParts.all(
+        base: RuntimeCapabilities(notification: port));
     actions.permissionManager?.grant('system.notification');
 
     final r = await actions.execute({

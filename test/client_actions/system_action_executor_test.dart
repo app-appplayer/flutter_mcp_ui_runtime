@@ -25,6 +25,8 @@ import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../support/built_in_calls.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -80,7 +82,7 @@ void main() {
 
   group('client.system — system info', () {
     test('reports the platform it is actually running on', () async {
-      final result = await executor.getSystemInfo(const {}, context);
+      final result = await executor.getSystemInfoBuiltIn(const {}, context);
       expect(result.success, isTrue);
 
       final info = result.data as Map<String, dynamic>;
@@ -99,7 +101,7 @@ void main() {
 
     test('locale and locales come from the platform dispatcher', () async {
       final info =
-          (await executor.getSystemInfo(const {}, context)).data as Map;
+          (await executor.getSystemInfoBuiltIn(const {}, context)).data as Map;
       expect(info['locale'], isA<String>());
       expect(info['locale'], isNotEmpty);
       expect(info['locales'], isA<List<String>>());
@@ -107,7 +109,7 @@ void main() {
 
     test('a `properties` list narrows the answer to exactly those keys',
         () async {
-      final result = await executor.getSystemInfo(
+      final result = await executor.getSystemInfoBuiltIn(
         const {'properties': ['platform', 'isWeb']},
         context,
       );
@@ -121,7 +123,7 @@ void main() {
 
     test('a property nobody knows about is omitted rather than answered null',
         () async {
-      final result = await executor.getSystemInfo(
+      final result = await executor.getSystemInfoBuiltIn(
         const {'properties': ['platform', 'bloodType']},
         context,
       );
@@ -135,7 +137,7 @@ void main() {
 
     test('an empty `properties` list is treated as no filter', () async {
       final result =
-          await executor.getSystemInfo(const {'properties': []}, context);
+          await executor.getSystemInfoBuiltIn(const {'properties': []}, context);
       final info = result.data as Map<String, dynamic>;
       expect(info.keys, contains('locale'));
     });
@@ -144,28 +146,47 @@ void main() {
   group('client.clipboard — text', () {
     test('write then read round-trips through the platform', () async {
       final written = await executor
-          .clipboardWrite(const {'content': 'copied text'}, context);
+          .clipboardWriteBuiltIn(const {'content': 'copied text'}, context);
       expect(written.success, isTrue);
       expect(clipboard, 'copied text',
           reason: 'the write has to reach the platform channel; a success '
               'that never called it means nothing was copied');
 
-      final read = await executor.clipboardRead(const {}, context);
+      final read = await executor.clipboardReadBuiltIn(const {}, context);
       final data = read.data as Map<String, dynamic>;
       expect(data['text'], 'copied text');
       expect(data['hasContent'], isTrue);
       expect(data['format'], 'text');
     });
 
+    test('an object is copied as JSON', () async {
+      final written = await executor.clipboardWriteBuiltIn(const {
+        'content': {
+          'a': 1,
+          'b': ['x'],
+        },
+      }, context);
+      expect(written.success, isTrue);
+      expect(clipboard, '{"a":1,"b":["x"]}');
+    });
+
+    test('an object JSON has no form for is not copied', () async {
+      final written = await executor.clipboardWriteBuiltIn({
+        'content': {'at': Object()},
+      }, context);
+      expect(written.errorCode, 'INVALID_CONTENT');
+      expect(clipboard, isNull);
+    });
+
     test('`text` is accepted as well as `content`', () async {
       // CA-04: the spec says `content`, the earlier implementation said
       // `text`. Both have to work or documents written against either break.
-      await executor.clipboardWrite(const {'text': 'via text key'}, context);
+      await executor.clipboardWriteBuiltIn(const {'text': 'via text key'}, context);
       expect(clipboard, 'via text key');
     });
 
     test('an empty clipboard is reported as empty, not as a failure', () async {
-      final read = await executor.clipboardRead(const {}, context);
+      final read = await executor.clipboardReadBuiltIn(const {}, context);
       final data = read.data as Map<String, dynamic>;
 
       expect(read.success, isTrue);
@@ -176,7 +197,7 @@ void main() {
     });
 
     test('a write with no content at all is refused by name', () async {
-      final result = await executor.clipboardWrite(const {}, context);
+      final result = await executor.clipboardWriteBuiltIn(const {}, context);
       expect(result.success, isFalse);
       expect(result.error, contains('Content'));
       expect(clipboard, isNull);
@@ -185,12 +206,12 @@ void main() {
     test('a platform failure is reported rather than thrown', () async {
       clipboardThrows = true;
 
-      final read = await executor.clipboardRead(const {}, context);
+      final read = await executor.clipboardReadBuiltIn(const {}, context);
       expect(read.success, isFalse);
       expect(read.error, contains('Failed to read clipboard'));
 
       final write =
-          await executor.clipboardWrite(const {'content': 'x'}, context);
+          await executor.clipboardWriteBuiltIn(const {'content': 'x'}, context);
       expect(write.success, isFalse);
       expect(write.error, contains('Failed to write to clipboard'));
     });
@@ -208,7 +229,7 @@ void main() {
       test('$platform still answers, with the platform named', () async {
         HostPlatform.override(name: platform);
 
-        final result = await executor.getSystemInfo(const {}, context);
+        final result = await executor.getSystemInfoBuiltIn(const {}, context);
         final info = result.data as Map<String, dynamic>;
 
         expect(result.success, isTrue,
@@ -224,7 +245,7 @@ void main() {
     test('on the web it does not go looking for a device at all', () async {
       HostPlatform.override(name: 'web');
 
-      final result = await executor.getSystemInfo(const {}, context);
+      final result = await executor.getSystemInfoBuiltIn(const {}, context);
       final info = result.data as Map<String, dynamic>;
 
       expect(info['isWeb'], isTrue);
@@ -237,7 +258,7 @@ void main() {
   group('client.clipboard — the shapes that are refused', () {
     test('an html write with no content is refused by name', () async {
       final result =
-          await executor.clipboardWrite(const {'format': 'html'}, context);
+          await executor.clipboardWriteBuiltIn(const {'format': 'html'}, context);
 
       expect(result.success, isFalse);
       expect(result.error, contains('Content parameter is required'),
@@ -248,7 +269,7 @@ void main() {
 
   group('client.clipboard — html and image', () {
     test('an html write stores the text flavour and says so', () async {
-      final result = await executor.clipboardWrite(
+      final result = await executor.clipboardWriteBuiltIn(
         const {'format': 'html', 'content': '<b>bold</b>'},
         context,
       );
@@ -265,7 +286,7 @@ void main() {
         () async {
       clipboard = '<i>on the board</i>';
       final result =
-          await executor.clipboardRead(const {'format': 'html'}, context);
+          await executor.clipboardReadBuiltIn(const {'format': 'html'}, context);
       final data = result.data as Map<String, dynamic>;
 
       expect(data['text'], '<i>on the board</i>');
@@ -279,7 +300,7 @@ void main() {
       // `hasContent: false` would read as "the clipboard is empty", which is a
       // different fact from "this runtime cannot look".
       final result =
-          await executor.clipboardRead(const {'format': 'image'}, context);
+          await executor.clipboardReadBuiltIn(const {'format': 'image'}, context);
 
       expect(result.success, isFalse);
       expect(result.errorCode, 'UNSUPPORTED');
@@ -287,16 +308,16 @@ void main() {
     });
 
     test('an image write is refused', () async {
-      final result = await executor.clipboardWrite(
+      final result = await executor.clipboardWriteBuiltIn(
         const {'format': 'image', 'content': 'data:...'},
         context,
       );
       expect(result.success, isFalse);
-      expect(result.error, contains('Image clipboard write'));
+      expect(result.error, contains('cannot write images'));
     });
 
     test('an unknown format falls back to text rather than failing', () async {
-      final result = await executor.clipboardWrite(
+      final result = await executor.clipboardWriteBuiltIn(
         const {'format': 'runes', 'content': 'plain'},
         context,
       );
@@ -311,7 +332,7 @@ void main() {
       final result = await executor.showNotification(
         const {'title': 'Build finished', 'message': 'All green'},
         context,
-      );
+          requestOf('client.notification', const {}, context));
 
       expect(result.success, isFalse);
       expect(result.errorCode, 'UNSUPPORTED');
@@ -332,21 +353,25 @@ void main() {
       final spec = await executor.showNotification(
         const {'title': 'T', 'message': 'M', 'severity': 'warning'},
         context,
-      );
+          requestOf('client.notification', const {}, context));
       expect(spec.errorDetails?['body'], 'M');
       expect(spec.errorDetails?['severity'], 'warning');
 
       final legacy = await executor
-          .showNotification(const {'title': 'T', 'body': 'B'}, context);
+          .showNotification(const {'title': 'T', 'body': 'B'}, context,
+          requestOf('client.notification', const {}, context));
       expect(legacy.errorDetails?['body'], 'B');
       expect(legacy.errorDetails?.containsKey('severity'), isFalse,
           reason: 'an absent severity must not be invented');
     });
 
     test('with nothing declared it still refuses, with defaults', () async {
-      final result = await executor.showNotification(const {}, context);
+      final result = await executor.showNotification(const {}, context,
+          requestOf('client.notification', const {}, context));
       expect(result.success, isFalse);
-      expect(result.errorDetails?['title'], 'Notification');
+      expect(result.errorDetails?['title'], '',
+          reason: 'a title the document did not write is the host\'s word; '
+              'this host supplies none');
       expect(result.errorDetails?['body'], '');
     });
   });

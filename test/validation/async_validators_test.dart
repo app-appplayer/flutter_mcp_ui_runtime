@@ -27,6 +27,7 @@ import 'package:flutter_mcp_ui_runtime/src/validation/custom_validator.dart';
 import 'package:flutter_mcp_ui_runtime/src/validation/validation_engine.dart'
     show ValidationResult;
 import 'package:flutter_test/flutter_test.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 /// A validator that answers what the test tells it to, without a network.
 class _ScriptedValidator extends AsyncValidator {
@@ -96,8 +97,8 @@ void main() {
     });
 
     test('an expression that answers false uses the declared message', () {
-      final result = validator('{{value > 2}}', message: 'Too small')
-          .validate(1, context);
+      final result =
+          validator('{{value > 2}}', message: 'Too small').validate(1, context);
       expect(result.isValid, isFalse);
       expect(result.message, 'Too small');
     });
@@ -105,8 +106,7 @@ void main() {
     test('an expression may return the message itself', () {
       // A string result IS the error — that is how a document writes a
       // conditional message without two validators.
-      final result = validator(
-              '{{value > 2 ? true : "must be more than two"}}')
+      final result = validator('{{value > 2 ? true : "must be more than two"}}')
           .validate(1, context);
       expect(result.isValid, isFalse);
       expect(result.message, 'must be more than two');
@@ -142,8 +142,8 @@ void main() {
         'expression': '{{value > 2}}',
         'message': 'Too small',
       });
-      expect(validator('{{value > 2}}').toJson().containsKey('message'),
-          isFalse);
+      expect(
+          validator('{{value > 2}}').toJson().containsKey('message'), isFalse);
     });
   });
 
@@ -179,8 +179,7 @@ void main() {
     });
 
     test('only the last of a burst is actually validated', () async {
-      final validator = _ScriptedValidator(
-          (_) => ValidationResult.valid,
+      final validator = _ScriptedValidator((_) => ValidationResult.valid,
           debounceMilliseconds: 40);
       addTearDown(validator.dispose);
 
@@ -195,8 +194,7 @@ void main() {
     });
 
     test('cancel drops a pending validation', () async {
-      final validator = _ScriptedValidator(
-          (_) => ValidationResult.valid,
+      final validator = _ScriptedValidator((_) => ValidationResult.valid,
           debounceMilliseconds: 40);
       addTearDown(validator.dispose);
 
@@ -211,7 +209,8 @@ void main() {
 
     test('a validator that throws answers invalid rather than escaping',
         () async {
-      final validator = _ThrowingValidator();
+      final validator = _ThrowingValidator()
+        ..words = (key) => HostWindows.english[key] ?? '';
       addTearDown(validator.dispose);
 
       final seen = <ValidationResult>[];
@@ -219,8 +218,9 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 100));
 
       expect(seen.last.isValid, isFalse);
-      expect(seen.last.message, contains('exploded'),
-          reason: 'the exception belongs in the field error, not in the zone');
+      expect(seen.last.message, 'Validation could not be completed',
+          reason: 'the field is refused in the host\'s words, and the '
+              'exception stays out of the zone');
     });
   });
 
@@ -317,7 +317,8 @@ void main() {
 
     test('a 200 with valid:true passes, and the value is sent as `value`',
         () async {
-      final validator = RemoteValidator(endpoint: endpoint());
+      final validator =
+          RemoteValidator(http: const BuiltInHttpPort(), endpoint: endpoint());
       addTearDown(validator.dispose);
 
       final result = await validator.validateAsync('ada', context);
@@ -327,8 +328,10 @@ void main() {
     });
 
     test('a declared fieldName is the key the server is given', () async {
-      final validator =
-          RemoteValidator(endpoint: endpoint(), fieldName: 'username');
+      final validator = RemoteValidator(
+          http: const BuiltInHttpPort(),
+          endpoint: endpoint(),
+          fieldName: 'username');
       addTearDown(validator.dispose);
 
       await validator.validateAsync('ada', context);
@@ -337,10 +340,10 @@ void main() {
               'nothing and answers 200');
     });
 
-    test('a 200 with valid:false carries the server message through',
-        () async {
+    test('a 200 with valid:false carries the server message through', () async {
       body = jsonEncode({'valid': false, 'error': 'already taken'});
-      final validator = RemoteValidator(endpoint: endpoint());
+      final validator =
+          RemoteValidator(http: const BuiltInHttpPort(), endpoint: endpoint());
       addTearDown(validator.dispose);
 
       final result = await validator.validateAsync('ada', context);
@@ -351,7 +354,8 @@ void main() {
     test('a 422 is a validation failure with its own message', () async {
       status = 422;
       body = jsonEncode({'message': 'too short'});
-      final validator = RemoteValidator(endpoint: endpoint());
+      final validator =
+          RemoteValidator(http: const BuiltInHttpPort(), endpoint: endpoint());
       addTearDown(validator.dispose);
 
       final result = await validator.validateAsync('a', context);
@@ -363,12 +367,14 @@ void main() {
         () async {
       status = 500;
       body = 'boom';
-      final validator = RemoteValidator(endpoint: endpoint());
+      final validator =
+          RemoteValidator(http: const BuiltInHttpPort(), endpoint: endpoint())
+            ..words = (key) => HostWindows.english[key] ?? '';
       addTearDown(validator.dispose);
 
       final result = await validator.validateAsync('ada', context);
       expect(result.isValid, isFalse);
-      expect(result.message, contains('500'),
+      expect(result.message, 'Validation could not be completed',
           reason: 'the user needs to know the check could not be made — '
               '"already taken" would be a lie');
     });
@@ -377,8 +383,10 @@ void main() {
         () async {
       status = 422;
       body = '<html>nope</html>';
-      final validator =
-          RemoteValidator(endpoint: endpoint(), message: 'Could not verify');
+      final validator = RemoteValidator(
+          http: const BuiltInHttpPort(),
+          endpoint: endpoint(),
+          message: 'Could not verify');
       addTearDown(validator.dispose);
 
       final result = await validator.validateAsync('ada', context);
@@ -388,15 +396,17 @@ void main() {
 
     test('a 200 whose body is not an object is treated as valid', () async {
       body = jsonEncode([1, 2, 3]);
-      final validator = RemoteValidator(endpoint: endpoint());
+      final validator =
+          RemoteValidator(http: const BuiltInHttpPort(), endpoint: endpoint());
       addTearDown(validator.dispose);
 
       expect((await validator.validateAsync('ada', context)).isValid, isTrue);
     });
 
     test('a network failure is reported, not thrown', () async {
-      final validator =
-          RemoteValidator(endpoint: 'http://127.0.0.1:1/nothing-here');
+      final validator = RemoteValidator(
+          http: const BuiltInHttpPort(),
+          endpoint: 'http://127.0.0.1:1/nothing-here');
       addTearDown(validator.dispose);
 
       final result = await validator.validateAsync('ada', context);
@@ -416,6 +426,7 @@ void main() {
       });
 
       final validator = RemoteValidator(
+        http: const BuiltInHttpPort(),
         endpoint: 'http://127.0.0.1:${server.port}/check',
         headers: {'Authorization': 'Bearer token-1'},
       );
@@ -428,6 +439,7 @@ void main() {
 
     test('it serialises back to its declaration', () {
       final validator = RemoteValidator(
+        http: const BuiltInHttpPort(),
         endpoint: 'https://example.com/check',
         fieldName: 'username',
         message: 'nope',
@@ -451,7 +463,9 @@ void main() {
       var notifications = 0;
       state.addListener(() => notifications++);
 
-      state.validateField('email', 'nope',
+      state.validateField(
+          'email',
+          'nope',
           _ScriptedValidator((_) => ValidationResult.invalid('bad address')),
           context);
 

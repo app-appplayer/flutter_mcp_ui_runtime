@@ -45,6 +45,10 @@ class ConflictResolver {
   /// The strategy to use for resolving conflicts
   final ConflictStrategy strategy;
 
+  /// The code a server names a conflict with, and an action given up for
+  /// one ends with (15 §15.5).
+  static const String conflictCode = 'CONFLICT';
+
   const ConflictResolver({this.strategy = ConflictStrategy.lastWriteWins});
 
   /// Parse a strategy string into the enum

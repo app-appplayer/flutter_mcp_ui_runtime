@@ -12,6 +12,7 @@ import 'package:flutter_mcp_ui_runtime/src/mcp_ui_runtime.dart';
 import 'package:flutter_mcp_ui_runtime/src/permissions/trust_level.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -40,7 +41,8 @@ void main() {
 
     test('a trust level set early is applied once the document arrives',
         () async {
-      final runtime = MCPUIRuntime();
+      final runtime = MCPUIRuntime()
+        ..engine.capabilities = BuiltInHostParts.all();
       addTearDown(runtime.dispose);
 
       runtime.setTrustLevel(TrustLevel.full);

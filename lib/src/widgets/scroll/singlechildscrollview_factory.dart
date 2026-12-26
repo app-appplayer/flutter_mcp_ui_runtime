@@ -16,7 +16,7 @@ class SingleChildScrollViewWidgetFactory extends WidgetFactory {
         _parseAxis(properties['direction'] ?? properties['scrollDirection']) ??
             Axis.vertical;
     final reverse = boolOf(properties['reverse'], context) ?? false;
-    final padding = edgeInsetsOf(properties['padding'], context);
+    final padding = insetsOf(properties['padding'], context);
     final primary = boolOf(properties['primary'], context);
     final physics = readScrollPhysics(properties['physics'], context);
     final clipBehavior =

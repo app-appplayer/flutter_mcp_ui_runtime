@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import '../host/document_scope.dart';
+import '../host/host_gate.dart';
+import '../host/host_parts.dart';
 import '../utils/mcp_logger.dart';
 
 /// Cache manager for MCP UI Runtime
@@ -72,10 +74,34 @@ class CacheManager {
     return _compareVersions(cached.version, currentVersion) > 0;
   }
 
+  /// The host's storage part, read when state is persisted or loaded. Storage
+  /// is the host's (spec 06 §6.6): with no part nothing is persisted.
+  StoragePort? Function()? storageSource;
+
+  static const String _statePrefix = 'mcp_ui_state_';
+  static const String _indexKey = '${_statePrefix}_index';
+
+  /// The runtime's own request, made for no document.
+  HostRequest _request(String key) => HostGate.requestOf(HostOperation(
+        'runtime.stateCache',
+        scope: DocumentScope.none,
+        target: HostTarget(key: key),
+        params: {'key': key},
+        userInitiated: false,
+      ));
+
+  /// The app keys persisted so far, kept beside them so they can be cleared.
+  Future<List<String>> _persistedKeys(StoragePort storage) async {
+    final request = _request(_indexKey);
+    if (!await storage.contains(request)) return <String>[];
+    final held = await storage.get(request);
+    return held is List ? held.whereType<String>().toList() : <String>[];
+  }
+
   /// Caches app state
   ///
   /// When the active cache policy has `persistent == true`, the state is also
-  /// persisted to SharedPreferences so it survives app restarts.
+  /// persisted through the host's storage part so it survives app restarts.
   Future<void> cacheState(String appKey, Map<String, dynamic> state) async {
     _stateCache[appKey] = Map<String, dynamic>.from(state);
 
@@ -87,11 +113,17 @@ class CacheManager {
     final shouldPersist = _defaultPolicy.persistent ?? true;
     if (!shouldPersist) return;
 
-    // Persist to SharedPreferences
+    // Persisted through the host's storage part; with none, the state is
+    // held in memory alone.
+    final storage = storageSource?.call();
+    if (storage == null) return;
     try {
-      final prefs = await SharedPreferences.getInstance();
       final stateJson = jsonEncode(state);
-      await prefs.setString('mcp_ui_state_$appKey', stateJson);
+      await storage.set(_request('$_statePrefix$appKey'), stateJson);
+      final keys = await _persistedKeys(storage);
+      if (!keys.contains(appKey)) {
+        await storage.set(_request(_indexKey), [...keys, appKey]);
+      }
 
       if (enableDebugMode) {
         _logger.debug('Persisted state for $appKey');
@@ -107,23 +139,24 @@ class CacheManager {
   Map<String, dynamic>? getCachedState(String appKey) {
     return _stateCache[appKey];
   }
-  
+
   /// Loads persisted state from storage
   Future<void> loadPersistedState(String appKey) async {
     // Skip if already in memory cache
     if (_stateCache.containsKey(appKey)) {
       return;
     }
-    
-    // Load from SharedPreferences
+
+    final storage = storageSource?.call();
+    if (storage == null) return;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final stateJson = prefs.getString('mcp_ui_state_$appKey');
-      
-      if (stateJson != null) {
+      final request = _request('$_statePrefix$appKey');
+      final stateJson =
+          await storage.contains(request) ? await storage.get(request) : null;
+      if (stateJson is String) {
         final state = jsonDecode(stateJson) as Map<String, dynamic>;
         _stateCache[appKey] = state; // Update memory cache
-        
+
         if (enableDebugMode) {
           _logger.debug('Loaded persisted state for $appKey');
         }
@@ -157,10 +190,12 @@ class CacheManager {
 
     // Clear persisted state
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final keys = prefs.getKeys().where((key) => key.startsWith('mcp_ui_state_'));
-      for (final key in keys) {
-        await prefs.remove(key);
+      final storage = storageSource?.call();
+      if (storage != null) {
+        for (final key in await _persistedKeys(storage)) {
+          await storage.remove(_request('$_statePrefix$key'));
+        }
+        await storage.remove(_request(_indexKey));
       }
     } catch (e) {
       if (enableDebugMode) {
@@ -181,8 +216,12 @@ class CacheManager {
 
     // Clear persisted state
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove('mcp_ui_state_$key');
+      final storage = storageSource?.call();
+      if (storage != null) {
+        await storage.remove(_request('$_statePrefix$key'));
+        final keys = await _persistedKeys(storage);
+        if (keys.remove(key)) await storage.set(_request(_indexKey), keys);
+      }
     } catch (e) {
       if (enableDebugMode) {
         _logger.error('Failed to clear persisted state for app: $e');
@@ -365,7 +404,7 @@ class CachePolicy {
 
   /// Whether cached data should be persisted across sessions.
   ///
-  /// When `true`, cache entries are stored/loaded via SharedPreferences so
+  /// When `true`, cache entries are stored/loaded via the host's storage part so
   /// they survive app restarts. When `false`, cache is memory-only. When
   /// `null`, the cache manager decides based on its own defaults.
   final bool? persistent;
@@ -383,8 +422,7 @@ class CachePolicy {
       strategy: _parseCacheStrategy(json['strategy'] as String?),
       maxSize: json['maxSize'] as int?,
       maxEntries: json['maxEntries'] as int?,
-      evictionPolicy:
-          _parseEvictionPolicy(json['evictionPolicy'] as String?),
+      evictionPolicy: _parseEvictionPolicy(json['evictionPolicy'] as String?),
       persistent: json['persistent'] as bool?,
     );
   }

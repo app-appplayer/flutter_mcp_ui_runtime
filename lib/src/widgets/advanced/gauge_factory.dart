@@ -99,7 +99,7 @@ class GaugeWidgetFactory extends WidgetFactory {
   /// Parse segments: List of {from, to, color}
   List<GaugeSegment> _segments(
       Map<String, dynamic> properties, RenderContext context) {
-    final segmentsData = properties['segments'] as List<dynamic>?;
+    final segmentsData = entriesOf(properties['segments'], context);
     final List<GaugeSegment> segments = [];
     if (segmentsData != null) {
       for (final seg in segmentsData) {
@@ -377,11 +377,22 @@ class _MeasuredGaugeViewState extends State<MeasuredGaugeView> {
 
     final semantics = StringBuffer(
         known ? plotReadoutText(v, c.quality, c.format, c.measure.unit) : '—');
-    if (c.setpoint != null) {
-      semantics.write(', setpoint ${c.format.readout(c.setpoint!)}');
+    // The setpoint is read under the host's word for `plot.setpoint` (spec
+    // 12 §12.11); a bare second number would read as another value, so with
+    // no word it is left out.
+    final setpointWord = widget.context.word('plot.setpoint');
+    if (c.setpoint != null && setpointWord.isNotEmpty) {
+      semantics.write(', $setpointWord ${c.format.readout(c.setpoint!)}');
     }
-    if (level != AlarmLevel.normal) semantics.write(', alarm ${level.name}');
-    if (stale) semantics.write(', stale');
+    // The alarm and stale words are the host's (spec 12 §12.11); with no
+    // word the level is read alone and the stale mark is left out.
+    final alarmWord = widget.context.word('plot.alarm');
+    final staleWord = stale ? widget.context.word('gauge.stale') : '';
+    if (level != AlarmLevel.normal) {
+      semantics.write(
+          alarmWord.isEmpty ? ', ${level.name}' : ', $alarmWord ${level.name}');
+    }
+    if (staleWord.isNotEmpty) semantics.write(', $staleWord');
 
     Widget gauge = SizedBox(
       width: c.size,
@@ -432,9 +443,9 @@ class _MeasuredGaugeViewState extends State<MeasuredGaugeView> {
                             : c.alarm.of(level),
                       ),
                     ),
-                    if (stale)
+                    if (staleWord.isNotEmpty)
                       Text(
-                        'stale',
+                        staleWord,
                         style: TextStyle(
                           fontSize: math.max(10, c.size * 0.06),
                           color: c.tickColor,

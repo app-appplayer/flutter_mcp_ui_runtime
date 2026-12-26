@@ -94,22 +94,29 @@ void main() {
         }),
       );
 
-      // Two drops, one more than the ceiling — but the channel came back
-      // between them, so the second is a fresh first failure rather than the
-      // one that gives up. A flaky connection over a long session must not
-      // exhaust a budget it keeps repaying.
+      // Two drops, one more than the ceiling — but the channel came back and
+      // delivered between them, so the second is a fresh first failure rather
+      // than the one that gives up. A flaky connection over a long session
+      // must not exhaust a budget it keeps repaying. Reopening alone repays
+      // nothing: a channel that opens and errors every time reaches the
+      // ceiling.
       for (var attempt = 0; attempt < 2; attempt++) {
-        for (final source in sources) {
-          if (!source.isClosed) source.addError(StateError('down again'));
-        }
+        final opened = opens;
+        sources.last.addError(StateError('down again'));
+        await waitUntil(() =>
+            opens > opened ||
+            manager.getChannelState('feed') == ChannelState.failed);
         await waitUntil(() =>
             manager.getChannelState('feed') == ChannelState.connected ||
             manager.getChannelState('feed') == ChannelState.failed);
+        sources.last.add({'tick': attempt});
+        await Future<void>.delayed(Duration.zero);
       }
 
+      expect(opens, 3);
       expect(manager.getChannelState('feed'), isNot(ChannelState.failed),
           reason: 'the ceiling counts CONSECUTIVE failures; a reconnect that '
-              'succeeded is the channel working');
+              'delivered is the channel working');
     });
 
     for (final backoff in const ['exponential', 'linear', 'fixed']) {

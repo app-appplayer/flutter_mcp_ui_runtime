@@ -4,143 +4,201 @@
 library client_binding_resolver;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart'
+    show ColorScheme, TextTheme, ThemeData, ThemeExtension;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart'
+    show DslRule;
 
-import 'package:flutter/material.dart' show ThemeData;
-
+import '../host/host_parts.dart';
 import '../platform/host_platform.dart';
+import '../renderer/render_context.dart';
+import 'binding_source.dart';
 
 /// Resolves client-side binding expressions
-class ClientBindingResolver {
+///
+/// Nothing read here is kept: every read asks the host again, so a binding
+/// never shows a fact the host has since changed or withdrawn. The runtime
+/// draws again when the host says something changed.
+class ClientBindingResolver implements PathSource {
   /// Host environment ThemeData for resolving host theme color bindings.
   /// This is the theme from the embedding app — everything outside the
   /// MCP UI runtime. Distinct from the DSL-level theme (`theme.colors.*`).
   ThemeData? _hostThemeData;
 
+  /// Told when something `client.*` answers with has changed: the paths
+  /// below `client`, or null for any of them.
+  void Function(Set<String>? paths)? onChanged;
+
+  /// The orientation last answered; null while none was read.
+  String? _orientationRead;
+
   /// Set the host environment theme for resolving `client.theme.*` color
   /// bindings. Called from the widget tree before the runtime's own
   /// MaterialApp is created.
   void setHostTheme(ThemeData themeData) {
+    final previous = _hostThemeData;
     _hostThemeData = themeData;
+    if (identical(previous, themeData)) return;
+    if (previous != null &&
+        previous.brightness == themeData.brightness &&
+        previous.colorScheme == themeData.colorScheme &&
+        previous.textTheme == themeData.textTheme &&
+        mapEquals(previous.extensions, themeData.extensions)) {
+      return;
+    }
+    _changed({'theme'});
   }
 
-  /// Whether `system.info` permission is granted.
-  /// When false, `client.env.*` bindings return null.
-  /// Set by the runtime engine based on PermissionsConfig.systemInfo.
+  /// Called when the window's metrics changed. Metrics also change with
+  /// every step of a keyboard animation; only a turned window counts here.
+  void metricsChanged() {
+    final read = _orientationRead;
+    if (read != null && read != _getOrientation()) _changed({'orientation'});
+  }
+
+  /// Called when the system's preferred locales changed.
+  void localeChanged() => _changed({'locale'});
+
+  /// Called when the host reported that a device fact or the connectivity
+  /// changed.
+  void hostChanged() => _changed();
+
+  void _changed([Set<String>? paths]) => onChanged?.call(paths);
+
+  /// The host's device facts (spec 06 §6.6): the working directory, the
+  /// user's name, the OS version, the path separator and `env.*` are the
+  /// host's to hand out, by name, for the scope the binding stands in. Null
+  /// where the host supplies no part, and those bindings then resolve to
+  /// null.
+  Object? Function(String name, PermissionScope scope)? hostFact;
+
+  /// The host's connectivity, as `(status, type)` words; null where the host
+  /// supplies none.
+  (String status, String type)? Function()? hostConnectivity;
+
+  /// Whether the document declared `system.info`. Kept for hosts that read
+  /// it; which facts a document may read is decided by the host's part.
   bool _systemInfoGranted = false;
 
-  /// Update the system.info permission state for env binding access control
+  /// Whether the document declared `system.info`.
+  bool get systemInfoDeclared => _systemInfoGranted;
+
+  /// Records whether the document declared `system.info`.
   void setSystemInfoPermission(bool granted) {
     _systemInfoGranted = granted;
   }
 
-  /// Cached values to avoid repeated system calls
-  final Map<String, dynamic> _cache = {};
+  Object? _fact(String name, PermissionScope Function() scope) {
+    final source = hostFact;
+    if (source == null) return null;
+    try {
+      return source(name, scope());
+    } catch (_) {
+      return null;
+    }
+  }
 
-  /// Whether caching is enabled
-  bool cacheEnabled = true;
+  // --- What actions left behind (spec 08 §8.5) ---------------------------
 
-  /// Cache duration in seconds
-  int cacheDurationSeconds = 60;
+  /// Results by the connection they were obtained under: an embedded
+  /// subtree does not read what the application's own actions returned.
+  final Map<Object?, Map<String, Object?>> _files = {};
+  final Map<Object?, Map<String, Object?>> _system = {};
 
-  /// Last cache update time
-  DateTime? _lastCacheUpdate;
+  static Object? _ownerOf(PermissionScope scope) => scope.origin?['connection'];
+
+  /// Keeps the metadata of a file an action selected, read or wrote, under
+  /// `client.file.<slot>`: `lastSelected`, `lastRead` or `lastWritten`. The
+  /// content is not kept.
+  void recordFile(
+      String slot, Map<String, dynamic> result, PermissionScope scope) {
+    final path = result['path']?.toString();
+    (_files[_ownerOf(scope)] ??= {})[slot] = <String, dynamic>{
+      if (path != null && result['name'] == null)
+        'name': path.split(RegExp(r'[/\\]')).last,
+      for (final entry in result.entries)
+        if (entry.key != 'content') entry.key: entry.value,
+    };
+    _changed({'file'});
+  }
+
+  /// Keeps what `client.getSystemInfo` returned, under
+  /// `client.system.<item>`. An item a later call does not ask for stays.
+  void recordSystemInfo(Map<String, dynamic> info, PermissionScope scope) {
+    (_system[_ownerOf(scope)] ??= {}).addAll(info);
+    _changed({'system'});
+  }
+
+  /// Forgets what actions left behind.
+  void forgetResults() {
+    _files.clear();
+    _system.clear();
+  }
 
   /// Check if a binding expression is a client binding
-  bool isClientBinding(String expression) {
-    return expression.startsWith('{{client.') && expression.endsWith('}}');
-  }
+  ///
+  /// Only a plain path is one: `{{client.theme == 'dark'}}` is an expression
+  /// that reads the path, and is evaluated as one.
+  bool isClientBinding(String expression) => extractPath(expression) != null;
 
   /// Extract the client binding path from an expression
-  String? extractPath(String expression) {
-    if (!isClientBinding(expression)) return null;
-    return expression.substring(9, expression.length - 2);
-  }
+  String? extractPath(String expression) =>
+      BindingPath.ofBinding(expression, 'client')?.name;
 
-  /// Resolve a client binding expression
-  dynamic resolve(String expression) {
+  @override
+  bool owns(BindingPath path, RenderContext context) => handles(path.name);
+
+  @override
+  Object? read(BindingPath path, RenderContext context) =>
+      resolvePath(path.name, scope: () => context.documentScope.permission);
+
+  /// Whether [path] — what follows `client.` — is one this resolver
+  /// answers. A document's own state under `client` (`client.name`) is read
+  /// as state.
+  bool handles(String path) =>
+      _paths.contains(path) ||
+      _families.any((family) => path.startsWith(family));
+
+  /// Resolve a client binding expression. [scope] is where the binding
+  /// stands; it is asked for only by the paths that depend on it.
+  dynamic resolve(String expression, {PermissionScope Function()? scope}) {
     final path = extractPath(expression);
-    if (path == null) return null;
-
-    // Check cache
-    if (cacheEnabled && _isCacheValid()) {
-      if (_cache.containsKey(path)) {
-        return _cache[path];
-      }
-    }
-
-    // Resolve the value
-    final value = _resolveValue(path);
-
-    // Cache the result
-    if (cacheEnabled) {
-      _cache[path] = value;
-      _lastCacheUpdate = DateTime.now();
-    }
-
-    return value;
+    return path == null ? null : resolvePath(path, scope: scope);
   }
+
+  /// Resolve [path], what follows `client.`.
+  dynamic resolvePath(String path, {PermissionScope Function()? scope}) =>
+      _resolveValue(path, scope ?? () => PermissionScope.none);
 
   /// Resolve a value by path
-  dynamic _resolveValue(String path) {
+  dynamic _resolveValue(String path, PermissionScope Function() scope) {
     switch (path) {
       case 'workingDirectory':
-        return _getWorkingDirectory();
+        return _fact('workingDirectory', scope)?.toString();
 
       case 'userName':
-        return _getUserName();
+        return _fact('userName', scope)?.toString();
 
       case 'platform':
-        return _getPlatformCategory();
+      case 'platform.category':
+        return HostPlatform.category;
+
+      // Raw OS name (per spec: client.platform.os, client.system.os)
+      case 'platform.os':
+      case 'system.os':
+        return HostPlatform.name;
 
       case 'locale':
-        return _getLocale();
+        return _getLocale(scope().dslVersion);
 
       case 'theme':
-        return _getTheme();
-
       case 'theme.mode':
         return _getTheme();
 
-      case 'theme.background':
-        return _getThemeColor('background');
-
-      case 'theme.primary':
-        return _getThemeColor('primary');
-
-      case 'theme.secondary':
-        return _getThemeColor('secondary');
-
-      case 'theme.surface':
-        return _getThemeColor('surface');
-
-      case 'theme.error':
-        return _getThemeColor('error');
-
-      case 'theme.textOnPrimary':
-        return _getThemeColor('textOnPrimary');
-
-      case 'theme.textOnSecondary':
-        return _getThemeColor('textOnSecondary');
-
-      case 'theme.textOnBackground':
-        return _getThemeColor('textOnBackground');
-
-      case 'theme.textOnSurface':
-        return _getThemeColor('textOnSurface');
-
-      case 'theme.textOnError':
-        return _getThemeColor('textOnError');
-
-      case 'theme.foreground':
-        return _getThemeColor('foreground');
-
-      case 'platform.category':
-        return _getPlatformCategory();
-
       case 'orientation':
-        return _getOrientation();
+        return _orientationRead = _getOrientation();
 
       case 'isWeb':
         return HostPlatform.isWeb;
@@ -156,59 +214,42 @@ class ClientBindingResolver {
 
       // Network bindings (per spec: client.network.status, client.network.type)
       case 'network.status':
-        return _getNetworkStatus();
+        return hostConnectivity?.call()?.$1 ?? 'online';
 
       case 'network.type':
-        return _getNetworkType();
+        return hostConnectivity?.call()?.$2 ?? 'unknown';
 
-      // File bindings (per spec: client.file.*)
       case 'file.separator':
-        return _getFileSeparator();
-
-      // Raw OS name binding (per spec: client.platform.os)
-      case 'platform.os':
-        return _getPlatformOS();
-
-      // System bindings (per spec: client.system.*)
-      case 'system.os':
-        return _getPlatformOS();
+        return _fact('pathSeparator', scope)?.toString();
 
       case 'system.version':
-        return _getOSVersion();
-
-      default:
-        // Handle nested paths like client.env.HOME
-        if (path.startsWith('env.')) {
-          return _getEnvVariable(path.substring(4));
-        }
-        return null;
+        return _fact('osVersion', scope)?.toString();
     }
+
+    if (path.startsWith('theme.')) return _getThemeToken(path.substring(6));
+    if (path.startsWith('env.')) {
+      return _getEnvVariable(path.substring(4), scope);
+    }
+    if (path.startsWith('file.')) {
+      return _within(_files[_ownerOf(scope())], path.substring(5));
+    }
+    if (path.startsWith('system.')) {
+      return _within(_system[_ownerOf(scope())], path.substring(7));
+    }
+    return null;
   }
 
-  /// Get the current working directory
-  String? _getWorkingDirectory() => HostPlatform.workingDirectory;
+  static Object? _within(Object? value, String path) =>
+      BindingPath.walk(value, path.split('.'));
 
-  /// Get the current user name
-  String? _getUserName() {
-    if (kIsWeb) return null;
-    try {
-      return HostPlatform.userName;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  /// Get the raw OS platform name
-  String _getPlatformOS() => HostPlatform.name;
-
-  /// Get the system locale
-  String _getLocale() {
-    try {
-      final locale = PlatformDispatcher.instance.locale;
-      return locale.toString();
-    } catch (_) {
-      return 'en_US';
-    }
+  /// The system locale. From DSL 1.5 on it is the BCP 47 tag the spec names
+  /// (`en-US`, 08 §8.5); a document that declares an earlier version may
+  /// compare it against the underscored form and keeps receiving that.
+  String _getLocale(String? dslVersion) {
+    final locale = PlatformDispatcher.instance.locale;
+    return DslRule.localeTag.holds(dslVersion)
+        ? locale.toLanguageTag()
+        : locale.toString();
   }
 
   /// Get the system theme (light/dark)
@@ -232,64 +273,139 @@ class ClientBindingResolver {
     }
   }
 
-  /// Get a host environment theme color by key (e.g., 'primary', 'background').
-  /// Reads from the embedding app's ThemeData.colorScheme — NOT from the DSL
-  /// ThemeManager. Returns a hex color string, or null if host theme unavailable.
-  String? _getThemeColor(String colorKey) {
-    if (_hostThemeData == null) return null;
-    final cs = _hostThemeData!.colorScheme;
-    final color = switch (colorKey) {
-      'background' => cs.surface,
-      'foreground' => cs.onSurface,
-      'primary' => cs.primary,
-      'secondary' => cs.secondary,
-      'surface' => cs.surface,
-      'error' => cs.error,
-      'textOnPrimary' => cs.onPrimary,
-      'textOnSecondary' => cs.onSecondary,
-      'textOnBackground' => cs.onSurface,
-      'textOnSurface' => cs.onSurface,
-      'textOnError' => cs.onError,
+  /// A host theme token by what follows `theme.`: a flat slot (08 §8.5),
+  /// `color.<role>` or `typography.<role>` (05 §5.15). Read from the
+  /// embedding app's theme, never from the DSL ThemeManager; null where the
+  /// host set none.
+  Object? _getThemeToken(String token) {
+    final theme = _hostThemeData;
+    if (theme == null) return null;
+    if (token.startsWith('typography.')) {
+      final path = token.substring(11);
+      final dot = path.indexOf('.');
+      final style = _textStyle(
+          theme.textTheme, dot < 0 ? path : path.substring(0, dot));
+      return dot < 0 ? style : _within(style, path.substring(dot + 1));
+    }
+    final role = token.startsWith('color.') ? token.substring(6) : token;
+    final color = _roleColor(theme.colorScheme, role) ??
+        _extensionColor(theme, role);
+    return color == null ? null : _hex(color);
+  }
+
+  static String _hex(Color color) {
+    String channel(double value) =>
+        (value * 255).round().toRadixString(16).padLeft(2, '0');
+    return '#${channel(color.r)}${channel(color.g)}${channel(color.b)}';
+  }
+
+  static Color? _roleColor(ColorScheme cs, String role) => switch (role) {
+        'background' => cs.surface,
+        'foreground' => cs.onSurface,
+        'primary' => cs.primary,
+        'onPrimary' || 'textOnPrimary' => cs.onPrimary,
+        'primaryContainer' => cs.primaryContainer,
+        'onPrimaryContainer' => cs.onPrimaryContainer,
+        'secondary' => cs.secondary,
+        'onSecondary' || 'textOnSecondary' => cs.onSecondary,
+        'secondaryContainer' => cs.secondaryContainer,
+        'onSecondaryContainer' => cs.onSecondaryContainer,
+        'tertiary' => cs.tertiary,
+        'onTertiary' => cs.onTertiary,
+        'tertiaryContainer' => cs.tertiaryContainer,
+        'onTertiaryContainer' => cs.onTertiaryContainer,
+        'error' => cs.error,
+        'onError' || 'textOnError' => cs.onError,
+        'errorContainer' => cs.errorContainer,
+        'onErrorContainer' => cs.onErrorContainer,
+        'surface' => cs.surface,
+        'onSurface' ||
+        'onBackground' ||
+        'textOnSurface' ||
+        'textOnBackground' =>
+          cs.onSurface,
+        'onSurfaceVariant' => cs.onSurfaceVariant,
+        'surfaceTint' => cs.surfaceTint,
+        'surfaceBright' => cs.surfaceBright,
+        'surfaceDim' => cs.surfaceDim,
+        'surfaceContainerLowest' => cs.surfaceContainerLowest,
+        'surfaceContainerLow' => cs.surfaceContainerLow,
+        'surfaceContainer' => cs.surfaceContainer,
+        'surfaceContainerHigh' => cs.surfaceContainerHigh,
+        'surfaceContainerHighest' ||
+        'surfaceVariant' =>
+          cs.surfaceContainerHighest,
+        'outline' => cs.outline,
+        'outlineVariant' => cs.outlineVariant,
+        'inverseSurface' => cs.inverseSurface,
+        'onInverseSurface' || 'inverseOnSurface' => cs.onInverseSurface,
+        'inversePrimary' => cs.inversePrimary,
+        'shadow' => cs.shadow,
+        'scrim' => cs.scrim,
+        _ => null,
+      };
+
+  /// A role Material 3 has no counterpart for, from the theme extension of
+  /// the host that has a colour of that name. With none it is null: the
+  /// roles derive from nothing (05 §5.3.1).
+  static Color? _extensionColor(ThemeData theme, String role) {
+    for (final Object extension in theme.extensions.values) {
+      final color = _colorNamed(extension as ThemeExtension<dynamic>, role);
+      if (color != null) return color;
+    }
+    return null;
+  }
+
+  static Color? _colorNamed(dynamic extension, String role) {
+    try {
+      final Object? value = switch (role) {
+        'success' => extension.success,
+        'onSuccess' => extension.onSuccess,
+        'warning' => extension.warning,
+        'onWarning' => extension.onWarning,
+        'info' => extension.info,
+        'onInfo' => extension.onInfo,
+        'muted' => extension.muted,
+        _ => null,
+      };
+      return value is Color ? value : null;
+      // The extension's type is the host's own; one without the member
+      // simply does not answer for the role.
+      // ignore: avoid_catching_errors
+    } on NoSuchMethodError {
+      return null;
+    }
+  }
+
+  /// A host text style in the DSL's TextStyle fields (05 §5.4.2).
+  static Map<String, dynamic>? _textStyle(TextTheme theme, String role) {
+    final style = switch (role) {
+      'displayLarge' => theme.displayLarge,
+      'displayMedium' => theme.displayMedium,
+      'displaySmall' => theme.displaySmall,
+      'headlineLarge' => theme.headlineLarge,
+      'headlineMedium' => theme.headlineMedium,
+      'headlineSmall' => theme.headlineSmall,
+      'titleLarge' => theme.titleLarge,
+      'titleMedium' => theme.titleMedium,
+      'titleSmall' => theme.titleSmall,
+      'bodyLarge' => theme.bodyLarge,
+      'bodyMedium' => theme.bodyMedium,
+      'bodySmall' => theme.bodySmall,
+      'labelLarge' => theme.labelLarge,
+      'labelMedium' => theme.labelMedium,
+      'labelSmall' => theme.labelSmall,
       _ => null,
     };
-    if (color == null) return null;
-    // Convert Color to hex string (#RRGGBB)
-    final r = (color.r * 255).round();
-    final g = (color.g * 255).round();
-    final b = (color.b * 255).round();
-    return '#${r.toRadixString(16).padLeft(2, '0')}'
-        '${g.toRadixString(16).padLeft(2, '0')}'
-        '${b.toRadixString(16).padLeft(2, '0')}';
+    if (style == null) return null;
+    return <String, dynamic>{
+      if (style.fontFamily != null) 'fontFamily': style.fontFamily,
+      if (style.fontSize != null) 'fontSize': style.fontSize,
+      if (style.fontWeight != null) 'fontWeight': style.fontWeight!.value,
+      if (style.height != null) 'lineHeight': style.height,
+      if (style.letterSpacing != null) 'letterSpacing': style.letterSpacing,
+    };
   }
-
-  /// Get the network connectivity status
-  String _getNetworkStatus() {
-    // Basic implementation - returns 'online' by default
-    // A full implementation would use connectivity_plus package
-    return 'online';
-  }
-
-  /// Get the network connection type
-  String _getNetworkType() {
-    // Basic implementation - returns 'unknown' by default
-    // A full implementation would use connectivity_plus package
-    return 'unknown';
-  }
-
-  /// Get the platform file separator
-  String _getFileSeparator() {
-    return HostPlatform.pathSeparator;
-  }
-
-  /// Get the OS version string
-  String _getOSVersion() {
-    return HostPlatform.osVersion;
-  }
-
-  /// Get the platform category (mobile, desktop, web)
-  String _getPlatformCategory() => HostPlatform.category;
-
-
 
   /// Get the current device orientation
   String _getOrientation() {
@@ -334,19 +450,14 @@ class ClientBindingResolver {
   ];
 
   /// Get an environment variable (permission-gated, allowlist-restricted)
-  String? _getEnvVariable(String name) {
-    if (kIsWeb) return null;
-    if (!_systemInfoGranted) return null;
-    if (!_isEnvAllowed(name)) return null;
-    try {
-      return HostPlatform.env(name);
-    } catch (_) {
-      return null;
-    }
-  }
+  /// The name is held to the safe allowlist before the host is asked (spec
+  /// 18 §18.3.6); whether this document may read it is the host's to decide.
+  String? _getEnvVariable(String name, PermissionScope Function() scope) =>
+      isEnvNameAllowed(name) ? _fact('env.$name', scope)?.toString() : null;
 
-  /// Check whether an environment variable name is safe to expose
-  bool _isEnvAllowed(String name) {
+  /// Whether an environment variable name is one the standard policy hands
+  /// out: on the allowlist and matching no blocked pattern.
+  static bool isEnvNameAllowed(String name) {
     final upper = name.toUpperCase();
     for (final blocked in _envBlockedPatterns) {
       if (upper.contains(blocked)) return false;
@@ -354,81 +465,70 @@ class ClientBindingResolver {
     return _envAllowlist.contains(upper);
   }
 
-  /// Check if cache is still valid
-  bool _isCacheValid() {
-    if (_lastCacheUpdate == null) return false;
+  static const Set<String> _paths = {
+    'workingDirectory',
+    'userName',
+    'platform',
+    'locale',
+    'theme',
+    'theme.mode',
+    'theme.background',
+    'theme.foreground',
+    'theme.primary',
+    'theme.secondary',
+    'theme.surface',
+    'theme.onSurface',
+    'theme.error',
+    'theme.success',
+    'theme.warning',
+    'theme.info',
+    'theme.muted',
+    'theme.textOnPrimary',
+    'theme.textOnSecondary',
+    'theme.textOnBackground',
+    'theme.textOnSurface',
+    'theme.textOnError',
+    'platform.category',
+    'platform.os',
+    'orientation',
+    'network.status',
+    'network.type',
+    'file.separator',
+    'file.lastSelected',
+    'file.lastRead',
+    'file.lastWritten',
+    'system.os',
+    'system.version',
+    'isWeb',
+    'isDebug',
+    'isRelease',
+    'isProfile',
+  };
 
-    final elapsed = DateTime.now().difference(_lastCacheUpdate!);
-    return elapsed.inSeconds < cacheDurationSeconds;
-  }
-
-  /// Clear the cache
-  void clearCache() {
-    _cache.clear();
-    _lastCacheUpdate = null;
-  }
+  static const List<String> _families = [
+    'env.',
+    'theme.',
+    'system.',
+    'file.lastSelected.',
+    'file.lastRead.',
+    'file.lastWritten.',
+  ];
 
   /// Get all supported client binding paths
   static List<String> get supportedPaths => [
-        'workingDirectory',
-        'userName',
-        'platform',
-        'locale',
-        'theme',
-        'theme.mode',
-        'theme.background',
-        'theme.primary',
-        'theme.secondary',
-        'theme.surface',
-        'theme.error',
-        'theme.textOnPrimary',
-        'theme.textOnSecondary',
-        'theme.textOnBackground',
-        'theme.textOnSurface',
-        'theme.textOnError',
-        'theme.foreground',
-        'platform.category',
-        'platform.os',
-        'orientation',
-        'network.status',
-        'network.type',
-        'file.separator',
-        'system.os',
-        'system.version',
-        'isWeb',
-        'isDebug',
-        'isRelease',
-        'isProfile',
+        ..._paths,
+        'theme.color.*',
+        'theme.typography.*',
+        'file.lastSelected.*',
+        'file.lastRead.*',
+        'file.lastWritten.*',
+        'system.*',
         'env.*',
       ];
 
   /// Get all current client values
-  Map<String, dynamic> getAllValues() {
-    return {
-      'workingDirectory': _getWorkingDirectory(),
-      'userName': _getUserName(),
-      'platform': _getPlatformCategory(),
-      'locale': _getLocale(),
-      'theme': _getTheme(),
-      'theme.mode': _getTheme(),
-      'theme.background': _getThemeColor('background'),
-      'theme.primary': _getThemeColor('primary'),
-      'theme.secondary': _getThemeColor('secondary'),
-      'theme.surface': _getThemeColor('surface'),
-      'theme.error': _getThemeColor('error'),
-      'theme.foreground': _getThemeColor('foreground'),
-      'platform.category': _getPlatformCategory(),
-      'platform.os': _getPlatformOS(),
-      'orientation': _getOrientation(),
-      'network.status': _getNetworkStatus(),
-      'network.type': _getNetworkType(),
-      'file.separator': _getFileSeparator(),
-      'system.os': _getPlatformOS(),
-      'system.version': _getOSVersion(),
-      'isWeb': HostPlatform.isWeb,
-      'isDebug': kDebugMode,
-      'isRelease': kReleaseMode,
-      'isProfile': kProfileMode,
-    };
-  }
+  Map<String, dynamic> getAllValues({PermissionScope Function()? scope}) => {
+        for (final path in _paths)
+          path: _resolveValue(path, scope ?? () => PermissionScope.none),
+      };
 }

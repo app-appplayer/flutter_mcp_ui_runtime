@@ -284,7 +284,11 @@ void main() {
       expect(labelled, isNotEmpty,
           reason: 'a button labelled "Save" three times on one page needs '
               'each one to say what it saves');
-      expect(labelled.first.properties.button, isTrue);
+      expect(
+          tester.getSemantics(find.byType(ElevatedButton).first),
+          isSemantics(
+              label: 'Save the document', isButton: true, hasTapAction: true),
+          reason: 'it is still a button, and still pressed by a reader');
       expect(find.byType(ExcludeSemantics), findsWidgets,
           reason: 'the inner label is excluded, or the reader announces both');
     });

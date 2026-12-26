@@ -130,9 +130,17 @@ class _MarkdownRenderer extends StatelessWidget {
     final buffer = StringBuffer();
     bool inCodeBlock = false;
     String? codeLanguage;
+    // The indent of each list level that is open. An item indented deeper
+    // than the last one opens a level; a blank line keeps the list open and
+    // any other block closes it.
+    final listIndents = <int>[];
 
     for (int i = 0; i < lines.length; i++) {
       final line = lines[i];
+      final listItem = inCodeBlock || line.startsWith('```')
+          ? null
+          : _listItem.firstMatch(line);
+      if (listItem == null && line.trim().isNotEmpty) listIndents.clear();
 
       // Code block handling
       if (line.startsWith('```')) {
@@ -191,13 +199,24 @@ class _MarkdownRenderer extends StatelessWidget {
       }
 
       // List items
-      if (RegExp(r'^[\*\-\+]\s').hasMatch(line) ||
-          RegExp(r'^\d+\.\s').hasMatch(line)) {
+      if (listItem != null) {
         if (buffer.isNotEmpty) {
           widgets.addAll(_parseParagraph(buffer.toString(), buildContext));
           buffer.clear();
         }
-        widgets.add(_buildListItem(line, buildContext));
+        final indent = listItem.group(1)!.replaceAll('\t', '    ').length;
+        while (listIndents.length > 1 && indent < listIndents.last) {
+          listIndents.removeLast();
+        }
+        if (listIndents.isEmpty || indent >= listIndents.last + 2) {
+          listIndents.add(indent);
+        }
+        widgets.add(_buildListItem(
+          listItem.group(2)!,
+          listItem.group(3)!,
+          listIndents.length - 1,
+          buildContext,
+        ));
         continue;
       }
 
@@ -287,40 +306,58 @@ class _MarkdownRenderer extends StatelessWidget {
     );
   }
 
-  Widget _buildListItem(String line, BuildContext buildContext) {
-    final isOrdered = RegExp(r'^\d+\.\s').hasMatch(line);
-    final match = isOrdered
-        ? RegExp(r'^(\d+)\.\s(.*)').firstMatch(line)
-        : RegExp(r'^[\*\-\+]\s(.*)').firstMatch(line);
+  /// A list line: its indent, its marker and its text.
+  static final _listItem = RegExp(r'^([ \t]*)([*\-+]|\d+\.)\s+(.*)$');
 
-    String text;
-    String? bullet;
+  /// The mark of a bullet item [level] levels deep: a dot, a ring, then a
+  /// square. It is drawn, so it looks the same whatever glyphs the font has.
+  Widget _bullet(int level, Color? color) {
+    final size = fontSize * 0.34;
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: level == 1 ? null : color,
+        shape: level < 2 ? BoxShape.circle : BoxShape.rectangle,
+        border: level == 1 && color != null ? Border.all(color: color) : null,
+      ),
+    );
+  }
 
-    if (isOrdered && match != null) {
-      bullet = '${match.group(1)}.';
-      text = match.group(2) ?? '';
-    } else if (match != null) {
-      bullet = '•';
-      text = match.group(1) ?? '';
-    } else {
-      text = line;
-      bullet = '•';
-    }
+  /// One list item, [level] levels deep (0 is the outermost list).
+  Widget _buildListItem(
+    String marker,
+    String text,
+    int level,
+    BuildContext buildContext,
+  ) {
+    final ordered = marker.endsWith('.');
+    final color = textColor ?? DefaultTextStyle.of(buildContext).style.color;
+    final style = TextStyle(fontSize: fontSize, color: textColor);
 
     return Padding(
-      padding: const EdgeInsets.only(left: 16, top: 2, bottom: 2),
+      padding: EdgeInsetsDirectional.only(start: 16 + 24.0 * level, top: 2, bottom: 2),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(
             width: 24,
-            child: Text(
-              bullet,
-              style: TextStyle(
-                fontSize: fontSize,
-                color: textColor,
-              ),
-            ),
+            child: ordered
+                ? Text(marker, style: style)
+                // The zero-width space gives the line the height of the
+                // text beside it, and the mark sits at its middle.
+                : Text.rich(
+                    TextSpan(
+                      text: '\u200B',
+                      children: [
+                        WidgetSpan(
+                          alignment: PlaceholderAlignment.middle,
+                          child: _bullet(level, color),
+                        ),
+                      ],
+                    ),
+                    style: style,
+                  ),
           ),
           Expanded(
             child: _buildRichText(text, buildContext),
@@ -333,10 +370,10 @@ class _MarkdownRenderer extends StatelessWidget {
   Widget _buildBlockquote(String text, BuildContext buildContext) {
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 4),
-      padding: const EdgeInsets.only(left: 12),
+      padding: const EdgeInsetsDirectional.only(start: 12),
       decoration: BoxDecoration(
-        border: Border(
-          left: BorderSide(
+        border: BorderDirectional(
+          start: BorderSide(
             color: Theme.of(buildContext).dividerColor,
             width: 4,
           ),
@@ -348,7 +385,10 @@ class _MarkdownRenderer extends StatelessWidget {
         baseStyle: TextStyle(
           fontSize: fontSize,
           fontStyle: FontStyle.italic,
-          color: textColor?.withValues(alpha: 0.8),
+          // RichText inherits no color, so a quote with no `textColor`
+          // takes the ambient one like the body does.
+          color: (textColor ?? DefaultTextStyle.of(buildContext).style.color)
+              ?.withValues(alpha: 0.8),
         ),
       ),
     );

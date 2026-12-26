@@ -10,6 +10,7 @@ import 'package:flutter_mcp_ui_runtime/src/widgets/advanced/plot/plot_axis.dart'
 import 'package:flutter_mcp_ui_runtime/src/widgets/advanced/plot/plot_paint.dart';
 
 import 'painted_probe.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 const _red = Color(0xFFFF0000);
 
@@ -54,10 +55,11 @@ void main() {
   var seq = 0;
 
   Future<Painted> render(WidgetTester tester, Map<String, dynamic> content,
-      {double boxWidth = 400}) async {
+      {double boxWidth = 400, bool words = false}) async {
     final key = ValueKey('plot-layout-${seq++}');
     final runtime = MCPUIRuntime();
     live.add(runtime);
+    if (words) runtime.engine.capabilities = BuiltInHostParts.all();
     await runtime.initialize({'type': 'page', 'content': content});
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
@@ -153,9 +155,24 @@ void main() {
           tester,
           graph({
             'yAxis': {'unit': 'ppm'}
-          }));
-      expect(find.bySemanticsLabel(RegExp(r'Graph: 5 ppm, min 1, max 6')),
+          }),
+          words: true);
+      expect(find.bySemanticsLabel(RegExp(r'Graph: 5 ppm, min 1, max 6, (steady|rising|falling)')),
           findsOneWidget);
+      handle.dispose();
+    });
+
+    testWidgets('with no words part the summary carries no invented name',
+        (tester) async {
+      final handle = tester.ensureSemantics();
+      await render(
+          tester,
+          graph({
+            'yAxis': {'unit': 'ppm'}
+          }));
+      expect(find.bySemanticsLabel(RegExp(r'^5 ppm, 1, 6$')), findsOneWidget,
+          reason: 'with no words the numbers are read alone');
+      expect(find.bySemanticsLabel(RegExp('Graph')), findsNothing);
       handle.dispose();
     });
   });
@@ -181,6 +198,16 @@ void main() {
       final thin = await render(tester, chart({}));
       final thick = await render(tester, chart({'strokeWidth': 6}));
       expect(_redCount(thick), greaterThan(_redCount(thin) * 2));
+    });
+
+    testWidgets('an unnamed series is read by the host word, or by nothing',
+        (tester) async {
+      final handle = tester.ensureSemantics();
+      await render(tester, chart({}));
+      expect(find.bySemanticsLabel(RegExp('Series')), findsNothing);
+      await render(tester, chart({}), words: true);
+      expect(find.bySemanticsLabel(RegExp('Series: ')), findsOneWidget);
+      handle.dispose();
     });
   });
 

@@ -74,39 +74,23 @@ void main() {
               'detail is what makes a bug report unactionable');
     });
 
-    testWidgets('with no errorBuilder it draws its own surface, with the '
-        'error text and a way back', (tester) async {
+    testWidgets('with no errorBuilder it draws nothing, and the error still '
+        'reaches onError', (tester) async {
+      // The runtime assembles no screen of its own (spec 06 §6.6.7): the
+      // host hears the failure and decides what a person sees.
+      final seen = <Object>[];
+
       await tester.pumpWidget(MaterialApp(
         home: ErrorBoundary(
-          child: const _AlwaysFails(message: 'the default surface'),
+          onError: (error, stack) => seen.add(error),
+          child: const _AlwaysFails(message: 'no surface'),
         ),
       ));
       await _settle(tester);
 
-      expect(find.text('An error occurred'), findsOneWidget);
-      expect(find.textContaining('the default surface'), findsOneWidget);
-      expect(find.widgetWithText(ElevatedButton, 'Try Again'), findsOneWidget,
-          reason: 'a dead end with no retry is the difference between a '
-              'recoverable screen and a closed app');
-    });
-
-    testWidgets('Try Again clears the error and rebuilds the child',
-        (tester) async {
-      final builds = <int>[];
-
-      await tester.pumpWidget(MaterialApp(
-        home: ErrorBoundary(child: _FailsOnce(builds: builds)),
-      ));
-      await _settle(tester);
-      expect(find.text('An error occurred'), findsOneWidget);
-
-      await tester.tap(find.text('Try Again'));
-      await _settle(tester);
-
-      expect(find.text('recovered'), findsOneWidget,
-          reason: 'the button has to actually re-run the child — resetting '
-              'the flag and showing the same error is worse than no button');
-      expect(builds.length, greaterThan(1));
+      expect(seen.first.toString(), contains('no surface'));
+      expect(find.byType(Text), findsNothing);
+      expect(find.byType(ElevatedButton), findsNothing);
     });
 
     testWidgets('a child that never throws is left completely alone',
@@ -183,8 +167,8 @@ void main() {
               'screen the user has to dismiss');
     });
 
-    testWidgets('a permanent failure stops after maxRetries and says how far '
-        'it got', (tester) async {
+    testWidgets('a permanent failure stops after maxRetries and draws nothing',
+        (tester) async {
       final errors = <Object>[];
 
       await tester.pumpWidget(MaterialApp(
@@ -197,40 +181,11 @@ void main() {
       ));
       await _settle(tester, frames: 20);
 
-      expect(find.text('Something went wrong'), findsOneWidget);
-      expect(find.text('Retry attempt 2 of 2'), findsOneWidget,
-          reason: 'the count is what tells a user this is not a hiccup');
       expect(errors.length, greaterThanOrEqualTo(1));
-      expect(find.widgetWithText(ElevatedButton, 'Retry'), findsNothing,
-          reason: 'offering a retry button after the retries are exhausted '
-              'invites the user to keep pressing something that will not work');
-    });
-
-    testWidgets('below the limit the user is offered the retry button',
-        (tester) async {
-      await tester.pumpWidget(MaterialApp(
-        home: ErrorRecovery(
-          maxRetries: 5,
-          retryDelay: const Duration(milliseconds: 500),
-          child: const _AlwaysFails(),
-        ),
-      ));
-      // Held before the automatic retry fires, which is when the surface is
-      // on screen with attempts still in hand.
-      await tester.pump();
-      tester.takeException();
-      await tester.pump(const Duration(milliseconds: 10));
-      tester.takeException();
-
-      expect(find.text('Something went wrong'), findsOneWidget);
-      expect(find.widgetWithText(ElevatedButton, 'Retry'), findsOneWidget);
-
-      // Let the scheduled retries run out: a retry timer still pending when
-      // the tree is torn down fails the test on an unrelated assertion.
-      for (var i = 0; i < 8; i++) {
-        await tester.pump(const Duration(milliseconds: 600));
-        tester.takeException();
-      }
+      expect(find.byType(Text), findsNothing,
+          reason: 'the host heard the failure; the runtime has no words and '
+              'no screen of its own to put in its place');
+      expect(find.byType(ElevatedButton), findsNothing);
     });
   });
 
@@ -267,32 +222,25 @@ void main() {
       await _settle(tester);
 
       expect(find.text('recovered'), findsOneWidget);
-      expect(find.text('Something went wrong'), findsNothing,
-          reason: '"ignore" means the user is never shown the failure');
     });
 
-    testWidgets('dialog puts the error in front of the user, and OK dismisses '
-        'it', (tester) async {
+    testWidgets('dialog opens no window of the runtime\'s: the error reaches '
+        'onError and the child is built again', (tester) async {
       final builds = <int>[];
+      final errors = <Object>[];
 
       await tester.pumpWidget(MaterialApp(
         home: ErrorRecovery(
           strategy: ErrorRecoveryStrategy.dialog,
+          onError: (error, stack) => errors.add(error),
           child: _FailsOnce(builds: builds),
         ),
       ));
       await _settle(tester);
 
-      expect(find.byType(AlertDialog), findsOneWidget);
-      expect(find.text('Error'), findsOneWidget);
-      expect(find.textContaining('first build fails'), findsOneWidget,
-          reason: 'the dialog exists to say what happened; a generic one '
-              'could be a static string');
-
-      await tester.tap(find.text('OK'));
-      await _settle(tester);
-
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(AlertDialog), findsNothing,
+          reason: 'a window is the host\'s to open, in its theme and words');
+      expect(errors, hasLength(1));
       expect(find.text('recovered'), findsOneWidget);
     });
 
@@ -317,8 +265,8 @@ void main() {
               'on it, not on the runtime\'s own error surface');
     });
 
-    testWidgets('navigate with no route declared falls back to the surface '
-        'rather than doing nothing', (tester) async {
+    testWidgets('navigate with no route declared draws nothing',
+        (tester) async {
       await tester.pumpWidget(MaterialApp(
         home: ErrorRecovery(
           strategy: ErrorRecoveryStrategy.navigate,
@@ -327,7 +275,7 @@ void main() {
       ));
       await _settle(tester);
 
-      expect(find.text('Something went wrong'), findsOneWidget);
+      expect(find.byType(Text), findsNothing);
     });
 
     testWidgets('a custom errorBuilder replaces the default surface',
@@ -343,28 +291,6 @@ void main() {
 
       expect(find.textContaining('custom:'), findsOneWidget);
       expect(find.textContaining('shown my way'), findsOneWidget);
-      expect(find.text('Something went wrong'), findsNothing);
-    });
-
-    testWidgets('a reset button is offered whenever the host supplied onReset',
-        (tester) async {
-      var resets = 0;
-
-      await tester.pumpWidget(MaterialApp(
-        home: ErrorRecovery(
-          strategy: ErrorRecoveryStrategy.navigate, // no route → shows surface
-          onReset: () async => resets++,
-          child: const _AlwaysFails(),
-        ),
-      ));
-      await _settle(tester);
-
-      final resetButton = find.widgetWithText(OutlinedButton, 'Reset');
-      expect(resetButton, findsOneWidget);
-
-      await tester.tap(resetButton);
-      await _settle(tester);
-      expect(resets, 1);
     });
   });
 }

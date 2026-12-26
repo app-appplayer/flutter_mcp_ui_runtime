@@ -113,7 +113,9 @@ void main() {
     });
 
     test('`active` and `state` describe the channel itself', () {
-      expect(resolver.resolve('{{channels.telemetry.active}}'), isTrue);
+      // `active` is true while the channel is connected or reconnecting
+      // (08 §8.6.6); one that is declared and has not started is neither.
+      expect(resolver.resolve('{{channels.telemetry.active}}'), isFalse);
       expect(resolver.resolve('{{channels.telemetry.state}}'), 'disconnected',
           reason: 'a declared channel that has not started is disconnected — '
               'the badge a document shows beside a live view');
@@ -130,7 +132,7 @@ void main() {
       resolver.clearChannelData('telemetry');
 
       expect(resolver.resolve('{{channels.telemetry.temperature}}'), isNull);
-      expect(resolver.resolve('{{channels.telemetry.active}}'), isTrue,
+      expect(resolver.resolve('{{channels.telemetry.state}}'), 'disconnected',
           reason: 'the channel is still declared; only its data is missing');
     });
 

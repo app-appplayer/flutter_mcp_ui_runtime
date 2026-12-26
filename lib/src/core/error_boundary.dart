@@ -117,13 +117,6 @@ class _ErrorBoundaryState extends State<ErrorBoundary> {
     }
   }
 
-  void _resetError() {
-    setState(() {
-      _error = null;
-      _stackTrace = null;
-    });
-  }
-
   @override
   void dispose() {
     if (widget.catchAsync) {
@@ -146,74 +139,11 @@ class _ErrorBoundaryState extends State<ErrorBoundary> {
     );
   }
 
-  Widget _defaultErrorWidget(Object error, StackTrace? stackTrace) {
-    return Material(
-      child: Container(
-        color: Colors.white,
-        child: Padding(
-          padding: const EdgeInsets.all(16.0),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
-                Icons.error_outline,
-                color: Colors.red.shade400,
-                size: 64,
-              ),
-              const SizedBox(height: 16),
-              Text(
-                'An error occurred',
-                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                      color: Colors.red.shade700,
-                      fontWeight: FontWeight.bold,
-                    ),
-              ),
-              const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.red.shade50,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.red.shade200),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Error Details:',
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        color: Colors.red.shade800,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      error.toString(),
-                      style: TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 12,
-                        color: Colors.red.shade700,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-              ElevatedButton.icon(
-                onPressed: _resetError,
-                icon: const Icon(Icons.refresh),
-                label: const Text('Try Again'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.red.shade600,
-                  foregroundColor: Colors.white,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+  /// With no [ErrorBoundary.errorBuilder] nothing is drawn in the child's
+  /// place: the runtime assembles no error screen of its own. The failure
+  /// reached [ErrorBoundary.onError].
+  Widget _defaultErrorWidget(Object error, StackTrace? stackTrace) =>
+      const SizedBox.shrink();
 }
 
 /// Internal error widget to catch synchronous errors
@@ -448,29 +378,17 @@ class _ErrorRecoveryState extends State<ErrorRecovery> {
     });
   }
 
+  /// The runtime opens no window of its own. The error reached
+  /// [ErrorRecovery.onError], where a host shows it in a window of its own;
+  /// the child is then built again.
   void _dialogStrategy() {
     if (!mounted) return;
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Error'),
-        content: Text(_error.toString()),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.of(context).pop();
-              _setStateSafely(this, () {
-                _error = null;
-                _stackTrace = null;
-                _isRecovering = false;
-                _generation++;
-              });
-            },
-            child: const Text('OK'),
-          ),
-        ],
-      ),
-    );
+    _setStateSafely(this, () {
+      _error = null;
+      _stackTrace = null;
+      _isRecovering = false;
+      _generation++;
+    });
   }
 
   void _ignoreStrategy() {
@@ -501,57 +419,15 @@ class _ErrorRecoveryState extends State<ErrorRecovery> {
       // builder let it draw its OWN error surface while a retry was in
       // flight, so one failure showed two different screens depending on
       // when you looked.
-      errorBuilder: widget.errorBuilder ?? (error, stack) => _defaultErrorWidget(),
+      errorBuilder:
+          widget.errorBuilder ?? (error, stack) => _defaultErrorWidget(),
       child: widget.child,
     );
   }
 
-  Widget _defaultErrorWidget() {
-    return Material(
-      child: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(
-              Icons.error_outline,
-              color: Colors.red,
-              size: 48,
-            ),
-            const SizedBox(height: 16),
-            Text(
-              'Something went wrong',
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            const SizedBox(height: 8),
-            if (_retryCount > 0)
-              Text(
-                'Retry attempt $_retryCount of ${widget.maxRetries}',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            const SizedBox(height: 16),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                if (widget.strategy == ErrorRecoveryStrategy.retry &&
-                    _retryCount < widget.maxRetries)
-                  ElevatedButton(
-                    onPressed: () => _retryStrategy(),
-                    child: const Text('Retry'),
-                  ),
-                if (widget.onReset != null) ...[
-                  const SizedBox(width: 8),
-                  OutlinedButton(
-                    onPressed: () => _resetStrategy(),
-                    child: const Text('Reset'),
-                  ),
-                ],
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  /// With no [ErrorRecovery.errorBuilder] nothing is drawn in the child's
+  /// place: the runtime assembles no error screen of its own.
+  Widget _defaultErrorWidget() => const SizedBox.shrink();
 }
 
 /// Global error handler registration

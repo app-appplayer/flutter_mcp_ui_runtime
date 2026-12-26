@@ -108,6 +108,12 @@ abstract final class ClientPermissions {
   /// Permission to use WebSocket connections
   static const String websocket = 'network.websocket';
 
+  /// Permission to capture speech
+  static const String microphone = 'system.microphone';
+
+  /// What a capture of the `voiceInput` widget is weighed as (02 §2.6.29).
+  static const String voiceInput = 'voiceInput';
+
   /// The permission a channel of [channelType] runs under; null for a
   /// channel that needs none.
   static String? getChannelPermission(String channelType) {
@@ -145,6 +151,8 @@ abstract final class ClientPermissions {
         return notification;
       case ClientActionTypes.getSystemInfo:
         return systemInfo;
+      case voiceInput:
+        return microphone;
       default:
         return null;
     }
@@ -175,16 +183,22 @@ abstract final class ClientResourceSchemes {
   ///
   /// Returns null if the URI is invalid or contains path traversal attempts.
   /// Paths are normalized to remove redundant separators and `.` segments.
+  /// What follows the first `?` is the query (08 §8.3.1), not part of the
+  /// path.
   static ClientResourceUri? parse(String uri) {
     if (!uri.startsWith('client://')) return null;
 
-    final withoutScheme = uri.substring('client://'.length);
+    final queryIndex = uri.indexOf('?');
+    final query = queryIndex < 0 ? null : uri.substring(queryIndex + 1);
+    final withoutScheme = uri.substring(
+        'client://'.length, queryIndex < 0 ? uri.length : queryIndex);
     final slashIndex = withoutScheme.indexOf('/');
 
     if (slashIndex == -1) {
       return ClientResourceUri(
         scheme: withoutScheme,
         path: '',
+        query: query,
       );
     }
 
@@ -202,6 +216,7 @@ abstract final class ClientResourceSchemes {
     return ClientResourceUri(
       scheme: scheme,
       path: normalizedPath,
+      query: query,
     );
   }
 }
@@ -211,13 +226,18 @@ class ClientResourceUri {
   final String scheme;
   final String path;
 
+  /// What follows the `?`, unread; null where the URI has none.
+  final String? query;
+
   const ClientResourceUri({
     required this.scheme,
     required this.path,
+    this.query,
   });
 
   @override
-  String toString() => 'client://$scheme/$path';
+  String toString() =>
+      'client://$scheme/$path${query == null ? '' : '?$query'}';
 }
 
 /// Channel types for bidirectional communication

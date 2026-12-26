@@ -6,6 +6,7 @@ library poll_channel;
 import 'dart:async';
 
 import '../channel_manager.dart';
+import '../channel_output.dart';
 
 /// Channel that emits events at regular intervals
 class PollChannel implements Channel {
@@ -18,7 +19,7 @@ class PollChannel implements Channel {
   /// Minimum allowed interval (1 second)
   static const int minInterval = 1000;
 
-  StreamController<PollEvent>? _controller;
+  ChannelOutput? _output;
   Timer? _timer;
   bool _isActive = false;
   int _pollCount = 0;
@@ -35,7 +36,7 @@ class PollChannel implements Channel {
     // Enforce minimum interval
     final effectiveInterval = interval < minInterval ? minInterval : interval;
 
-    _controller = StreamController<PollEvent>.broadcast();
+    _output = ChannelOutput();
     _pollCount = 0;
 
     _timer = Timer.periodic(
@@ -45,17 +46,9 @@ class PollChannel implements Channel {
 
     _isActive = true;
 
-    // Emit the first poll on the NEXT turn, not synchronously.
-    //
-    // The controller is a broadcast one and it is created HERE, so a caller
-    // cannot listen before `start` — `stream` answers `Stream.empty()` until
-    // then. An event emitted inside `start` therefore reached nobody: every
-    // consumer does `await start(); stream.listen(...)`, and a broadcast
-    // controller drops what it emits with no listeners. The first poll of
-    // every channel was lost, so a document refreshing on a 30-second poll
-    // waited the full interval before its first update — which reads as a
-    // slow server rather than a dropped event. Same shape as
-    // `SystemMonitorChannel`.
+    // The first poll comes on the next turn, once the start is reported: a
+    // document that refreshes on a poll shows its first reading at once and
+    // not an interval later.
     _firstPoll = Timer(Duration.zero, _onPoll);
   }
 
@@ -68,13 +61,12 @@ class PollChannel implements Channel {
     _firstPoll = null;
     _timer?.cancel();
     _timer = null;
-    await _controller?.close();
-    _controller = null;
+    await _output?.close();
+    _output = null;
   }
 
   @override
-  Stream<dynamic> get stream =>
-      _controller?.stream ?? const Stream.empty();
+  Stream<dynamic> get stream => _output?.stream ?? const Stream.empty();
 
   @override
   bool get isActive => _isActive;
@@ -83,7 +75,7 @@ class PollChannel implements Channel {
   void _onPoll() {
     _pollCount++;
 
-    _controller?.add(PollEvent(
+    _output?.add(PollEvent(
       count: _pollCount,
       timestamp: DateTime.now(),
       action: action,

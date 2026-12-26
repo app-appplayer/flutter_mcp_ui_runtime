@@ -370,8 +370,13 @@ void main() {
         (tester) async {
       var skipped = 0;
 
+      // The caller supplies the host's word for `a11y.skipToContent`
+      // (12 §12.11).
       await tester.pumpWidget(MaterialApp(
-        home: Scaffold(body: SkipToContent(onSkip: () => skipped++)),
+        home: Scaffold(
+          body: SkipToContent(
+              label: 'Skip to main content', onSkip: () => skipped++),
+        ),
       ));
 
       final semantics = tester.widget<Semantics>(find.byWidgetPredicate(
@@ -379,6 +384,24 @@ void main() {
       expect(semantics.properties.label, 'Skip to main content',
           reason: 'the label IS the control for a screen-reader user — it is '
               'deliberately invisible on screen');
+
+      await tester.tap(find.byType(SkipToContent));
+      await tester.pumpAndSettle();
+      expect(skipped, 1);
+    });
+
+    testWidgets('with no label it is an unnamed button that still works',
+        (tester) async {
+      var skipped = 0;
+
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: SkipToContent(onSkip: () => skipped++)),
+      ));
+
+      final semantics = tester.widget<Semantics>(find.byWidgetPredicate(
+          (w) => w is Semantics && w.properties.button == true));
+      expect(semantics.properties.label, isNull,
+          reason: 'the runtime carries no words of its own');
 
       await tester.tap(find.byType(SkipToContent));
       await tester.pumpAndSettle();

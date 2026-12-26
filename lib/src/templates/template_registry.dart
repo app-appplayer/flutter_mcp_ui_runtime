@@ -836,8 +836,10 @@ class TemplateEngine {
   }) {
     final templateBody = _registry.getTemplate(templateName);
     if (templateBody == null) {
+      // An unknown template resolves to an empty box: the runtime draws no
+      // words of its own in a document's place.
       _logger.error('Template not found: $templateName');
-      return {'type': 'text', 'text': 'Template not found: $templateName'};
+      return {'type': 'sizedBox'};
     }
 
     // Deep clone the template body

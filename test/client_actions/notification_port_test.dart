@@ -15,6 +15,8 @@ import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../support/built_in_calls.dart';
+
 class _Port implements NotificationPort {
   _Port(this.answer);
 
@@ -70,7 +72,8 @@ void main() {
       'body': 'File saved',
       'icon': 'check_circle',
       'severity': 'success',
-    }, context);
+    }, context,
+          requestOf('client.notification', const {}, context));
 
     expect(r.success, isTrue);
     expect(r.data, {'shown': true});
@@ -87,10 +90,12 @@ void main() {
     engine.capabilities = RuntimeCapabilities(notification: port);
 
     await executor.showNotification(
-        const {'title': 'T', 'message': 'from message'}, context);
+        const {'title': 'T', 'message': 'from message'}, context,
+          requestOf('client.notification', const {}, context));
     await executor.showNotification(
         const {'title': 'T', 'body': 'from body', 'message': 'ignored'},
-        context);
+        context,
+          requestOf('client.notification', const {}, context));
 
     expect(port.posted.map((r) => r.body), ['from message', 'from body']);
     expect(port.posted.first.icon, isNull,
@@ -107,7 +112,8 @@ void main() {
           RuntimeCapabilities(notification: _Port(() async => failure));
 
       final r = await executor
-          .showNotification(const {'title': 'T', 'body': 'B'}, context);
+          .showNotification(const {'title': 'T', 'body': 'B'}, context,
+          requestOf('client.notification', const {}, context));
 
       expect(r.success, isFalse);
       expect(r.errorCode, code);
@@ -119,7 +125,8 @@ void main() {
     engine.capabilities = RuntimeCapabilities(
         notification: _Port(() async => throw StateError('channel gone')));
 
-    final r = await executor.showNotification(const {'title': 'T'}, context);
+    final r = await executor.showNotification(const {'title': 'T'}, context,
+          requestOf('client.notification', const {}, context));
 
     expect(r.success, isFalse);
     expect(r.errorCode, 'NOTIFICATION_FAILED');
@@ -130,7 +137,8 @@ void main() {
     engine.capabilities = RuntimeCapabilities.none;
 
     final r = await executor
-        .showNotification(const {'title': 'T', 'body': 'B'}, context);
+        .showNotification(const {'title': 'T', 'body': 'B'}, context,
+          requestOf('client.notification', const {}, context));
 
     expect(r.success, isFalse);
     expect(r.errorCode, 'UNSUPPORTED');

@@ -172,9 +172,12 @@ void main() {
           reason: 'a nested run dropped takes the number out of the sentence '
               'and leaves the label reading "Total: "');
 
-      final outer = rich.text as TextSpan;
-      final nested = (outer.children!.first as TextSpan).children!;
-      expect((nested.first as TextSpan).style?.fontWeight, FontWeight.bold);
+      TextSpan? nested;
+      rich.text.visitChildren((child) {
+        if (child is TextSpan && child.text == '42') nested = child;
+        return true;
+      });
+      expect(nested?.style?.fontWeight, FontWeight.bold);
     });
 
     testWidgets('a text scale factor is applied', (tester) async {

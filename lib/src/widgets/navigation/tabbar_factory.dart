@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 
 import '../../renderer/render_context.dart';
 import '../../utils/icon_resolver.dart';
 import '../widget_factory.dart';
+import 'selected_tab.dart';
 
 /// Factory for TabBar widgets
 class TabBarWidgetFactory extends WidgetFactory {
@@ -33,7 +35,7 @@ class TabBarWidgetFactory extends WidgetFactory {
           // declared icon came out as a plausible WRONG glyph rather than as
           // the missing-icon cue.
           icon: hasIcon ? Icon(resolveIconRef(tab['icon'])) : null,
-          iconMargin: parseEdgeInsets(tab['iconMargin']) ??
+          iconMargin: parseInsets(tab['iconMargin']) ??
               const EdgeInsets.only(bottom: 10),
           height: tab['height']?.toDouble(),
         );
@@ -43,18 +45,18 @@ class TabBarWidgetFactory extends WidgetFactory {
 
     // Extract properties
     final isScrollable = boolOf(properties['isScrollable'], context) ?? false;
-    final padding = edgeInsetsOf(properties['padding'], context);
+    final padding = insetsOf(properties['padding'], context);
     final indicatorColor =
         parseColor(context.resolve(properties['indicatorColor']), context);
     final indicatorWeight = dimensionOf(properties['indicatorWeight'], context) ?? 2.0;
     final indicatorPadding =
-        edgeInsetsOf(properties['indicatorPadding'], context) ?? EdgeInsets.zero;
+        insetsOf(properties['indicatorPadding'], context) ?? EdgeInsets.zero;
     final indicator = _parseDecoration(properties['indicator'], context);
     final indicatorSize =
         _parseTabBarIndicatorSize(properties['indicatorSize']);
     final labelColor = parseColor(context.resolve(properties['labelColor']), context);
     final labelStyle = _parseTextStyle(properties['labelStyle'], context);
-    final labelPadding = edgeInsetsOf(properties['labelPadding'], context);
+    final labelPadding = insetsOf(properties['labelPadding'], context);
     final unselectedLabelColor =
         parseColor(context.resolve(properties['unselectedLabelColor']), context);
     final unselectedLabelStyle =
@@ -70,9 +72,7 @@ class TabBarWidgetFactory extends WidgetFactory {
 
     // Canonical `selectedIndex` + `onChange`. Accept legacy
     // Flutter-style `onTap` / `click` as aliases.
-    final selectedIndex = (properties['selectedIndex'] is int)
-        ? properties['selectedIndex'] as int
-        : intOf(properties['selectedIndex'], context) ?? 0;
+    final selectedIndex = intOf(properties['selectedIndex'], context) ?? 0;
     final onChange = actionOf(
         properties['onChange'] ??
             properties['onTap'] ??
@@ -80,11 +80,26 @@ class TabBarWidgetFactory extends WidgetFactory {
             properties['change'],
         context);
 
-    // Wrap TabBar with DefaultTabController to provide required TabController
-    Widget tabBar = DefaultTabController(
+    void chosen(int index) {
+      if (onChange == null) return;
+      context.actionHandler.execute(
+        onChange,
+        context.createChildContext(
+          variables: {
+            'event': {'index': index, 'value': index, 'type': 'change'},
+          },
+        ),
+      );
+    }
+
+    final tabBar = SelectedTab(
       length: tabs.length,
-      initialIndex: selectedIndex.clamp(0, tabs.isEmpty ? 0 : tabs.length - 1),
-      child: TabBar(
+      index: selectedIndex,
+      builder: (barContext, controller) => _ArrowKeys(
+        controller: controller,
+        onChosen: chosen,
+        child: TabBar(
+        controller: controller,
         tabs: tabs,
         isScrollable: isScrollable,
         padding: padding,
@@ -102,17 +117,9 @@ class TabBarWidgetFactory extends WidgetFactory {
         overlayColor: overlayColor,
         mouseCursor: mouseCursor,
         enableFeedback: enableFeedback,
-        onTap: onChange != null
-            ? (index) {
-                final eventContext = context.createChildContext(
-                  variables: {
-                    'event': {'index': index, 'type': 'change'},
-                  },
-                );
-                context.actionHandler.execute(onChange, eventContext);
-              }
-            : null,
+        onTap: chosen,
         physics: physics,
+        ),
       ),
     );
 
@@ -154,7 +161,7 @@ class TabBarWidgetFactory extends WidgetFactory {
                 parseColor(context.resolve(decoration['color']), context) ??
                     context.themeManager.colorOr('primary', Colors.blue),
           ),
-          insets: parseEdgeInsets(decoration['insets']) ?? EdgeInsets.zero,
+          insets: parseInsets(decoration['insets']) ?? EdgeInsets.zero,
         );
       default:
         return null;
@@ -194,4 +201,40 @@ class TabBarWidgetFactory extends WidgetFactory {
     }
   }
 
+}
+
+/// Arrow Left and Right switch the tab (13 §13.4.3), and the focus goes with
+/// it. They swap where the text runs from right to left.
+class _ArrowKeys extends StatelessWidget {
+  const _ArrowKeys({
+    required this.controller,
+    required this.onChosen,
+    required this.child,
+  });
+
+  final TabController controller;
+  final void Function(int index) onChosen;
+  final Widget child;
+
+  void _step(BuildContext context, int step, TraversalDirection towards) {
+    final index = controller.index + step;
+    if (index < 0 || index >= controller.length) return;
+    controller.animateTo(index);
+    FocusScope.of(context).focusInDirection(towards);
+    onChosen(index);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final right = Directionality.of(context) == TextDirection.ltr ? 1 : -1;
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
+            _step(context, right, TraversalDirection.right),
+        const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
+            _step(context, -right, TraversalDirection.left),
+      },
+      child: child,
+    );
+  }
 }

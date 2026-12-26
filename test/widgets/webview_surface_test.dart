@@ -19,17 +19,23 @@ import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
 import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 void main() {
   late StateManager stateManager;
   late RenderContext context;
 
+  // The host parts the widgets read; none unless a test installs them
+  // (spec 12 §12.11: the words are the host's).
+  RuntimeCapabilities parts = RuntimeCapabilities.none;
+
   setUp(() {
+    parts = RuntimeCapabilities.none;
     stateManager = StateManager()..initialize(<String, dynamic>{});
     final registry = WidgetRegistry();
     DefaultWidgets.registerAll(registry);
     final bindingEngine = BindingEngine();
-    final actionHandler = ActionHandler();
+    final actionHandler = ActionHandler()..capabilitiesSource = () => parts;
     context = RenderContext(
       renderer: Renderer(
         widgetRegistry: registry,
@@ -138,27 +144,32 @@ void main() {
   group('inline html', () {
     testWidgets('the markup is shown as markup, and can be selected',
         (tester) async {
+      parts = BuiltInHostParts.all();
       await pump(tester, <String, dynamic>{
         'type': 'webView',
         'html': '<h1>Report</h1>',
       });
 
-      expect(find.text('HTML Content'), findsOneWidget);
+      expect(find.text('HTML content'), findsOneWidget);
       expect(find.text('<h1>Report</h1>'), findsOneWidget,
           reason: 'without an engine this is source, not a rendered page — '
               'showing it as source is the honest form');
       expect(find.byType(SelectableText), findsOneWidget);
     });
 
-    testWidgets('scripts being off is stated rather than assumed',
-        (tester) async {
+    testWidgets('scripts being off draws no words about it', (tester) async {
       await pump(tester, <String, dynamic>{
         'type': 'webView',
         'html': '<h1>Report</h1>',
         'enableJavaScript': false,
       });
 
-      expect(find.text('JS Disabled'), findsOneWidget);
+      // A string reporting what cannot be done is not drawn (spec 12 §12.11).
+      expect(find.text('JS Disabled'), findsNothing);
+      // With no words part the address bar carries no words either.
+      expect(find.text('HTML content'), findsNothing);
+      expect(find.byType(Chip), findsNothing);
+      expect(find.byType(SelectableText), findsOneWidget);
     });
 
     testWidgets('with scripts on there is no badge', (tester) async {

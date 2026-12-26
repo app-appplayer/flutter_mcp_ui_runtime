@@ -11,7 +11,8 @@ class RadioGroupFactory extends WidgetFactory {
     // Extract properties
     final label = stringOf(properties['label'], context);
     final binding = stringOf(properties['binding'], context);
-    final options = properties['options'] as List<dynamic>? ?? [];
+    final options = entriesOf(
+            properties['options'] ?? properties['items'], context) ?? [];
     final enabled = context.resolve(properties['enabled'] ?? true) as bool;
     // Canonical `orientation`; `direction` kept as legacy alias.
     final direction = (properties['orientation'] ?? properties['direction'])
@@ -37,13 +38,13 @@ class RadioGroupFactory extends WidgetFactory {
 
       // Selection + change are owned by the RadioGroup ancestor added below
       // (Flutter deprecated the per-tile groupValue/onChanged pair).
-      return RadioListTile<String>(
+      return WidgetFactory.tapTarget(RadioListTile<String>(
         title: Text(label),
         value: value,
         enabled: enabled,
         dense: true,
         contentPadding: EdgeInsets.zero,
-      );
+      ), context);
     }).toList();
 
     Widget radioGroup;

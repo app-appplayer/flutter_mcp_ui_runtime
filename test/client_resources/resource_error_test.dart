@@ -1,4 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
+
+import '../support/built_in_calls.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_mcp_ui_runtime/src/client_resources/client_resource_resolver.dart';
 import 'package:flutter_mcp_ui_runtime/src/core/client_resource_manager.dart'
@@ -10,7 +12,7 @@ void main() {
 
     setUp(() async {
       SharedPreferences.setMockInitialValues({});
-      resolver = ClientResourceResolver();
+      resolver = builtInResolver();
       await resolver.init();
     });
 

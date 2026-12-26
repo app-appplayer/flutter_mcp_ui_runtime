@@ -18,7 +18,16 @@ import 'package:flutter_mcp_ui_runtime/src/runtime/runtime_engine.dart';
 import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
 import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
+import 'package:flutter_mcp_ui_runtime/src/host/host_parts.dart';
+import 'package:flutter_mcp_ui_runtime/src/widgets/capability_absent.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+class _Failures implements FailureSink {
+  final List<HostFailure> seen = <HostFailure>[];
+
+  @override
+  void report(HostFailure failure) => seen.add(failure);
+}
 
 void main() {
   late StateManager stateManager;
@@ -140,18 +149,26 @@ void main() {
       });
 
       expect(stateManager.get<String>('problem'), contains('no src'));
-      expect(find.text('No document'), findsOneWidget,
-          reason: 'the slot keeps its place in the layout and says what is '
-              'missing, rather than collapsing');
+      expect(find.byType(Text), findsNothing,
+          reason: '12 §12.11 — what the runtime cannot do goes to `onError` '
+              'and the host, not into the layout');
+      expect(tester.getSize(find.byType(Undrawn)).height, 240,
+          reason: 'the slot keeps its place in the layout rather than '
+              'collapsing');
     });
 
     testWidgets('a platform with no renderer says so', (tester) async {
+      final failures = _Failures();
+      engine.capabilities = RuntimeCapabilities(failures: failures);
       await pump(tester, viewer());
 
       expect(stateManager.get<String>('problem'), contains('no PDF renderer'),
           reason: '§6.12.4 — a host that cannot serve a form says so; drawing '
               'a blank frame would read as an empty document');
-      expect(find.textContaining('not available'), findsOneWidget);
+      expect(find.byType(Text), findsNothing);
+      expect(failures.seen.single.message, contains('no PDF renderer'));
+      expect(failures.seen.single.action, 'pdfViewer');
+      expect(failures.seen.single.handledByDocument, isTrue);
     });
 
     // The remaining branch — a source form the built-in viewer cannot fetch

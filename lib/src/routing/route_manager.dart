@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'route_value.dart';
+import '../host/failure_reporter.dart';
 import '../models/ui_definition.dart';
 import '../runtime/runtime_engine.dart';
 import 'page_state_scope.dart';
+import 'transition_route.dart';
 
 /// Manages application routing based on MCP UI DSL spec
 class RouteManager {
@@ -42,14 +44,24 @@ class RouteManager {
     return routes;
   }
 
-  /// Resolves a route name that no entry in [generateRoutes] matches literally.
-  ///
-  /// A parameterised route is declared as a pattern (`/users/:id`) and pushed
-  /// with the parameter filled in (`/users/42`). Flutter's `routes:` table is
-  /// keyed by exact string, so the pushed name matched nothing and the page was
-  /// unreachable — the substitution in [_buildRouteWithParams] and the
-  /// extraction in [parseRoute] both existed with no path between them. This is
-  /// that path: wire it as `onGenerateRoute` alongside `routes`.
+  /// The transition the next route is pushed with, in place of the one it
+  /// declares. Taken by the route it is meant for: a navigator asks for the
+  /// route within the push itself.
+  RouteTransition? _nextTransition;
+
+  /// Runs [push] with the `transition` its action declares (16 §16.3); null
+  /// leaves the route its own.
+  R withTransition<R>(RouteTransition? transition, R Function() push) {
+    _nextTransition = transition;
+    try {
+      return push();
+    } finally {
+      _nextTransition = null;
+    }
+  }
+
+  /// The route [settings] names: one the application declares, or one that
+  /// fills in a declared pattern (`/users/42` for `/users/:id`).
   ///
   /// Returns null for a name that matches no declared pattern, which leaves
   /// Flutter's own unknown-route handling in charge rather than inventing a
@@ -57,19 +69,28 @@ class RouteManager {
   Route<dynamic>? onGenerateRoute(RouteSettings settings) {
     final name = settings.name;
     if (name == null) return null;
-    if (appDefinition.routes.containsKey(name)) return null;
 
-    final RouteInfo info;
-    try {
-      info = parseRoute(name);
-    } on ArgumentError {
-      return null;
+    final dynamic value;
+    final String path;
+    if (appDefinition.routes.containsKey(name)) {
+      value = appDefinition.routes[name];
+      path = name;
+    } else {
+      try {
+        final info = parseRoute(name);
+        value = info.pageUri;
+        path = info.route;
+      } on ArgumentError {
+        return null;
+      }
     }
 
-    return MaterialPageRoute<dynamic>(
-      settings: settings,
-      builder: _pageBuilder(info.pageUri, info.route),
-    );
+    final builder = _pageBuilder(value, path);
+    final transition = _nextTransition ?? RouteTransition.ofRoute(value);
+    return transition == null
+        ? MaterialPageRoute<dynamic>(settings: settings, builder: builder)
+        : TransitionPageRoute<dynamic>(
+            settings: settings, builder: builder, transition: transition);
   }
 
   WidgetBuilder _pageBuilder(dynamic pageUri, String routePath) {
@@ -79,7 +100,7 @@ class RouteManager {
             if (snapshot.hasData) {
               return _buildPageWidget(snapshot.data!, routePath);
             } else if (snapshot.hasError) {
-              return _buildErrorPage(snapshot.error);
+              return _buildErrorPage();
             } else {
               return _buildLoadingPage();
             }
@@ -180,14 +201,33 @@ class RouteManager {
       return _loadedPages[cacheKey]!;
     }
 
-    final local = routeValueToPageJson(routeValue);
-    final pageJson = local ?? await pageLoader(routeValue as String);
-    final uiDef = UIDefinition.fromJson(pageJson as Map<String, dynamic>);
-    final pageDef = PageDefinition.fromUIDefinition(uiDef);
+    try {
+      final local = routeValueToPageJson(routeValue);
+      final pageJson = local ?? await pageLoader(routeValue as String);
+      final uiDef = UIDefinition.fromJson(pageJson as Map<String, dynamic>);
+      final pageDef = PageDefinition.fromUIDefinition(uiDef);
 
-    _loadedPages[cacheKey] = pageDef;
-    return pageDef;
+      _loadedPages[cacheKey] = pageDef;
+      return pageDef;
+    } catch (e, stack) {
+      // A page that does not load goes to the host's failure part, once per
+      // route: the route builder asks again on every rebuild, and the host
+      // hears of one failure, not of one per frame.
+      if (_reportedLoadFailures.add(cacheKey)) {
+        FailureReporter(() => runtimeEngine.capabilities).report(
+          runtimeEngine.actionHandler.documentScope.page(route: routePath),
+          'Failed to load page "$routePath": $e',
+          action: 'page.load',
+          error: e,
+          stackTrace: stack,
+        );
+      }
+      rethrow;
+    }
   }
+
+  /// Routes whose load failure the host has been told of.
+  final Set<String> _reportedLoadFailures = <String>{};
 
   /// Build route with parameters
   String _buildRouteWithParams(String route, Map<String, dynamic>? params) {
@@ -213,33 +253,11 @@ class RouteManager {
     );
   }
 
-  /// Build error page
-  Widget _buildErrorPage(dynamic error) {
-    return Scaffold(
-      body: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(
-              Icons.error_outline,
-              size: 64,
-              color: Colors.red,
-            ),
-            const SizedBox(height: 16),
-            const Text(
-              'Failed to load page',
-              style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              error.toString(),
-              style: const TextStyle(fontSize: 16),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      ),
-    );
+  /// The page of a route that did not load: an empty page surface. What the
+  /// runtime could not do is not drawn (spec 12 §12.11); [_loadPage] hands
+  /// the failure to the host, which decides what the person sees.
+  Widget _buildErrorPage() {
+    return const Scaffold(body: SizedBox.shrink());
   }
 
   /// Build widget for a page
@@ -254,6 +272,7 @@ class RouteManager {
           return MCPPageWidget(
             pageDefinition: pageDef,
             runtimeEngine: runtimeEngine,
+            routePath: routePath,
           );
         },
       ),

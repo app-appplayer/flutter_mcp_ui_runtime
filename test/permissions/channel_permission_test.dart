@@ -12,7 +12,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_mcp_ui_runtime/flutter_mcp_ui_runtime.dart';
 import 'package:flutter_mcp_ui_runtime/src/models/ui_definition.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../support/prefs_decision_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 ChannelConfig _watch(String path) =>
     ChannelConfig(type: 'client.watchFile', params: {'path': path});
@@ -173,6 +176,8 @@ void main() {
       await manager.ready;
       await PermissionStorage().storeDecision('file.read', '/data/a.json',
           PermissionDecision.grant(remember: true, scope: '/data/a.json'));
+      // The next session: what it holds is what the store kept.
+      PermissionStorage.store = PrefsDecisionStore();
       final next = managerOf({
         'file': {
           'read': {
@@ -210,6 +215,8 @@ void main() {
           },
         },
       });
+      final parts =
+          BuiltInPolicy(manager: manager).over(BuiltInHostParts.operations());
       final channels = ChannelManager();
       addTearDown(channels.dispose);
       final errors = <String, String>{};
@@ -217,8 +224,7 @@ void main() {
       channels
         ..onError = ((id, error) => errors[id] = '$error')
         ..onConnect = connected.add
-        ..startRefusal =
-            (config, page, surface) => manager.admitChannel(config, page: page);
+        ..capabilitiesSource = () => parts;
 
       await channels.initChannel(
           'inside',
@@ -253,15 +259,16 @@ void main() {
     tearDown(() => tmp.deleteSync(recursive: true));
 
     Future<void> settle(WidgetTester tester) async {
-      for (var i = 0; i < 10; i++) {
+      for (var i = 0; i < 40; i++) {
         await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)));
+            () => Future<void>.delayed(const Duration(milliseconds: 5)));
         await tester.pump(const Duration(milliseconds: 16));
       }
     }
 
     Future<MCPUIRuntime> pump(WidgetTester tester) async {
-      final runtime = MCPUIRuntime();
+      final runtime = MCPUIRuntime()
+        ..engine.capabilities = BuiltInHostParts.all();
       await tester.runAsync(() => runtime.initialize({
             'type': 'page',
             'permissions': {
@@ -343,7 +350,8 @@ void main() {
 
   group('a declaration installed on a running handler', () {
     test('keeps whose decisions these are, and what the host granted', () {
-      final actions = ActionHandler();
+      final parts = BuiltInHostParts.all();
+      final actions = ActionHandler()..capabilitiesSource = () => parts;
       actions.permissionManager!
         ..setServerId('app:one')
         ..grant('system.notification');

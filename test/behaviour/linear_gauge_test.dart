@@ -8,6 +8,7 @@ import 'package:flutter_mcp_ui_runtime/src/widgets/advanced/linear_gauge_factory
 import 'package:flutter_mcp_ui_runtime/src/widgets/advanced/plot/plot_measure.dart';
 
 import 'painted_probe.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 void main() {
   final live = <MCPUIRuntime>[];
@@ -19,9 +20,11 @@ void main() {
   });
 
   Future<MCPUIRuntime> render(WidgetTester tester, Map<String, dynamic> gauge,
-      {Map<String, dynamic>? state}) async {
+      {Map<String, dynamic>? state, bool words = true}) async {
     final runtime = MCPUIRuntime();
     live.add(runtime);
+    // The stale mark is the host's word (spec 12 §12.11).
+    if (words) runtime.engine.capabilities = BuiltInHostParts.all();
     runtime.registerWidget('linearGauge', LinearGaugeWidgetFactory());
     await runtime.initialize({
       'type': 'page',
@@ -127,6 +130,22 @@ void main() {
       'staleAfter': 3600,
     });
     expect(find.text('stale'), findsNothing);
+  });
+
+  testWidgets('with no words part the stale mark has no word, and still dims',
+      (tester) async {
+    await render(tester, {
+      'value': 820,
+      'measure': co2,
+      'timestamp': '2000-01-01T00:00:00Z',
+      'staleAfter': 30,
+    }, words: false);
+    expect(find.text('stale'), findsNothing);
+    expect(find.text('820 ppm'), findsOneWidget);
+    expect(
+        find.descendant(
+            of: find.byType(LinearGaugeView), matching: find.byType(Opacity)),
+        findsOneWidget);
   });
 
   testWidgets('vertical: a tall scale of the given height', (tester) async {

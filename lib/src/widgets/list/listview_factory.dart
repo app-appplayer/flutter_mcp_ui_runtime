@@ -29,7 +29,7 @@ class ListViewWidgetFactory extends WidgetFactory {
     // padding with the device's safe-area inset, which the document never
     // asked for — system insets belong to `safeArea` (§2.4.13).
     final padding =
-        edgeInsetsOf(properties['padding'], context) ?? EdgeInsets.zero;
+        insetsOf(properties['padding'], context) ?? EdgeInsets.zero;
     // spec v1.0: 'spacing', legacy: 'itemSpacing'
     final itemSpacing = readDimension(
         properties['spacing'] ?? properties['itemSpacing'], context) ?? 0.0;
@@ -42,11 +42,19 @@ class ListViewWidgetFactory extends WidgetFactory {
     // Flutter caches by pixels, so it converts through the item extent when
     // the document gives one — and is ignored when it cannot, rather than
     // guessing a row height and caching the wrong amount.
-    final overscan = context.resolve<num?>(properties['overscan']);
+    final itemHeight = dimensionOf(properties['itemHeight'], context);
+    final overscan =
+        numberOf(properties['overscan'], context) ?? (virtual ? 3 : null);
+    final step = itemExtent ??
+        (itemHeight != null && scrollDirection == Axis.vertical
+            ? itemHeight + itemSpacing
+            : null);
     final overscanPx =
-        (overscan != null && itemExtent != null) ? overscan * itemExtent : null;
+        (overscan != null && step != null) ? overscan * step : null;
+    Widget sized(Widget item) =>
+        itemHeight == null ? item : SizedBox(height: itemHeight, child: item);
     final cacheExtentPx =
-        dimensionOf(properties['scrollCacheExtent'], context) ?? overscanPx?.toDouble();
+        dimensionOf(properties['scrollCacheExtent'], context) ?? overscanPx;
     final scrollCacheExtent = cacheExtentPx == null
         ? null
         : ScrollCacheExtent.pixels(cacheExtentPx);
@@ -102,7 +110,8 @@ class ListViewWidgetFactory extends WidgetFactory {
             },
           );
 
-          return context.renderer.renderWidget(itemBuilder, childContext);
+          return sized(
+              context.renderer.renderWidget(itemBuilder, childContext));
         },
       );
     } else if ((itemsPath != null || resolvedItems != null) &&
@@ -139,7 +148,8 @@ class ListViewWidgetFactory extends WidgetFactory {
                 'isOdd': index % 2 == 1,
               },
             );
-            return context.renderer.renderWidget(itemTemplate, childContext);
+            return sized(
+                context.renderer.renderWidget(itemTemplate, childContext));
           },
         );
       } else {
@@ -170,7 +180,8 @@ class ListViewWidgetFactory extends WidgetFactory {
               },
             );
 
-            return context.renderer.renderWidget(itemTemplate, childContext);
+            return sized(
+                context.renderer.renderWidget(itemTemplate, childContext));
           },
         );
       }
@@ -194,13 +205,13 @@ class ListViewWidgetFactory extends WidgetFactory {
             : (buildContext, index) => Container(),
         itemBuilder: (buildContext, index) {
           // Render each item directly as a widget
-          return context.renderer.renderWidget(items[index], context);
+          return sized(context.renderer.renderWidget(items[index], context));
         },
       );
     } else if (staticChildren != null && staticChildren.isNotEmpty) {
       // Static list with predefined children
       final children = staticChildren
-          .map((child) => context.renderer.renderWidget(child, context))
+          .map((child) => sized(context.renderer.renderWidget(child, context)))
           .toList();
 
       if (itemSpacing > 0) {
@@ -262,7 +273,7 @@ class ListViewWidgetFactory extends WidgetFactory {
   /// context is nullable, and asserting it here made an empty list — the one
   /// case this branch exists for — throw and render an error card instead of
   /// the message.
-  Widget _emptyMessageView(String message, EdgeInsets? padding) {
+  Widget _emptyMessageView(String message, EdgeInsetsGeometry? padding) {
     return Center(
       child: Padding(
         padding: padding ?? EdgeInsets.zero,

@@ -1237,7 +1237,7 @@ void main() {
     });
 
     test('TC-278: a declared DSL version is kept and round-trips', () {
-      for (final v in ['1.0', '1.1', '1.2', '1.3', '1.4']) {
+      for (final v in ['1.0', '1.1', '1.2', '1.3', '1.4', '1.5']) {
         final def = UIDefinition.fromJson({
           'type': 'page',
           'version': v,

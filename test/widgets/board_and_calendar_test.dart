@@ -357,6 +357,15 @@ void main() {
     testWidgets('a filter narrows the rows to what matches', (tester) async {
       await pump(tester, table(extra: {'filterable': true}));
 
+      expect(
+          tester
+              .widget<TextField>(find.byType(TextField).first)
+              .decoration
+              ?.hintText,
+          isNull,
+          reason: 'with no words part the filter field has no hint (spec 12 '
+              '§12.11)');
+
       await tester.enterText(find.byType(TextField).first, 'ad');
       await tester.pumpAndSettle();
 

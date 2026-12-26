@@ -26,12 +26,14 @@ import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
 import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 void main() {
   late StateManager stateManager;
   late BindingEngine bindingEngine;
   late ActionHandler actionHandler;
   late Directory tmp;
+  late BuiltInPolicy policy;
 
   setUpAll(TestWidgetsFlutterBinding.ensureInitialized);
 
@@ -40,6 +42,12 @@ void main() {
     stateManager = StateManager()..initialize(<String, dynamic>{});
     bindingEngine = BindingEngine();
     actionHandler = ActionHandler();
+    // The stock parts under the built-in policy: what a host that changes
+    // nothing gets. Full trust, because the trust level is weighed BEFORE
+    // the allowlists and the default `basic` refuses `file.write` outright.
+    policy = BuiltInPolicy()..manager.trustLevel = TrustLevel.full;
+    final parts = BuiltInHostParts.all(policy: policy);
+    actionHandler.capabilitiesSource = () => parts;
     tmp = Directory.systemTemp.createTempSync('client_routing_');
   });
 
@@ -83,7 +91,6 @@ void main() {
         'system.info': true,
       }),
     );
-    handler.permissionManager.trustLevel = TrustLevel.full;
     return handler;
   }
 
@@ -94,7 +101,10 @@ void main() {
   /// look exactly like a routing failure. What is under test in this file is
   /// the confirmation the DOCUMENT asked for, and the switch that picks an
   /// executor.
-  ClientActionHandler permissive() => gated()..permissionManager.enabled = false;
+  ClientActionHandler permissive() {
+    policy.manager.enabled = false;
+    return gated();
+  }
 
   group('what is not a client action', () {
     test('an action with no type is refused', () async {
@@ -123,11 +133,11 @@ void main() {
       expect(result.error, contains('client.teleport'));
     });
 
-    test('init() prepares the permission manager', () async {
+    test('the handler carries the application declaration', () async {
       final handler = permissive();
       await handler.init();
 
-      expect(handler.permissionManager, isNotNull);
+      expect(handler.applicationDeclaration, isNotNull);
     });
   });
 
@@ -206,7 +216,7 @@ void main() {
 
         final result = await pending;
         expect(result.success, isFalse);
-        expect(result.errorCode, 'USER_CANCELLED',
+        expect(result.errorCode, 'CANCELED',
             reason: 'a cancelled confirmation that still proceeds is the '
                 'worst possible reading of the button the user pressed');
       });
@@ -223,7 +233,7 @@ void main() {
 
         await tester.tap(find.text('Cancel'));
         await tester.pumpAndSettle();
-        expect((await pending).errorCode, 'USER_CANCELLED');
+        expect((await pending).errorCode, 'CANCELED');
       });
     });
 

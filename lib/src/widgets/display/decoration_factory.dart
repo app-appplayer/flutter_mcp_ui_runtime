@@ -47,9 +47,7 @@ class DecorationWidgetFactory extends WidgetFactory {
       result = BoxDecorationResolver.wrapWithBackdrop(
         result,
         sigma: backdropSigma,
-        radius: decoration.borderRadius is BorderRadius
-            ? decoration.borderRadius as BorderRadius
-            : null,
+        radius: decoration.borderRadius,
       );
     }
 

@@ -118,7 +118,13 @@ class SyncManager {
     this.onSyncErrorDsl,
     this.actionHandler,
     this.strategy = SyncStrategy.sequential,
-  });
+  }) {
+    _queue.onChanged = () => onChanged?.call();
+  }
+
+  /// Called when anything this manager tells has changed: its status, or
+  /// what is waiting.
+  void Function()? onChanged;
 
   /// Current sync status
   SyncStatus get status => _status;
@@ -301,6 +307,7 @@ class SyncManager {
   /// Update the sync status and notify listeners
   void _updateStatus(SyncStatus newStatus) {
     _status = newStatus;
+    onChanged?.call();
     if (!_statusController.isClosed) {
       _statusController.add(newStatus);
     }

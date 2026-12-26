@@ -136,4 +136,76 @@ void main() {
       expect(find.textContaining('plain code', findRichText: true), findsWidgets);
     });
   });
+
+  group('a quote', () {
+    testWidgets('with no textColor takes the ambient text color',
+        (tester) async {
+      await render(tester, '> quoted');
+
+      final quote = tester
+          .widgetList<RichText>(find.byType(RichText))
+          .firstWhere((w) => w.text.toPlainText() == 'quoted');
+      final ambient = DefaultTextStyle.of(
+        tester.element(find.byWidget(quote)),
+      ).style.color!;
+
+      expect(quote.text.style?.color, ambient.withValues(alpha: 0.8),
+          reason: 'RichText inherits no color; a quote left without one '
+              'paints white on a light surface');
+    });
+  });
+
+  group('a nested list', () {
+    double startOf(WidgetTester tester, String text) => tester
+        .getTopLeft(find.byWidgetPredicate(
+            (w) => w is RichText && w.text.toPlainText() == text))
+        .dx;
+
+    testWidgets('an item indented under another is a deeper item',
+        (tester) async {
+      await render(tester, '- one\n  - two\n    - three\n- four');
+
+      expect(find.textContaining('- two'), findsNothing,
+          reason: 'the marker is read, not shown as text');
+      expect(startOf(tester, 'two'), startOf(tester, 'one') + 24);
+      expect(startOf(tester, 'three'), startOf(tester, 'two') + 24);
+      expect(startOf(tester, 'four'), startOf(tester, 'one'),
+          reason: 'a shallower item closes the deeper levels');
+    });
+
+    testWidgets('bullets are drawn, a dot, a ring, then a square',
+        (tester) async {
+      await render(tester, '- one\n  - two\n    - three');
+
+      final marks = tester
+          .widgetList<Container>(find.byType(Container))
+          .map((c) => c.decoration)
+          .whereType<BoxDecoration>()
+          .where((d) => d.shape == BoxShape.circle || d.border == null && d.color != null && d.borderRadius == null)
+          .toList();
+      expect(marks.where((d) => d.shape == BoxShape.circle && d.color != null), hasLength(1));
+      expect(marks.where((d) => d.shape == BoxShape.circle && d.border != null), hasLength(1));
+      for (final glyph in ['•', '◦', '▪']) {
+        expect(find.textContaining(glyph), findsNothing,
+            reason: 'a font without the glyph would show an empty box');
+      }
+    });
+
+    testWidgets('numbered items nest under a bullet and keep their number',
+        (tester) async {
+      await render(tester, '- one\n   1. first\n   2. second');
+
+      expect(find.text('1.'), findsOneWidget);
+      expect(find.text('2.'), findsOneWidget);
+      expect(startOf(tester, 'second'), startOf(tester, 'first'));
+      expect(startOf(tester, 'first'), startOf(tester, 'one') + 24);
+    });
+
+    testWidgets('a paragraph ends the list, so an indent after it starts over',
+        (tester) async {
+      await render(tester, '- one\n  - two\n\ntext\n\n  - three');
+
+      expect(startOf(tester, 'three'), startOf(tester, 'one'));
+    });
+  });
 }

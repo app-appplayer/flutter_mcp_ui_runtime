@@ -5,8 +5,8 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter_mcp_ui_runtime/src/permissions/permission_prompt.dart';
 import 'package:flutter_mcp_ui_runtime/src/permissions/permission_storage.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 void main() {
   /// Mounts a button that opens [show] and records what the dialog returns.

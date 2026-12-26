@@ -14,6 +14,8 @@ import 'dart:io';
 
 import 'package:flutter_mcp_ui_runtime/src/client_resources/client_resource_resolver.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../support/built_in_calls.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -25,7 +27,7 @@ void main() {
 
   setUp(() async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
-    resolver = ClientResourceResolver();
+    resolver = builtInResolver();
     await resolver.init();
     workspace = Directory.systemTemp.createTempSync('resource_ws_');
     outside = Directory.systemTemp.createTempSync('resource_out_');
@@ -158,22 +160,22 @@ void main() {
       File(written.path!).deleteSync();
     });
 
-    test('a name carrying a path is reduced to its basename', () async {
-      // The document cannot choose WHERE in temp: everything lands under the
-      // resolver's own prefix, so a name with directories in it cannot walk
-      // out of the temp directory.
+    test('a name carrying a path stays under the scratch root', () async {
+      // The document names files and directories inside the scratch area and
+      // cannot choose where that area is: everything lands under the
+      // resolver's own prefix in the temp directory.
       final written =
           await resolver.write('client://temp/sub/dir/escape.txt', 'scratch');
+      addTearDown(() {
+        final made = Directory('${resolver.tempDirectory}/mcp_sub');
+        if (made.existsSync()) made.deleteSync(recursive: true);
+      });
 
       expect(written.success, isTrue);
-      expect(written.path, contains('mcp_escape.txt'),
-          reason: 'the document names a file, not a place: everything lands '
-              'directly under the resolver\'s own temp prefix');
-      expect(written.path, isNot(contains('sub')));
-      File(written.path!).deleteSync();
+      expect(written.path,
+          '${resolver.tempDirectory}/mcp_sub/dir/escape.txt');
 
-      // And a `..` never reaches that reduction at all — the URI layer
-      // refuses it first.
+      // A `..` never gets that far — the URI layer refuses it first.
       final refused = await resolver.write('client://temp/../escape.txt', 'x');
       expect(refused.success, isFalse);
       expect(refused.error, contains('traversal'));
@@ -210,7 +212,7 @@ void main() {
       SharedPreferences.setMockInitialValues({
         'mcp_client_cache_huge': 'x' * (ResourceSizeLimits.cacheMaxBytes + 1),
       });
-      final fresh = ClientResourceResolver();
+      final fresh = builtInResolver();
       await fresh.init();
 
       final result = await fresh.resolve('client://cache/huge');

@@ -1,29 +1,28 @@
-/// Gesture-driven animation controller for MCP UI DSL v1.1.
-///
-/// Provides interactive animations where gesture position drives animation
-/// progress. Supports horizontal and vertical drag gestures with property
-/// interpolation and completion thresholds.
+import 'animation_track.dart' show AnimationTrack;
+
+/// One property of an animation a gesture or a scroll drives: a number, a
+/// colour, or anything that changes at the end.
 class PropertyRange {
-  final double from;
-  final double to;
+  final Object? from;
+  final Object? to;
 
   const PropertyRange({required this.from, required this.to});
 
   /// Interpolate value at given progress (0.0 to 1.0)
-  double interpolate(double progress) {
-    return from + (to - from) * progress;
-  }
+  Object? interpolate(double progress) =>
+      AnimationTrack.interpolate(from, to, progress);
 
   factory PropertyRange.fromJson(Map<String, dynamic> json) {
     return PropertyRange(
-      from: (json['from'] as num).toDouble(),
-      to: (json['to'] as num).toDouble(),
+      from: json['from'],
+      to: json['to'],
     );
   }
 }
 
+/// An `animation` whose `driver` is `gesture` (16 §16.7).
 class GestureAnimationController {
-  /// Gesture type: "horizontalDrag" or "verticalDrag"
+  /// `horizontalDrag`, `verticalDrag`, `pull`, `pinch` or `rotate`
   final String gesture;
 
   /// Minimum gesture range value
@@ -50,16 +49,28 @@ class GestureAnimationController {
     this.threshold = 0.5,
   });
 
+  /// What the gesture reads before it starts.
+  double get rest => gesture == 'pinch' ? 1 : 0;
+
+  /// Whether the gesture starts at the upper end of the range.
+  bool get _fromMax => (rangeMax - rest).abs() < (rangeMin - rest).abs();
+
   /// Calculate animation progress from gesture offset (clamped 0.0 to 1.0)
   double calculateProgress(double offset) {
     if (rangeMax == rangeMin) return offset >= rangeMin ? 1.0 : 0.0;
-    final progress = (offset - rangeMin) / (rangeMax - rangeMin);
-    return progress.clamp(0.0, 1.0);
+    final along = (offset - rangeMin) / (rangeMax - rangeMin);
+    return (_fromMax ? 1 - along : along).clamp(0.0, 1.0);
+  }
+
+  /// The gesture offset at [progress].
+  double offsetAt(double progress) {
+    final along = _fromMax ? 1 - progress : progress;
+    return rangeMin + (rangeMax - rangeMin) * along;
   }
 
   /// Get interpolated property values for a given progress
-  Map<String, double> getPropertyValues(double progress) {
-    final values = <String, double>{};
+  Map<String, Object?> getPropertyValues(double progress) {
+    final values = <String, Object?>{};
     for (final entry in properties.entries) {
       values[entry.key] = entry.value.interpolate(progress);
     }

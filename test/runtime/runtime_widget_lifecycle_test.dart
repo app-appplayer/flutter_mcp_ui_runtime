@@ -15,11 +15,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_mcp_ui_runtime/src/mcp_ui_runtime.dart';
 import 'package:flutter_mcp_ui_runtime/src/permissions/trust_level.dart';
 import 'package:flutter_test/flutter_test.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 void main() {
   late MCPUIRuntime runtime;
 
-  setUp(() => runtime = MCPUIRuntime(enableDebugMode: false));
+  setUp(() => runtime = MCPUIRuntime(enableDebugMode: false)
+    ..engine.capabilities = BuiltInHostParts.all());
   tearDown(() => runtime.dispose());
 
   Future<void> mount(

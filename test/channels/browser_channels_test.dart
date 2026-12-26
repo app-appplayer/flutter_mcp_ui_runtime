@@ -1,16 +1,20 @@
 // In a browser: a socket that cannot be made is a failure and never a
-// connection, a channel the browser cannot run says so through `onError`
-// without stopping the ones after it, and what the browser cannot do is
+// connection, a channel the host has no part for says so through `onError`
+// without stopping the ones after it, and what the host has no part for is
 // known before anyone is asked for a permission.
 @TestOn('browser')
 library;
 
+import 'package:flutter_mcp_ui_runtime/src/capabilities/runtime_capabilities.dart';
 import 'package:flutter_mcp_ui_runtime/src/channels/channel_manager.dart';
-import 'package:flutter_mcp_ui_runtime/src/channels/channel_types/socket_link.dart';
 import 'package:flutter_mcp_ui_runtime/src/core/constants/client_action_types.dart';
 import 'package:flutter_mcp_ui_runtime/src/models/ui_definition.dart';
 import 'package:flutter_mcp_ui_runtime/src/permissions/permission_manager.dart';
+import 'package:flutter_mcp_ui_runtime/src/permissions/trust_level.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../support/host_parts/built_in_host_parts.dart';
+import '../support/host_parts/socket_link.dart';
 
 void main() {
   // A loopback port nothing listens on.
@@ -43,18 +47,21 @@ void main() {
     expect(link.closeReason, 'done');
   }, skip: echo.isEmpty ? 'needs SOCKET_URL' : false);
 
-  test('file and command actions are known to be out of reach', () {
-    expect(PermissionManager.hostCannotDo(ClientActionTypes.readFile), isTrue);
-    expect(PermissionManager.hostCannotDo(ClientActionTypes.writeFile), isTrue);
-    expect(PermissionManager.hostCannotDo(ClientActionTypes.listFiles), isTrue);
-    expect(PermissionManager.hostCannotDo(ClientActionTypes.exec), isTrue);
-    expect(
-        PermissionManager.hostCannotDo(ClientActionTypes.httpRequest), isFalse);
-    expect(
-        PermissionManager.hostCannotDo(ClientActionTypes.selectFile), isFalse);
+  test('a category the host has no part for is unavailable', () {
+    final policy = BuiltInPolicy()..manager.trustLevel = TrustLevel.full;
+    policy.over(RuntimeCapabilities(http: BuiltInHttpPort()));
+
+    expect(policy.manager.hostLacks, containsAll(<String>[
+      ClientPermissions.fileRead,
+      ClientPermissions.fileWrite,
+      ClientPermissions.shell,
+    ]));
+    expect(policy.manager.hostLacks, isNot(contains(ClientPermissions.http)));
+    expect(policy.manager.statusOf('file.read'), 'unavailable');
   });
 
-  test('channels the browser cannot run report it; the rest are set up',
+  test('each channel the host has no part for reports it, and none stops '
+      'the next',
       () async {
     final manager = ChannelManager();
     addTearDown(manager.dispose);
@@ -86,13 +93,15 @@ void main() {
       ),
     });
 
-    expect(errors['file'], isA<UnsupportedError>());
-    expect(errors['folder'], isA<UnsupportedError>());
-    expect(errors.keys, contains('socket'));
-    expect(connected, ['ticker']);
+    expect(errors['file'],
+        isA<ChannelRefused>().having((e) => e.code, 'code', 'UNSUPPORTED'));
+    expect(errors['folder'],
+        isA<ChannelRefused>().having((e) => e.code, 'code', 'UNSUPPORTED'));
+    expect(errors.keys, containsAll(<String>['socket', 'ticker']));
+    expect(connected, isEmpty);
   });
 
-  test('a permission a browser has no use for does not hold a channel',
+  test('a permission the host has no part for does not hold a channel',
       () async {
     final manager = PermissionManager(PermissionsConfig.fromJson({
       'file': {
@@ -101,7 +110,8 @@ void main() {
           'requireConfirmation': true,
         },
       },
-    }));
+    }))
+      ..hostLacks = {ClientPermissions.fileRead, ClientPermissions.fileWrite};
     final watch = ChannelConfig(
       type: 'client.watchFile',
       params: {'path': '/elsewhere/a.json'},

@@ -8,6 +8,7 @@ import '../state/state_manager.dart';
 import '../assets/asset_resolver.dart';
 import 'font_registry.dart';
 import 'theme_builder.dart';
+import 'font_features.dart';
 
 /// Theme manager for the DSL theme block.
 ///
@@ -1019,6 +1020,7 @@ class ThemeManager with ChangeNotifier, PresentationLayer<ThemeManager> {
         height: data['height'] as num?,
         fontSize: size,
       ),
+      fontFeatures: fontFeaturesOf(data['fontFeatureSettings']),
     );
   }
 

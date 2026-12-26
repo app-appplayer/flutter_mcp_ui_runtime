@@ -31,7 +31,7 @@ String _repoRoot() {
 
 /// The slot names of the primitive's `enum` branch.
 List<String> _declaredSlots() {
-  final file = File(p.join(_repoRoot(), 'specs', 'mcp_ui_dsl', 'spec', '1.4',
+  final file = File(p.join(_repoRoot(), 'specs', 'mcp_ui_dsl', 'spec', '1.5',
       'configs', '_primitive', 'Color.yaml'));
   final doc = jsonDecode(jsonEncode(loadYaml(file.readAsStringSync())));
   final slots = <String>[];
@@ -102,7 +102,7 @@ void main() {
 
   test('every §5.3.1 role a theme declares paints that colour', () {
     final md = File(p.join(
-            _repoRoot(), 'specs', 'mcp_ui_dsl', 'spec', '1.4', '05_Theme.md'))
+            _repoRoot(), 'specs', 'mcp_ui_dsl', 'spec', '1.5', '05_Theme.md'))
         .readAsStringSync();
     final section =
         md.substring(md.indexOf('### 5.3.1'), md.indexOf('### 5.3.2'));

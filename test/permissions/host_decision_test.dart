@@ -40,13 +40,12 @@ void main() {
     expect(stored?.granted, isFalse);
   });
 
-  test('a grant ends a revocation of the whole permission', () async {
+  test('a grant for the permission ends its revocation', () async {
     await manager.revokePermission('network.http');
     expect(manager.statusOf('network.http'), 'revoked');
 
     await manager.recordDecision(
-        'network.http', PermissionDecision.grant(remember: true),
-        scope: 'api.example.com');
+        'network.http', PermissionDecision.grant(remember: true));
 
     expect(manager.statusOf('network.http'), 'granted');
     expect(manager.isRevoked('network.http'), isFalse);
@@ -56,6 +55,29 @@ void main() {
       ..trustLevel = TrustLevel.full;
     await next.ready;
     expect(next.statusOf('network.http'), 'granted');
+  });
+
+  test('a grant for one host ends the revocation for that host alone',
+      () async {
+    await manager.revokePermission('network.http');
+
+    await manager.recordDecision(
+        'network.http', PermissionDecision.grant(remember: true),
+        scope: 'api.example.com');
+
+    expect(manager.isRevoked('network.http', scope: 'api.example.com'),
+        isFalse);
+    expect(manager.isRevoked('network.http', scope: 'other.example.com'),
+        isTrue);
+    expect(manager.isRevoked('network.http'), isTrue);
+  });
+
+  test('a grant not to be remembered holds for the session only', () async {
+    await manager.recordDecision('network.http', PermissionDecision.grant());
+
+    expect(manager.statusOf('network.http'), 'granted');
+    expect(await PermissionStorage().getDecision('network.http', null),
+        isNull);
   });
 
   test('a decision not to be remembered is not stored', () async {

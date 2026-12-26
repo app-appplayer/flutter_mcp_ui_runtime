@@ -123,7 +123,10 @@ class _StatefulFormState extends State<_StatefulForm> {
                 widget.context.handleAction(actions!['onSubmit']);
               }
             },
-            child: Text(properties['submitLabel'] ?? 'Submit'),
+            // The document's `submitLabel`, else the host's word for it
+            // (spec 12 §12.11); the runtime carries none of its own.
+            child: Text(widget.context
+                .word('form.submit', property: properties['submitLabel'])),
           ),
         ],
       );

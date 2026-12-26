@@ -17,7 +17,10 @@ import 'dart:io';
 import 'package:flutter_mcp_ui_runtime/src/channels/channel_types/directory_watch_channel.dart';
 import 'package:flutter_mcp_ui_runtime/src/channels/channel_types/file_watch_channel.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../support/built_in_calls.dart';
 import 'package:watcher/watcher.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 /// A watcher the test drives, standing in for the OS.
 class _ScriptedWatcher implements Watcher {
@@ -54,8 +57,8 @@ void main() {
   });
 
   tearDown(() async {
-    FileWatchChannel.watcherFactory = FileWatcher.new;
-    DirectoryWatchChannel.watcherFactory = DirectoryWatcher.new;
+    BuiltInFilePort.fileWatcherFactory = FileWatcher.new;
+    BuiltInFilePort.directoryWatcherFactory = DirectoryWatcher.new;
     await watcher.close();
     if (temp.existsSync()) await temp.delete(recursive: true);
   });
@@ -66,8 +69,8 @@ void main() {
 
     setUp(() async {
       file = File('${temp.path}/watched.txt')..writeAsStringSync('start');
-      FileWatchChannel.watcherFactory = (_) => watcher;
-      channel = FileWatchChannel(path: file.path);
+      BuiltInFilePort.fileWatcherFactory = (_) => watcher;
+      channel = fileWatchChannel(path: file.path);
       await channel.start();
     });
 
@@ -113,8 +116,8 @@ void main() {
     late DirectoryWatchChannel channel;
 
     setUp(() async {
-      DirectoryWatchChannel.watcherFactory = (_) => watcher;
-      channel = DirectoryWatchChannel(path: temp.path);
+      BuiltInFilePort.directoryWatcherFactory = (_) => watcher;
+      channel = directoryWatchChannel(path: temp.path);
       await channel.start();
     });
 

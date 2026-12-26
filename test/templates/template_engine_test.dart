@@ -42,14 +42,12 @@ void main() {
       expect(result, isNull);
     });
 
-    test('Error: template not found in registry → returns error placeholder', () {
+    test('Error: template not found in registry → an empty box, no words', () {
       final result = engine.resolveUseDefinition({
         'type': 'use',
         'template': 'nonexistent',
       });
-      // resolveByName returns error placeholder, not null
-      expect(result, isNotNull);
-      expect(result!['text'], contains('not found'));
+      expect(result, equals({'type': 'sizedBox'}));
     });
   });
 
@@ -125,10 +123,9 @@ void main() {
       expect(result['label'], equals('Default'));
     });
 
-    test('Error: unknown template → error placeholder returned', () {
+    test('Error: unknown template → an empty box, no words', () {
       final result = engine.resolveByName('missing');
-      expect(result['type'], equals('text'));
-      expect(result['text'], contains('not found'));
+      expect(result, equals({'type': 'sizedBox'}));
     });
   });
 

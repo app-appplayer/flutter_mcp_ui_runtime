@@ -41,7 +41,8 @@ class XyPlotWidgetFactory extends WidgetFactory {
       final line = readBool(raw['line'], context) ?? true;
       final label = readString(raw['label'], context);
       series.add(XySeries(
-        label: label ?? 'Series ${series.length + 1}',
+        // A series the document left unnamed has no label (spec 12 §12.11).
+        label: label ?? '',
         hasLabel: label != null && label.isNotEmpty,
         points: xyParsePoints(context.resolve<Object?>(raw['data'])),
         color: color,
@@ -503,7 +504,8 @@ class XyPlotViewState extends State<XyPlotView> {
     String one(XyHit h) {
       final s = c.series[h.series];
       final p = s.points[h.index];
-      return '${s.label}  x ${_fmt(c.xAxis, p.dx)}  y ${_fmt(c.yAxis, p.dy)}';
+      return '${s.hasLabel ? '${s.label}  ' : ''}'
+          'x ${_fmt(c.xAxis, p.dx)}  y ${_fmt(c.yAxis, p.dy)}';
     }
 
     if (_cursors.isEmpty) return '';
@@ -611,7 +613,8 @@ class XyPlotViewState extends State<XyPlotView> {
       );
       return Semantics(
         container: true,
-        label: plotSemanticsText(c.title, entries, c.yAxis.format),
+        label: plotSemanticsText(
+            c.title, entries, c.yAxis.format, widget.context.word),
         child: ExcludeSemantics(child: child),
       );
     });

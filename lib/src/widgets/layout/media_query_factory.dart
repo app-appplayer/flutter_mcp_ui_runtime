@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../platform/host_platform.dart';
 import '../../renderer/render_context.dart';
 import '../../responsive/breakpoint_system.dart';
 import '../widget_factory.dart';
@@ -33,6 +34,10 @@ import '../widget_factory.dart';
 /// }
 /// ```
 class MediaQueryWidgetFactory extends WidgetFactory {
+  /// The branch is drawn once the size is known, and carries them.
+  @override
+  bool get appliesCommonInside => true;
+
   /// Breakpoint system used for width-based resolution
   final BreakpointSystem _breakpointSystem = BreakpointSystem();
 
@@ -156,6 +161,13 @@ class MediaQueryWidgetFactory extends WidgetFactory {
     );
   }
 
+  /// Whether the host platform is [label], a name or a group of 14 §14.5.
+  static bool _isPlatform(String label) => switch (label) {
+        'mobile' || 'desktop' => HostPlatform.category == label,
+        'apple' => HostPlatform.name == 'macos' || HostPlatform.name == 'ios',
+        _ => HostPlatform.name == label,
+      };
+
   /// Evaluate a media query condition against the current dimensions.
   bool _evaluateCondition(
     Map<String, dynamic> condition,
@@ -179,6 +191,9 @@ class MediaQueryWidgetFactory extends WidgetFactory {
       if (orientation == 'portrait' && !isPortrait) return false;
       if (orientation == 'landscape' && isPortrait) return false;
     }
+
+    final platform = condition['platform'];
+    if (platform is String && !_isPlatform(platform)) return false;
 
     if (breakpoint != null) {
       final currentBp = _breakpointSystem.getCurrentBreakpoint(width);

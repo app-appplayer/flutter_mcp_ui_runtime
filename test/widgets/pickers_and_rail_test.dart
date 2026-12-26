@@ -584,14 +584,47 @@ void main() {
       expect(find.byIcon(Icons.star), findsOneWidget);
     });
 
-    testWidgets('a destination that is not a map still draws something',
+    testWidgets('a destination that is not a map draws with no invented label',
         (tester) async {
       await pump(tester, rail(extra: {
         'labelType': 'all',
         'destinations': <dynamic>['Home', 'Jobs'],
       }));
 
-      expect(find.text('Item'), findsNWidgets(2));
+      expect(find.text('Item'), findsNothing);
+      expect(
+          tester
+              .widget<NavigationRail>(find.byType(NavigationRail))
+              .destinations,
+          hasLength(2));
+    });
+
+    testWidgets('a bottom bar item that is not a map gets no invented label',
+        (tester) async {
+      await pump(tester, <String, dynamic>{
+        'type': 'bottomNavigation',
+        'items': <dynamic>['one', 'two'],
+      });
+
+      expect(
+          tester
+              .widget<BottomNavigationBar>(find.byType(BottomNavigationBar))
+              .items
+              .map((i) => i.label),
+          ['', '']);
+      expect(find.text('Item'), findsNothing);
+    });
+
+    testWidgets('a step that is not a map gets no invented title',
+        (tester) async {
+      await pump(tester, <String, dynamic>{
+        'type': 'stepper',
+        'currentStep': 0,
+        'steps': <dynamic>['one', 'two'],
+      });
+
+      expect(tester.widget<Stepper>(find.byType(Stepper)).steps, hasLength(2));
+      expect(find.text('Step'), findsNothing);
     });
 
     testWidgets('the label and icon themes are read', (tester) async {

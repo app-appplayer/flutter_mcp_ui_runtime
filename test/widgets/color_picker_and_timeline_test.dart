@@ -110,6 +110,8 @@ void main() {
       await pump(tester, picker(extra: <String, dynamic>{'showAlpha': true}));
 
       expect(find.byType(Slider), findsOneWidget);
+      expect(find.text('Alpha'), findsNothing,
+          reason: 'with no words part the slider has no name (spec 12 §12.11)');
 
       await tester.drag(find.byType(Slider), const Offset(-40, 0));
       await tester.pumpAndSettle();

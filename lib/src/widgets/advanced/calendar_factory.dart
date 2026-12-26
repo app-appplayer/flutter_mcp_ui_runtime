@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:intl/date_symbol_data_local.dart';
+import 'package:intl/intl.dart' hide TextDirection;
 import '../../renderer/render_context.dart';
 import '../widget_factory.dart';
 
@@ -205,11 +207,25 @@ class _CalendarWidgetState extends State<_CalendarWidget> {
   late DateTime _currentMonth;
   late DateTime _selectedDate;
 
+  /// The intl locale whose symbols are compiled in and need no loading.
+  static const String _englishDateLocale = 'en_US';
+
+  /// Whether a name was formatted before the locale's symbols were loaded.
+  bool _awaitingDateSymbols = false;
+
   @override
   void initState() {
     super.initState();
     _selectedDate = widget.selectedDate;
     _currentMonth = DateTime(_selectedDate.year, _selectedDate.month, 1);
+    // Locale date symbols are loaded once per process, the same way the i18n
+    // manager loads them. A calendar drawn before they are in is redrawn
+    // with the locale's own names.
+    initializeDateFormatting().then((_) {
+      if (mounted && _awaitingDateSymbols) {
+        setState(() => _awaitingDateSymbols = false);
+      }
+    });
   }
 
   @override
@@ -270,6 +286,7 @@ class _CalendarWidgetState extends State<_CalendarWidget> {
         children: [
           IconButton(
             icon: const Icon(Icons.chevron_left),
+            tooltip: widget.context.wordOrNull('calendar.previous'),
             onPressed: _previousMonth,
             color: widget.primaryColor,
           ),
@@ -283,6 +300,7 @@ class _CalendarWidgetState extends State<_CalendarWidget> {
           ),
           IconButton(
             icon: const Icon(Icons.chevron_right),
+            tooltip: widget.context.wordOrNull('calendar.next'),
             onPressed: _nextMonth,
             color: widget.primaryColor,
           ),
@@ -447,7 +465,7 @@ class _CalendarWidgetState extends State<_CalendarWidget> {
               final isSelected = _isSameDay(day, _selectedDate);
 
               return Expanded(
-                child: InkWell(
+                child: WidgetFactory.tapTarget(InkWell(
                   onTap: () => _selectDate(day),
                   child: Column(
                     children: [
@@ -479,7 +497,7 @@ class _CalendarWidgetState extends State<_CalendarWidget> {
                       ),
                     ],
                   ),
-                ),
+                ), widget.context),
               );
             }).toList(),
           ),
@@ -501,6 +519,7 @@ class _CalendarWidgetState extends State<_CalendarWidget> {
 
   Widget _buildDayView() {
     final events = _getEventsForDay(_selectedDate);
+    final emptyLabel = widget.context.word('calendar.empty');
     final today = DateTime.now();
     final isToday = _isSameDay(_selectedDate, today);
 
@@ -536,7 +555,7 @@ class _CalendarWidgetState extends State<_CalendarWidget> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    _getWeekDayName(_selectedDate.weekday),
+                    _getWeekDayName(_selectedDate),
                     style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w600,
@@ -568,13 +587,18 @@ class _CalendarWidgetState extends State<_CalendarWidget> {
                         size: 48,
                         color: _onSurface(context).withValues(alpha: 0.3),
                       ),
-                      const SizedBox(height: 8),
-                      Text(
-                        'No events',
-                        style: TextStyle(
-                          color: _onSurface(context).withValues(alpha: 0.6),
+                      // The words of an empty day are the host's for
+                      // `calendar.empty` (spec 12 §12.11); with no word the
+                      // mark stands alone.
+                      if (emptyLabel.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          emptyLabel,
+                          style: TextStyle(
+                            color: _onSurface(context).withValues(alpha: 0.6),
+                          ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                 )
@@ -648,63 +672,44 @@ class _CalendarWidgetState extends State<_CalendarWidget> {
     return DateTime(date.year, date.month, date.day - daysFromStart);
   }
 
-  List<String> _getWeekDayNames() {
-    const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-    final result = <String>[];
-    for (int i = 0; i < 7; i++) {
-      result.add(days[(widget.firstDayOfWeek + i) % 7]);
+  /// The active locale in the form intl keys its date symbols by. Weekday
+  /// and month names are locale data (spec 12 §12.11), so they are formatted
+  /// for this locale; English symbols stand in only while the locale's data
+  /// is not loaded.
+  String get _dateLocale {
+    final tag = widget.context.i18nManager.currentLocale.replaceAll('-', '_');
+    try {
+      return Intl.verifiedLocale(tag, DateFormat.localeExists,
+              onFailure: (_) => _englishDateLocale) ??
+          _englishDateLocale;
+    } catch (_) {
+      // intl throws while its symbols are not loaded; `initState` rebuilds
+      // once they are in.
+      _awaitingDateSymbols = true;
+      return _englishDateLocale;
     }
-    return result;
   }
 
-  String _getWeekDayName(int weekday) {
-    const days = [
-      'Monday',
-      'Tuesday',
-      'Wednesday',
-      'Thursday',
-      'Friday',
-      'Saturday',
-      'Sunday'
+  /// A Sunday, the origin the spec's weekday numbering counts from.
+  static final DateTime _aSunday = DateTime(2024, 1, 7);
+
+  List<String> _getWeekDayNames() {
+    final format = DateFormat.E(_dateLocale);
+    return [
+      for (int i = 0; i < 7; i++)
+        format.format(DateTime(_aSunday.year, _aSunday.month,
+            _aSunday.day + (widget.firstDayOfWeek + i) % 7)),
     ];
-    return days[weekday - 1];
   }
 
-  String _formatMonth(DateTime date) {
-    const months = [
-      'January',
-      'February',
-      'March',
-      'April',
-      'May',
-      'June',
-      'July',
-      'August',
-      'September',
-      'October',
-      'November',
-      'December'
-    ];
-    return '${months[date.month - 1]} ${date.year}';
-  }
+  String _getWeekDayName(DateTime date) =>
+      DateFormat.EEEE(_dateLocale).format(date);
 
-  String _formatFullDate(DateTime date) {
-    const months = [
-      'Jan',
-      'Feb',
-      'Mar',
-      'Apr',
-      'May',
-      'Jun',
-      'Jul',
-      'Aug',
-      'Sep',
-      'Oct',
-      'Nov',
-      'Dec'
-    ];
-    return '${months[date.month - 1]} ${date.day}, ${date.year}';
-  }
+  String _formatMonth(DateTime date) =>
+      DateFormat.yMMMM(_dateLocale).format(date);
+
+  String _formatFullDate(DateTime date) =>
+      DateFormat.yMMMd(_dateLocale).format(date);
 
   bool _isSameDay(DateTime a, DateTime b) {
     return a.year == b.year && a.month == b.month && a.day == b.day;

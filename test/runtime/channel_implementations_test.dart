@@ -3,12 +3,11 @@ import 'dart:io';
 
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../support/built_in_calls.dart';
 import 'package:flutter_mcp_ui_runtime/src/channels/channel_manager.dart';
-import 'package:flutter_mcp_ui_runtime/src/channels/channel_types/file_watch_channel.dart';
-import 'package:flutter_mcp_ui_runtime/src/channels/channel_types/directory_watch_channel.dart';
 import 'package:flutter_mcp_ui_runtime/src/channels/channel_types/poll_channel.dart';
 import 'package:flutter_mcp_ui_runtime/src/channels/channel_types/system_monitor_channel.dart';
-import 'package:flutter_mcp_ui_runtime/src/channels/channel_types/websocket_channel.dart';
 
 void main() {
   group('TC-062: Channel — abstract interface', () {
@@ -151,7 +150,7 @@ void main() {
 
   group('TC-063: FileWatchChannel', () {
     test('Normal: creates FileWatchChannel with path', () {
-      final channel = FileWatchChannel(path: '/tmp/test.txt');
+      final channel = fileWatchChannel(path: '/tmp/test.txt');
       expect(channel, isA<Channel>());
       expect(channel.isActive, isFalse);
     });
@@ -162,7 +161,7 @@ void main() {
       await file.writeAsString('test');
 
       try {
-        final channel = FileWatchChannel(path: '/tmp/test_watch_file.txt');
+        final channel = fileWatchChannel(path: '/tmp/test_watch_file.txt');
 
         await channel.start();
         expect(channel.isActive, isTrue);
@@ -175,14 +174,14 @@ void main() {
     });
 
     test('Normal: stream getter returns Stream', () {
-      final channel = FileWatchChannel(path: '/tmp/test.txt');
+      final channel = fileWatchChannel(path: '/tmp/test.txt');
       expect(channel.stream, isA<Stream>());
     });
   });
 
   group('TC-064: DirectoryWatchChannel', () {
     test('Normal: creates with path and recursive option', () {
-      final channel = DirectoryWatchChannel(
+      final channel = directoryWatchChannel(
         path: '/tmp',
         recursive: true,
       );
@@ -195,7 +194,7 @@ void main() {
       // entries that the watcher's initial scan outlasts the test timeout.
       final dir = await Directory.systemTemp.createTemp('dir_watch_');
       addTearDown(() => dir.delete(recursive: true));
-      final channel = DirectoryWatchChannel(path: dir.path);
+      final channel = directoryWatchChannel(path: dir.path);
 
       await channel.start();
       expect(channel.isActive, isTrue);
@@ -205,7 +204,7 @@ void main() {
     });
 
     test('Boundary: empty directory path', () {
-      final channel = DirectoryWatchChannel(path: '');
+      final channel = directoryWatchChannel(path: '');
       expect(channel, isA<Channel>());
     });
   });
@@ -244,7 +243,7 @@ void main() {
 
   group('TC-066: WebSocketChannel', () {
     test('Normal: creates with url and options', () {
-      final channel = WebSocketChannel(
+      final channel = webSocketChannel(
         url: 'ws://localhost:8080',
         protocols: ['graphql-ws'],
         autoReconnect: true,
@@ -257,12 +256,12 @@ void main() {
     });
 
     test('Normal: stream getter returns Stream', () {
-      final channel = WebSocketChannel(url: 'ws://localhost:8080');
+      final channel = webSocketChannel(url: 'ws://localhost:8080');
       expect(channel.stream, isA<Stream>());
     });
 
     test('Boundary: optional subprotocols', () {
-      final channel = WebSocketChannel(url: 'ws://localhost:8080');
+      final channel = webSocketChannel(url: 'ws://localhost:8080');
       expect(channel, isA<Channel>());
     });
   });
@@ -274,7 +273,7 @@ void main() {
   group('SystemMonitorChannel', () {
     test('the first reading arrives without waiting for the interval',
         () async {
-      final channel = SystemMonitorChannel(metrics: ['memory']);
+      final channel = systemMonitorChannel(metrics: ['memory']);
       await channel.start();
       // The order every consumer uses: start, then listen.
       final seen = <dynamic>[];
@@ -293,7 +292,7 @@ void main() {
     });
 
     test('only the metrics that were asked for are collected', () async {
-      final channel = SystemMonitorChannel(metrics: ['cpu', 'platform']);
+      final channel = systemMonitorChannel(metrics: ['cpu', 'platform']);
       await channel.start();
       final seen = <SystemMetrics>[];
       channel.stream.listen((event) => seen.add(event as SystemMetrics));
@@ -311,7 +310,7 @@ void main() {
 
     test('it keeps reading on its interval, and stopping ends it', () {
       fakeAsync((async) {
-        final channel = SystemMonitorChannel(
+        final channel = systemMonitorChannel(
           metrics: ['memory'],
           interval: 2000,
         );
@@ -337,7 +336,7 @@ void main() {
 
     test('an interval below the floor is raised to it', () {
       fakeAsync((async) {
-        final channel = SystemMonitorChannel(metrics: ['memory'], interval: 1);
+        final channel = systemMonitorChannel(metrics: ['memory'], interval: 1);
         channel.start();
         final seen = <dynamic>[];
         channel.stream.listen(seen.add);
@@ -357,7 +356,7 @@ void main() {
 
     test('starting twice does not double the readings', () {
       fakeAsync((async) {
-        final channel = SystemMonitorChannel(
+        final channel = systemMonitorChannel(
           metrics: ['memory'],
           interval: 1000,
         );
@@ -377,13 +376,13 @@ void main() {
     });
 
     test('before it starts the stream is empty rather than null', () async {
-      final channel = SystemMonitorChannel();
+      final channel = systemMonitorChannel();
 
       expect(await channel.stream.isEmpty, isTrue);
     });
 
     test('a reading carries itself as JSON and reads back', () async {
-      final channel = SystemMonitorChannel(metrics: ['memory']);
+      final channel = systemMonitorChannel(metrics: ['memory']);
       await channel.start();
       final seen = <SystemMetrics>[];
       channel.stream.listen((event) => seen.add(event as SystemMetrics));

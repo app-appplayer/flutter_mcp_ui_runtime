@@ -23,8 +23,9 @@ class _RecordingChannelManager extends ChannelManager {
   }
 
   @override
-  Future<void> startChannel(String channelId) async {
+  Future<ChannelRefused?> startChannel(String channelId) async {
     started.add(channelId);
+    return null;
   }
 
   @override

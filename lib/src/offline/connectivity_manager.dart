@@ -26,6 +26,9 @@ enum NetworkType {
   /// Connected via wired ethernet
   ethernet,
 
+  /// Connected through a virtual private network
+  vpn,
+
   /// No active network connection
   none,
 
@@ -76,12 +79,16 @@ class ConnectivityManager {
   /// Timestamp of the last status change
   DateTime? get lastStatusChange => _lastStatusChange;
 
+  /// Called after an update that changed the status or the connection type.
+  void Function()? onUpdated;
+
   /// Update connectivity status
   ///
   /// Emits a status change event if the new status differs from the current one.
   /// Optionally updates the connection [type] as well.
   void updateStatus(NetworkStatus status, {NetworkType? type}) {
     final previousStatus = _status;
+    final previousType = _type;
     final changed = _status != status;
 
     _status = status;
@@ -106,6 +113,7 @@ class ConnectivityManager {
         callback(previousStatus, status);
       }
     }
+    if (changed || previousType != _type) onUpdated?.call();
   }
 
   /// Check if the device is currently online

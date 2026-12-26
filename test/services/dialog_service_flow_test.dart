@@ -25,7 +25,11 @@ void main() {
       bool? answer;
       // ignore: unawaited_futures
       service
-          .showConfirm(message: 'Discard?', title: 'Draft')
+          .showConfirm(
+              message: 'Discard?',
+              title: 'Draft',
+              confirmText: 'Confirm',
+              cancelText: 'Cancel')
           .then((v) => answer = v);
       await tester.pumpAndSettle();
 
@@ -40,7 +44,12 @@ void main() {
       await mount(tester);
       bool? answer;
       // ignore: unawaited_futures
-      service.showConfirm(message: 'Discard?').then((v) => answer = v);
+      service
+          .showConfirm(
+              message: 'Discard?',
+              confirmText: 'Confirm',
+              cancelText: 'Cancel')
+          .then((v) => answer = v);
       await tester.pumpAndSettle();
 
       await tester.tap(find.text('Cancel'));
@@ -53,7 +62,12 @@ void main() {
       await mount(tester);
       bool? answer;
       // ignore: unawaited_futures
-      service.showConfirm(message: 'Discard?').then((v) => answer = v);
+      service
+          .showConfirm(
+              message: 'Discard?',
+              confirmText: 'Confirm',
+              cancelText: 'Cancel')
+          .then((v) => answer = v);
       await tester.pumpAndSettle();
 
       await tester.tapAt(const Offset(5, 5));
@@ -87,7 +101,13 @@ void main() {
       await mount(tester);
       String? typed;
       // ignore: unawaited_futures
-      service.showInput(title: 'Name', hint: 'your name').then((v) => typed = v);
+      service
+          .showInput(
+              title: 'Name',
+              hint: 'your name',
+              confirmText: 'OK',
+              cancelText: 'Cancel')
+          .then((v) => typed = v);
       await tester.pumpAndSettle();
 
       await tester.enterText(find.byType(TextField), 'cherry');
@@ -102,7 +122,10 @@ void main() {
       await mount(tester);
       String? typed;
       // ignore: unawaited_futures
-      service.showInput(initialValue: 'draft').then((v) => typed = v);
+      service
+          .showInput(
+              initialValue: 'draft', confirmText: 'OK', cancelText: 'Cancel')
+          .then((v) => typed = v);
       await tester.pumpAndSettle();
 
       expect(find.text('draft'), findsOneWidget);
@@ -117,7 +140,9 @@ void main() {
       await mount(tester);
       String? typed = 'sentinel';
       // ignore: unawaited_futures
-      service.showInput(title: 'Name').then((v) => typed = v);
+      service
+          .showInput(title: 'Name', confirmText: 'OK', cancelText: 'Cancel')
+          .then((v) => typed = v);
       await tester.pumpAndSettle();
 
       await tester.tap(find.text('Cancel'));
@@ -135,7 +160,9 @@ void main() {
       await mount(tester);
       var done = false;
       // ignore: unawaited_futures
-      service.showAlert(message: 'Saved', title: 'Done').then((_) => done = true);
+      service
+          .showAlert(message: 'Saved', title: 'Done', confirmText: 'OK')
+          .then((_) => done = true);
       await tester.pumpAndSettle();
 
       expect(find.text('Saved'), findsOneWidget);
@@ -150,12 +177,15 @@ void main() {
     testWidgets('a second dialog is refused while one is up', (tester) async {
       await mount(tester);
       // ignore: unawaited_futures
-      service.showAlert(message: 'first');
+      service.showAlert(message: 'first', confirmText: 'OK');
       await tester.pumpAndSettle();
 
       Object? second = 'not answered';
       // ignore: unawaited_futures
-      service.showConfirm(message: 'second').then((v) => second = v);
+      service
+          .showConfirm(
+              message: 'second', confirmText: 'Confirm', cancelText: 'Cancel')
+          .then((v) => second = v);
       await tester.pumpAndSettle();
 
       expect(find.text('first'), findsOneWidget);

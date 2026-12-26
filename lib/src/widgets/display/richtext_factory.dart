@@ -1,213 +1,231 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../../renderer/render_context.dart';
+import '../decoration/box_decoration_resolver.dart';
 import '../widget_factory.dart';
+import 'drop_cap.dart';
+import 'span_gradients.dart';
+import 'text_style_reader.dart';
 
-/// Factory for RichText widgets
-class RichTextWidgetFactory extends WidgetFactory {
+/// `richText` (02 §2.5.2) — runs of text and inline widgets as one paragraph.
+class RichTextWidgetFactory extends WidgetFactory with TextStyleReader {
   @override
   Widget build(Map<String, dynamic> definition, RenderContext context) {
     final properties = extractProperties(definition);
 
-    // Extract properties
-    final textAlign =
-        _parseTextAlign(readEnum(properties['textAlign'], context)) ?? TextAlign.start;
-    final textDirection = _parseTextDirection(readEnum(properties['textDirection'], context));
-    final softWrap = boolOf(properties['softWrap'], context) ?? true;
-    final overflow =
-        _parseTextOverflow(readEnum(properties['overflow'], context)) ?? TextOverflow.clip;
-    final textScaler = properties['textScaleFactor'] != null
-        ? TextScaler.linear(properties['textScaleFactor'].toDouble())
-        : TextScaler.noScaling;
-    final maxLines = dimensionOf(properties['maxLines'], context)?.toInt();
+    final base = textStyleOf(properties['style'], context);
+    final shader = styleMapOf(properties['style'], context)?['shader'];
+    final gradient =
+        BoxDecorationResolver.resolveGradient(shader, context, this);
+    final drawn = baseTextStyle(base, context);
 
-    // Build text spans
-    final spans = properties['spans'] as List<dynamic>? ?? [];
-    final textSpan = _buildTextSpan(spans, context);
-
-    Widget richText = RichText(
-      text: textSpan,
-      textAlign: textAlign,
-      textDirection: textDirection,
-      softWrap: softWrap,
-      overflow: overflow,
-      textScaler: textScaler,
-      maxLines: maxLines,
+    final widget = _RichText(
+      style: gradient == null
+          ? drawn
+          : (drawn ?? const TextStyle()).copyWith(color: Colors.white),
+      spans: _spans(properties['spans'], context, drawn?.fontSize),
+      dropCap: _dropCap(properties['dropCap'], context),
+      textAlign: textAlignOf(readEnum(properties['textAlign'], context)),
+      textDirection:
+          textDirectionOf(readEnum(properties['textDirection'], context)),
+      softWrap: boolOf(properties['softWrap'], context) ?? true,
+      overflow: textOverflowOf(readEnum(properties['overflow'], context)),
+      textScaler: switch (numberOf(properties['textScaleFactor'], context)) {
+        final double factor => TextScaler.linear(factor),
+        _ => null,
+      },
+      maxLines: intOf(properties['maxLines'], context),
     );
-
-    return applyCommonWrappers(richText, properties, context);
-  }
-
-  TextSpan _buildTextSpan(List<dynamic> spans, RenderContext context) {
-    if (spans.isEmpty) {
-      return const TextSpan(text: '');
-    }
-
-    final children = <InlineSpan>[];
-
-    for (final span in spans) {
-      if (span is Map<String, dynamic>) {
-        final text = context.resolve<String?>(span['text']);
-        final style = _parseTextStyle(span['style'], context);
-        final childSpans = span['children'] as List<dynamic>?;
-
-        if (childSpans != null && childSpans.isNotEmpty) {
-          children.add(TextSpan(
-            text: text,
-            style: style,
-            children: childSpans
-                .map((child) =>
-                    _buildInlineSpan(child as Map<String, dynamic>, context))
-                .toList(),
-          ));
-        } else {
-          children.add(TextSpan(
-            text: text,
-            style: style,
-          ));
-        }
-      }
-    }
-
-    return TextSpan(children: children);
-  }
-
-  InlineSpan _buildInlineSpan(
-      Map<String, dynamic> span, RenderContext context) {
-    final text = context.resolve<String?>(span['text']);
-    final style = _parseTextStyle(span['style'], context);
-
-    return TextSpan(
-      text: text,
-      style: style,
+    final Widget filled = gradient == null
+        ? widget
+        : BoxDecorationResolver.filledWith(gradient, widget);
+    return applyCommonWrappers(
+      widget.spans.any((run) => run.isFilled)
+          ? SpanGradients(child: filled)
+          : filled,
+      properties,
+      context,
     );
   }
 
-  TextStyle? _parseTextStyle(dynamic style, RenderContext context) {
-    if (style == null) return null;
+  _DropCap? _dropCap(Object? raw, RenderContext context) {
+    final value = context.resolve<Object?>(raw);
+    if (value is! Map) return null;
+    return (
+      lines: intOf(value['lines'], context) ?? 3,
+      glyph: stringOf(value['glyph'], context),
+      style: textStyleOf(value['style'], context),
+    );
+  }
 
-    if (style is Map<String, dynamic>) {
-      return TextStyle(
-        color: parseColor(context.resolve(style['color']), context),
-        backgroundColor: parseColor(context.resolve(style['backgroundColor']), context),
-        fontSize: style['fontSize']?.toDouble(),
-        fontWeight: _parseFontWeight(style['fontWeight']),
-        fontStyle: style['italic'] == true ? FontStyle.italic : null,
-        letterSpacing: style['letterSpacing']?.toDouble(),
-        wordSpacing: style['wordSpacing']?.toDouble(),
-        height: readLineHeight(style, context),
-        decoration: _parseTextDecoration(style['decoration']),
-        decorationColor: parseColor(context.resolve(style['decorationColor']), context),
-        decorationStyle: _parseTextDecorationStyle(style['decorationStyle']),
+  List<_Run> _spans(Object? raw, RenderContext context, double? fontSize) => [
+        for (final span in listOf(raw, context) ?? const [])
+          if (span is Map)
+            _run(Map<String, dynamic>.from(span), context, fontSize),
+      ];
+
+  _Run _run(Map<String, dynamic> span, RenderContext context, double? size) {
+    final inline = span['widget'];
+    if (inline is Map) {
+      final baseline = switch (readEnum(span['baseline'], context)) {
+        'ideographic' => TextBaseline.ideographic,
+        _ => TextBaseline.alphabetic,
+      };
+      final alignment = switch (readEnum(span['alignment'], context)) {
+        'top' => PlaceholderAlignment.top,
+        'middle' => PlaceholderAlignment.middle,
+        'aboveBaseline' => PlaceholderAlignment.aboveBaseline,
+        'belowBaseline' => PlaceholderAlignment.belowBaseline,
+        'baseline' => PlaceholderAlignment.baseline,
+        _ => PlaceholderAlignment.bottom,
+      };
+      return _Run(
+        inline: WidgetSpan(
+          alignment: alignment,
+          baseline: baseline,
+          child: context.buildWidget(Map<String, dynamic>.from(inline)),
+        ),
       );
     }
+    final style = context.themeManager
+        .applyFonts(textStyleOf(span['style'], context, fontSize: size));
+    final gradient = BoxDecorationResolver.resolveGradient(
+        styleMapOf(span['style'], context)?['shader'], context, this);
+    final onTap = actionOf(span['onTap'], context);
+    return _Run(
+      // A span list arrives resolved, so a bound number is a number here.
+      text: context.resolve<Object?>(span['text'])?.toString(),
+      style: gradient == null
+          ? style
+          : (style ?? const TextStyle()).copyWith(color: Colors.white),
+      gradient: gradient,
+      onTap: onTap == null
+          ? null
+          : () => context.actionHandler.execute(onTap, context),
+      children: _spans(span['children'], context, style?.fontSize ?? size),
+    );
+  }
+}
 
-    return null;
+typedef _DropCap = ({int lines, String? glyph, TextStyle? style});
+
+/// One span as the document wrote it: text, or an inline widget.
+class _Run {
+  const _Run({
+    this.text,
+    this.style,
+    this.gradient,
+    this.onTap,
+    this.children = const [],
+    this.inline,
+  });
+
+  final String? text;
+  final TextStyle? style;
+
+  /// Fills the run in place of a colour.
+  final Gradient? gradient;
+  final VoidCallback? onTap;
+
+  bool get isFilled => gradient != null || children.any((run) => run.isFilled);
+  final List<_Run> children;
+  final WidgetSpan? inline;
+}
+
+class _RichText extends StatefulWidget {
+  const _RichText({
+    required this.style,
+    required this.spans,
+    required this.dropCap,
+    required this.textAlign,
+    required this.textDirection,
+    required this.softWrap,
+    required this.overflow,
+    required this.textScaler,
+    required this.maxLines,
+  });
+
+  final TextStyle? style;
+  final List<_Run> spans;
+  final _DropCap? dropCap;
+  final TextAlign? textAlign;
+  final TextDirection? textDirection;
+  final bool softWrap;
+  final TextOverflow? overflow;
+  final TextScaler? textScaler;
+  final int? maxLines;
+
+  @override
+  State<_RichText> createState() => _RichTextState();
+}
+
+class _RichTextState extends State<_RichText> {
+  /// The tap recognizers of the spans, in the order they are written. They
+  /// outlive a redraw, so a tap under way is not lost with it.
+  final List<TapGestureRecognizer> _taps = [];
+
+  @override
+  void dispose() {
+    for (final tap in _taps) {
+      tap.dispose();
+    }
+    super.dispose();
   }
 
-  TextAlign? _parseTextAlign(String? value) {
-    switch (value) {
-      case 'left':
-        return TextAlign.left;
-      case 'right':
-        return TextAlign.right;
-      case 'center':
-        return TextAlign.center;
-      case 'justify':
-        return TextAlign.justify;
-      case 'start':
-        return TextAlign.start;
-      case 'end':
-        return TextAlign.end;
-      default:
-        return null;
-    }
+  TapGestureRecognizer _tap(int index, VoidCallback onTap) {
+    if (index == _taps.length) _taps.add(TapGestureRecognizer());
+    return _taps[index]..onTap = onTap;
   }
 
-  TextDirection? _parseTextDirection(String? value) {
-    switch (value) {
-      case 'ltr':
-        return TextDirection.ltr;
-      case 'rtl':
-        return TextDirection.rtl;
-      default:
-        return null;
+  @override
+  Widget build(BuildContext context) {
+    var taps = 0;
+    InlineSpan span(_Run run) {
+      if (run.inline case final WidgetSpan inline) return inline;
+      final onTap = run.onTap;
+      final recognizer = onTap == null ? null : _tap(taps++, onTap);
+      final children =
+          run.children.isEmpty ? null : run.children.map(span).toList();
+      final gradient = run.gradient;
+      return gradient == null
+          ? TextSpan(
+              text: run.text,
+              style: run.style,
+              recognizer: recognizer,
+              children: children)
+          : GradientSpan(
+              text: run.text,
+              style: run.style,
+              recognizer: recognizer,
+              children: children,
+              gradient: gradient);
     }
-  }
 
-  TextOverflow? _parseTextOverflow(String? value) {
-    switch (value) {
-      case 'clip':
-        return TextOverflow.clip;
-      case 'fade':
-        return TextOverflow.fade;
-      case 'ellipsis':
-        return TextOverflow.ellipsis;
-      case 'visible':
-        return TextOverflow.visible;
-      default:
-        return null;
+    final paragraph = TextSpan(
+      style: widget.style,
+      children: widget.spans.map(span).toList(),
+    );
+    final dropCap = widget.dropCap;
+    if (dropCap != null) {
+      return DropCapText(
+        span: paragraph,
+        capStyle: dropCap.style,
+        glyph: dropCap.glyph,
+        lines: dropCap.lines,
+        textAlign: widget.textAlign,
+        textDirection: widget.textDirection,
+        textScaler: widget.textScaler,
+      );
     }
-  }
-
-  FontWeight? _parseFontWeight(String? value) {
-    switch (value) {
-      case 'bold':
-        return FontWeight.bold;
-      case 'normal':
-        return FontWeight.normal;
-      case 'w100':
-        return FontWeight.w100;
-      case 'w200':
-        return FontWeight.w200;
-      case 'w300':
-        return FontWeight.w300;
-      case 'w400':
-        return FontWeight.w400;
-      case 'w500':
-        return FontWeight.w500;
-      case 'w600':
-        return FontWeight.w600;
-      case 'w700':
-        return FontWeight.w700;
-      case 'w800':
-        return FontWeight.w800;
-      case 'w900':
-        return FontWeight.w900;
-      default:
-        return null;
-    }
-  }
-
-  TextDecoration? _parseTextDecoration(String? value) {
-    switch (value) {
-      case 'none':
-        return TextDecoration.none;
-      case 'underline':
-        return TextDecoration.underline;
-      case 'overline':
-        return TextDecoration.overline;
-      case 'lineThrough':
-        return TextDecoration.lineThrough;
-      default:
-        return null;
-    }
-  }
-
-  TextDecorationStyle? _parseTextDecorationStyle(String? value) {
-    switch (value) {
-      case 'solid':
-        return TextDecorationStyle.solid;
-      case 'double':
-        return TextDecorationStyle.double;
-      case 'dotted':
-        return TextDecorationStyle.dotted;
-      case 'dashed':
-        return TextDecorationStyle.dashed;
-      case 'wavy':
-        return TextDecorationStyle.wavy;
-      default:
-        return null;
-    }
+    return Text.rich(
+      paragraph,
+      textAlign: widget.textAlign,
+      textDirection: widget.textDirection,
+      softWrap: widget.softWrap,
+      overflow: widget.overflow ?? TextOverflow.clip,
+      textScaler: widget.textScaler,
+      maxLines: widget.maxLines,
+    );
   }
 }

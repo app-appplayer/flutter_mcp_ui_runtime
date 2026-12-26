@@ -247,10 +247,13 @@ void main() {
     );
   });
 
-  testWidgets('with the gate off, an undefined shape reports in place',
+  testWidgets('with the gate off, an undefined shape is not drawn and the '
+      'host hears of it',
       (tester) async {
     final runtime = MCPUIRuntime();
     addTearDown(runtime.dispose);
+    final failures = _Failures();
+    runtime.engine.capabilities = RuntimeCapabilities(failures: failures);
     await runtime.initialize(<String, dynamic>{
       'type': 'page',
       'content': <String, dynamic>{
@@ -270,8 +273,10 @@ void main() {
         MaterialApp(home: Scaffold(body: runtime.buildUI())));
     await tester.pump();
 
-    expect(find.textContaining('unknown sliver type: sliverCarousel'),
-        findsOneWidget);
+    expect(find.textContaining('unknown sliver type'), findsNothing);
+    expect(
+        failures.seen.map((f) => f.message),
+        contains(contains('unknown sliver type: sliverCarousel')));
     expect(find.text('after'), findsOneWidget,
         reason: 'the entries around the bad one still render');
   });
@@ -403,4 +408,11 @@ void main() {
     expect(find.text('Hello'), findsOneWidget);
     expect(find.text('World'), findsOneWidget);
   });
+}
+
+class _Failures implements FailureSink {
+  final List<HostFailure> seen = [];
+
+  @override
+  void report(HostFailure failure) => seen.add(failure);
 }

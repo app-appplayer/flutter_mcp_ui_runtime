@@ -177,9 +177,11 @@ void main() {
     test('reads a key the bundle carries', () async {
       TestWidgetsFlutterBinding.ensureInitialized();
 
-      // Every Flutter bundle carries its own manifest, so this is a key that
-      // exists without the test having to package an asset of its own.
-      final bytes = await AssetResolver.rootBundleLoader('AssetManifest.json');
+      // Every Flutter bundle carries its font manifest as a file, so this is
+      // a key that exists without the test having to package an asset of its
+      // own. The asset manifest is not such a key: its JSON form is not
+      // written into every bundle.
+      final bytes = await AssetResolver.rootBundleLoader('FontManifest.json');
 
       expect(bytes, isNotNull);
       expect(bytes!.isNotEmpty, isTrue,

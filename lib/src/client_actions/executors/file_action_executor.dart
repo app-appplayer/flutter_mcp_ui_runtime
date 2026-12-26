@@ -1,19 +1,22 @@
-/// File action executor for MCP UI DSL v1.1
+/// File actions: parameters, encodings, ranges and result shapes.
 ///
-/// Handles file selection, reading, and writing operations.
+/// The bytes, the choosers and the directory listing are the host's
+/// ([FilePort]); nothing here touches the file system.
 library file_action_executor;
 
 import 'dart:convert';
-import '../../platform/host_platform.dart';
-import 'dart:io';
-import 'package:file_picker/file_picker.dart';
+import 'dart:typed_data';
+
+import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart'
+    show DslRule, PathPattern, PermissionChecker;
 import 'package:path/path.dart' as p;
-import '../../permissions/permission_checker.dart';
 
 import '../../actions/action_result.dart';
-import '../../renderer/render_context.dart';
+import '../../host/host_parts.dart';
+import '../host_action.dart';
+import '../param_reader.dart';
 
-/// Executes file-related client actions
+/// Executes file-related client actions through the host's [FilePort].
 class FileActionExecutor {
   /// Default limit on the bytes one `client.readFile` returns.
   static const int defaultMaxReadBytes = 16 * 1024 * 1024;
@@ -24,179 +27,160 @@ class FileActionExecutor {
 
   FileActionExecutor({this.maxReadBytes = defaultMaxReadBytes});
 
-  /// Select files using a file picker dialog
+  /// The extensions a document's `filters` or `allowedExtensions` name; null
+  /// where they leave none out. `*` names every file (04 §4.12.1), and one
+  /// filter that does so offers every file beside the others.
+  static List<String>? _extensions(Map<String, dynamic> action) {
+    // Spec format: [{"name": "Images", "extensions": ["png", "jpg"]}]
+    // Flat format: ["png", "jpg"]
+    final filters = action['filters'];
+    final raw = filters is List && filters.isNotEmpty
+        ? [
+            for (final filter in filters.whereType<Map>())
+              if (filter['extensions'] case final List<dynamic> extensions)
+                ...extensions,
+          ]
+        : action['allowedExtensions'] as List<dynamic>?;
+    final list = [
+      for (final extension in raw ?? const <dynamic>[])
+        extension.toString().replaceFirst(RegExp(r'^\*?\.'), ''),
+    ];
+    return list.isEmpty || list.contains('*') ? null : list;
+  }
+
+  /// What a chooser the person closed answers. That is `CANCELED` (08
+  /// §8.2.5); a document that declares a version before 1.5 receives a
+  /// success with no data.
+  static ActionResult _nothingChosen(HostAction host) {
+    if (host.holds(DslRule.chooserCanceled)) {
+      throw const HostError(HostErrorCodes.cancelled, 'Nothing was chosen');
+    }
+    return ActionResult.success(data: null);
+  }
+
+  static Map<String, dynamic> _picked(PickedFile file) => {
+        'name': file.name,
+        'path': file.path,
+        'size': file.size,
+        'extension': file.name.contains('.') ? file.name.split('.').last : null,
+      };
+
+  /// Lets the person choose files.
   Future<ActionResult> selectFile(
     Map<String, dynamic> action,
-    RenderContext context,
-  ) async {
-    try {
-      // Extract parameters
-      final multiple = action['multiple'] as bool? ?? false;
-      final dialogTitle = action['title'] as String?;
-
-      // Support both flat allowedExtensions list and spec filter objects
-      // Spec format: [{"name": "Images", "extensions": ["png", "jpg"]}]
-      // Flat format: ["png", "jpg"]
-      List<String>? allowedExtensions;
-      final filters = action['filters'] as List<dynamic>?;
-      if (filters != null && filters.isNotEmpty) {
-        allowedExtensions = filters
-            .whereType<Map<String, dynamic>>()
-            .expand((f) => (f['extensions'] as List<dynamic>? ?? []))
-            .cast<String>()
-            .map((e) => e.replaceAll('.', ''))
-            .toList();
-      } else {
-        allowedExtensions = (action['allowedExtensions'] as List<dynamic>?)
-            ?.cast<String>()
-            .map((e) => e.replaceAll('.', ''))
-            .toList();
-      }
-
-      // Determine file type
-      FileType fileType = FileType.any;
-      if (allowedExtensions != null && allowedExtensions.isNotEmpty) {
-        fileType = FileType.custom;
-      }
-
-      // Show file picker
-      final result = await FilePicker.platform.pickFiles(
-        allowMultiple: multiple,
-        type: fileType,
-        allowedExtensions:
-            fileType == FileType.custom ? allowedExtensions : null,
-        dialogTitle: dialogTitle,
-      );
-
-      if (result == null || result.files.isEmpty) {
-        return ActionResult.success(data: null);
-      }
-
-      if (multiple) {
-        final files = result.files
-            .map((file) => {
-                  'name': file.name,
-                  'path': file.path,
-                  'size': file.size,
-                  'extension': file.extension,
-                })
-            .toList();
-        return ActionResult.success(data: files);
-      } else {
-        final file = result.files.first;
-        return ActionResult.success(data: {
-          'name': file.name,
-          'path': file.path,
-          'size': file.size,
-          'extension': file.extension,
-        });
-      }
-    } catch (e) {
-      return ActionResult.error('Failed to select file: $e');
-    }
-  }
+    FilePort? files,
+    HostAction host,
+  ) =>
+      host.through(files, 'Failed to select file', (files, request) async {
+        final multiple = action['multiple'] as bool? ?? false;
+        final picked = await files.pick(
+          request,
+          FilePickOptions(
+            multiple: multiple,
+            extensions: _extensions(action),
+            title: action['title'] as String?,
+            defaultPath: action['defaultPath'] as String?,
+          ),
+        );
+        if (picked.isEmpty) return _nothingChosen(host);
+        return ActionResult.success(
+          data: multiple ? picked.map(_picked).toList() : _picked(picked.first),
+        );
+      });
 
   /// Read file content
   Future<ActionResult> readFile(
     Map<String, dynamic> action,
-    RenderContext context,
-  ) async {
-    // Web platform doesn't support direct file reading
-    if (HostPlatform.isWeb) {
-      return ActionResult.error('File reading not supported on web platform',
-          errorCode: 'UNSUPPORTED');
-    }
+    FilePort? files,
+    HostAction host,
+  ) =>
+      host.through(files, 'Failed to read file', (files, request) async {
+        final path = action['path'] as String?;
+        if (path == null) {
+          return host.invalid('Path parameter is required');
+        }
 
-    try {
-      final path = action['path'] as String?;
-      if (path == null) {
-        return ActionResult.error('Path parameter is required');
-      }
+        final encoding = action['encoding'] as String? ?? 'utf-8';
+        final asBase64 = encoding.toLowerCase() == 'base64';
+        final asBinary = action['binary'] as bool? ?? false;
+        final codec = _textEncoding(encoding);
+        if (!asBase64 && !asBinary && codec == null) {
+          return _unknownEncoding(encoding);
+        }
 
-      final encoding = action['encoding'] as String? ?? 'utf-8';
-      final asBase64 = encoding.toLowerCase() == 'base64';
-      final asBinary = action['binary'] as bool? ?? false;
-      final codec = _textEncoding(encoding);
-      if (!asBase64 && !asBinary && codec == null) {
-        return _unknownEncoding(encoding);
-      }
+        final stat = await files.stat(request);
+        if (!stat.exists) {
+          return ActionResult.error('File not found: $path',
+              errorCode: 'NOT_FOUND');
+        }
+        final size = stat.size ?? 0;
+        final mimeType = _getMimeType(path);
+        final lastModified = stat.modified?.toIso8601String();
 
-      final file = File(path);
+        // `offset` and `length` select a byte range for every encoding; `size`
+        // is the whole file in bytes (spec 04 §4.12.2).
+        final offset = ParamReader.integer(action['offset']) ?? 0;
+        final requested = ParamReader.integer(action['length']);
+        if (offset < 0 || (requested != null && requested < 0)) {
+          return ActionResult.error('offset and length must not be negative',
+              errorCode: 'INVALID_RANGE');
+        }
+        if (offset > size) {
+          return ActionResult.error(
+              'offset $offset is past the end of a $size-byte file',
+              errorCode: 'INVALID_RANGE',
+              errorDetails: {'offset': offset, 'size': size});
+        }
+        final available = size - offset;
+        final length =
+            requested == null || requested > available ? available : requested;
+        if (length > maxReadBytes) {
+          return ActionResult.error(
+              'Reading $length bytes exceeds the limit of $maxReadBytes; '
+              'read in parts with offset and length',
+              errorCode: 'TOO_LARGE',
+              errorDetails: {'limit': maxReadBytes});
+        }
 
-      if (!await file.exists()) {
-        return ActionResult.error('File not found: $path',
-            errorCode: 'NOT_FOUND');
-      }
+        Future<List<int>> range(int offset, int length) async => length == 0
+            ? const <int>[]
+            : await files.read(request, offset: offset, length: length);
 
-      final stat = await file.stat();
-      final size = stat.size;
-      final mimeType = _getMimeType(path);
-      final lastModified = stat.modified.toIso8601String();
-
-      // `offset` and `length` select a byte range for every encoding; `size`
-      // is the whole file in bytes (spec 04 §4.12.2).
-      final offset = _intParam(action['offset']) ?? 0;
-      final requested = _intParam(action['length']);
-      if (offset < 0 || (requested != null && requested < 0)) {
-        return ActionResult.error('offset and length must not be negative',
-            errorCode: 'INVALID_RANGE');
-      }
-      if (offset > size) {
-        return ActionResult.error(
-            'offset $offset is past the end of a $size-byte file',
-            errorCode: 'INVALID_RANGE',
-            errorDetails: {'offset': offset, 'size': size});
-      }
-      final available = size - offset;
-      final length =
-          requested == null || requested > available ? available : requested;
-      if (length > maxReadBytes) {
-        return ActionResult.error(
-            'Reading $length bytes exceeds the limit of $maxReadBytes; '
-            'read in parts with offset and length',
-            errorCode: 'TOO_LARGE',
-            errorDetails: {'limit': maxReadBytes});
-      }
-
-      if (asBase64 || asBinary) {
-        final bytes = await _readRange(file, offset, length);
-        if (asBase64) {
+        if (asBase64 || asBinary) {
+          final bytes = await range(offset, length);
+          if (asBase64) {
+            return ActionResult.success(data: {
+              'path': path,
+              'content': base64Encode(bytes),
+              'encoding': 'base64',
+              'offset': offset,
+              'length': bytes.length,
+              'size': size,
+              'mimeType': mimeType,
+              'lastModified': lastModified,
+            });
+          }
+          // `binary: true` hands back the raw bytes; kept for existing
+          // callers, the documented form is `encoding: base64`.
           return ActionResult.success(data: {
             'path': path,
-            'content': base64Encode(bytes),
-            'encoding': 'base64',
+            'content': bytes,
             'offset': offset,
             'length': bytes.length,
             'size': size,
+            'binary': true,
             'mimeType': mimeType,
             'lastModified': lastModified,
           });
         }
-        // `binary: true` hands back the raw bytes; kept for existing
-        // callers, the documented form is `encoding: base64`.
-        return ActionResult.success(data: {
-          'path': path,
-          'content': bytes,
-          'offset': offset,
-          'length': bytes.length,
-          'size': size,
-          'binary': true,
-          'mimeType': mimeType,
-          'lastModified': lastModified,
-        });
-      } else {
         // UTF-8 spends up to four bytes on a character, so a byte range is
         // set on whole characters; the single-byte encodings need nothing.
         final read = codec == utf8
-            ? await _readUtf8Range(file, offset, length, size)
-            : (
-                offset: offset,
-                bytes: await _readRange(file, offset, length),
-              );
-        final content = codec!.decode(read.bytes);
+            ? await _readUtf8Range(range, offset, length, size)
+            : (offset: offset, bytes: await range(offset, length));
         return ActionResult.success(data: {
           'path': path,
-          'content': content,
+          'content': codec!.decode(read.bytes),
           'encoding': encoding,
           'offset': read.offset,
           'length': read.bytes.length,
@@ -205,241 +189,175 @@ class FileActionExecutor {
           'mimeType': mimeType,
           'lastModified': lastModified,
         });
-      }
-    } catch (e) {
-      return ActionResult.error('Failed to read file: $e');
-    }
-  }
+      });
 
   /// Write content to a file
   Future<ActionResult> writeFile(
     Map<String, dynamic> action,
-    RenderContext context,
-  ) async {
-    // Web platform doesn't support direct file writing
-    if (HostPlatform.isWeb) {
-      return ActionResult.error('File writing not supported on web platform',
-          errorCode: 'UNSUPPORTED');
-    }
-
-    try {
-      final path = action['path'] as String?;
-      if (path == null) {
-        return ActionResult.error('Path parameter is required');
-      }
-
-      final content = action['content'];
-      if (content == null) {
-        return ActionResult.error('Content parameter is required');
-      }
-
-      final encoding = action['encoding'] as String? ?? 'utf-8';
-      final append = action['append'] as bool? ?? false;
-      final createDirectory = action['createDirectory'] as bool? ?? true;
-      final toWrite = _bytesToWrite(content, encoding);
-      if (toWrite.error != null) return toWrite.error!;
-
-      final file = File(path);
-      final existedBefore = await file.exists();
-
-      // Create parent directory if needed
-      if (createDirectory) {
-        final parent = file.parent;
-        if (!await parent.exists()) {
-          await parent.create(recursive: true);
+    FilePort? files,
+    HostAction host,
+  ) =>
+      host.through(files, 'Failed to write file', (files, request) async {
+        final path = action['path'] as String?;
+        if (path == null) {
+          return host.invalid('Path parameter is required');
         }
-      }
+        final content = action['content'];
+        if (content == null) {
+          return host.invalid('Content parameter is required');
+        }
+        final toWrite =
+            _bytesToWrite(content, action['encoding'] as String? ?? 'utf-8');
+        if (toWrite.error != null) return toWrite.error!;
 
-      await file.writeAsBytes(
-        toWrite.bytes!,
-        mode: append ? FileMode.append : FileMode.write,
-      );
-
-      final stat = await file.stat();
-      return ActionResult.success(data: {
-        'path': path,
-        'size': stat.size,
-        'modified': stat.modified.toIso8601String(),
-        'created': !existedBefore,
-        'overwritten': existedBefore,
+        final before = await files.stat(request);
+        await files.write(
+          request,
+          Uint8List.fromList(toWrite.bytes!),
+          append: action['append'] as bool? ?? false,
+          createDirectory: action['createDirectory'] as bool? ?? true,
+        );
+        final after = await files.stat(request);
+        return ActionResult.success(data: {
+          'path': path,
+          'size': after.size,
+          'modified': after.modified?.toIso8601String(),
+          'created': !before.exists,
+          'overwritten': before.exists,
+        });
       });
-    } catch (e) {
-      return ActionResult.error('Failed to write file: $e');
-    }
-  }
 
-  /// Save file with Save-As dialog
+  /// Lets the person choose where to save, then writes there.
   Future<ActionResult> saveFile(
     Map<String, dynamic> action,
-    RenderContext context,
-  ) async {
-    try {
-      final content = action['content'];
-      if (content == null) {
-        return ActionResult.error('Content parameter is required');
-      }
+    FilePort? files,
+    HostAction host,
+  ) =>
+      host.through(files, 'Failed to save file', (files, request) async {
+        final content = action['content'];
+        if (content == null) {
+          return host.invalid('Content parameter is required');
+        }
+        // Settled before the person is asked: a save that cannot be written
+        // is refused without asking where to put it.
+        final toWrite =
+            _bytesToWrite(content, action['encoding'] as String? ?? 'utf-8');
+        if (toWrite.error != null) return toWrite.error!;
 
-      // Settled before the dialog opens: a save that cannot be written is
-      // refused without asking the user where to put it.
-      final toWrite =
-          _bytesToWrite(content, action['encoding'] as String? ?? 'utf-8');
-      if (toWrite.error != null) return toWrite.error!;
-
-      final fileName = action['fileName'] as String?;
-      final allowedExtensions = (action['allowedExtensions'] as List<dynamic>?)
-          ?.cast<String>()
-          .map((e) => e.replaceAll('.', ''))
-          .toList();
-      final dialogTitle = action['title'] as String?;
-
-      FileType fileType = FileType.any;
-      if (allowedExtensions != null && allowedExtensions.isNotEmpty) {
-        fileType = FileType.custom;
-      }
-
-      final result = await FilePicker.platform.saveFile(
-        dialogTitle: dialogTitle ?? 'Save File',
-        fileName: fileName,
-        type: fileType,
-        allowedExtensions:
-            fileType == FileType.custom ? allowedExtensions : null,
-      );
-
-      if (result == null) {
-        return ActionResult.success(data: null);
-      }
-
-      if (!HostPlatform.isWeb) {
-        final file = File(result);
-        final parent = file.parent;
-        if (!await parent.exists()) {
-          await parent.create(recursive: true);
+        final bytes = Uint8List.fromList(toWrite.bytes!);
+        final chosen = await files.pickSaveLocation(
+          request,
+          bytes,
+          suggestedName: action['fileName'] as String?,
+          extensions: _extensions(action),
+          title: action['title'] as String?,
+        );
+        if (chosen == null) return _nothingChosen(host);
+        if (chosen.isWritten) {
+          return ActionResult.success(data: {
+            'path': chosen.path,
+            if (chosen.name != null) 'name': chosen.name,
+            'size': bytes.length,
+            'modified': null,
+          });
         }
 
-        await file.writeAsBytes(toWrite.bytes!);
-
-        final stat = await file.stat();
+        final path = chosen.path!;
+        final at = request.copyWith(
+          target: HostTarget(path: path, contentBytes: bytes.length),
+        );
+        await files.write(at, bytes, createDirectory: true);
+        final stat = await files.stat(at);
         return ActionResult.success(data: {
-          'path': result,
+          'path': path,
           'size': stat.size,
-          'modified': stat.modified.toIso8601String(),
+          'modified': stat.modified?.toIso8601String(),
         });
-      }
-
-      return ActionResult.success(data: {
-        'path': result,
       });
-    } catch (e) {
-      return ActionResult.error('Failed to save file: $e');
+
+  /// What `pattern` keeps of a listing (04 §4.12.4): a glob over the name,
+  /// or over the path below [directory] where the pattern names directories.
+  /// A document that declares a version before 1.5 may hold a regular
+  /// expression, and one that reads as such is one there.
+  static bool Function(FileEntry entry) _listed(
+      String pattern, String directory, HostAction host) {
+    if (!host.holds(DslRule.listPatternIsGlob)) {
+      try {
+        final expression = RegExp(pattern);
+        return (entry) => expression.hasMatch(entry.name);
+      } on FormatException {
+        // A glob, as every version writes it.
+      }
     }
+    final glob = PathPattern(p.normalize(pattern));
+    if (!pattern.contains('/')) return (entry) => glob.matches(entry.name);
+    return (entry) => glob.matches(p.relative(entry.path, from: directory));
   }
 
-  /// List files in a directory. With [extensions] — the ones a `file.read`
-  /// declaration names — only the files the document may read are listed;
-  /// directories are always listed.
+  /// List files in a directory.
   Future<ActionResult> listFiles(
     Map<String, dynamic> action,
-    RenderContext context, {
-    List<String>? extensions,
-  }) async {
-    if (HostPlatform.isWeb) {
-      return ActionResult.error('File listing not supported on web platform',
-          errorCode: 'UNSUPPORTED');
-    }
-
-    try {
-      final path = action['path'] as String?;
-      if (path == null) {
-        return ActionResult.error('Path parameter is required');
-      }
-
-      final pattern = action['pattern'] as String?;
-      final recursive = action['recursive'] as bool? ?? false;
-      final sortBy = action['sortBy'] as String?;
-      final limit = action['limit'] as int?;
-      final includeHidden = action['includeHidden'] as bool? ?? false;
-
-      final directory = Directory(path);
-      if (!await directory.exists()) {
-        return ActionResult.error('Directory not found: $path');
-      }
-
-      final entities =
-          await directory.list(recursive: recursive).where((entity) {
-        final name = entity.path.split(Platform.pathSeparator).last;
-        // Filter hidden files unless includeHidden is true
-        if (!includeHidden && name.startsWith('.')) return false;
-        if (pattern == null) return true;
-        return RegExp(pattern).hasMatch(name);
-      }).toList();
-
-      var files = <Map<String, dynamic>>[];
-      final declared =
-          extensions == null || extensions.isEmpty ? null : extensions;
-      for (final entity in entities) {
-        final stat = await entity.stat();
-        if (declared != null &&
-            stat.type != FileSystemEntityType.directory &&
-            !PermissionChecker.extensionListed(
-                p.extension(entity.path), declared)) {
-          continue;
+    FilePort? files,
+    HostAction host,
+  ) =>
+      host.through(files, 'Failed to list files', (files, request) async {
+        final path = action['path'] as String?;
+        if (path == null) {
+          return host.invalid('Path parameter is required');
         }
-        files.add({
-          'path': entity.path,
-          'name': entity.path.split(Platform.pathSeparator).last,
-          'type': stat.type == FileSystemEntityType.directory
-              ? 'directory'
-              : 'file',
-          'size': stat.size,
-          'modified': stat.modified.toIso8601String(),
+
+        final pattern = action['pattern'] as String?;
+        final matches = pattern == null
+            ? null
+            : _listed(pattern, path, host);
+        final sortBy = action['sortBy'] as String?;
+        final limit = ParamReader.integer(action['limit']);
+        final includeHidden = action['includeHidden'] as bool? ?? false;
+
+        final entries = await files.list(request,
+            recursive: action['recursive'] as bool? ?? false);
+
+        var listed = <Map<String, dynamic>>[
+          for (final entry in entries)
+            if ((includeHidden || !entry.name.startsWith('.')) &&
+                (matches == null || matches(entry)))
+              {
+                'path': entry.path,
+                'name': entry.name,
+                'type': entry.isDirectory ? 'directory' : 'file',
+                'size': entry.size ?? 0,
+                'modified': entry.modified?.toIso8601String() ?? '',
+              },
+        ];
+
+        if (sortBy != null) {
+          listed.sort((a, b) {
+            switch (sortBy) {
+              case 'name':
+                return (a['name'] as String).compareTo(b['name'] as String);
+              case 'size':
+                return (a['size'] as int).compareTo(b['size'] as int);
+              case 'modified':
+                return (a['modified'] as String)
+                    .compareTo(b['modified'] as String);
+              case 'type':
+                return (a['type'] as String).compareTo(b['type'] as String);
+              default:
+                return 0;
+            }
+          });
+        }
+
+        if (limit != null && limit > 0 && listed.length > limit) {
+          listed = listed.take(limit).toList();
+        }
+
+        return ActionResult.success(data: {
+          'path': path,
+          'files': listed,
+          'count': listed.length,
         });
-      }
-
-      // Sort results based on sortBy parameter
-      if (sortBy != null) {
-        files.sort((a, b) {
-          switch (sortBy) {
-            case 'name':
-              return (a['name'] as String).compareTo(b['name'] as String);
-            case 'size':
-              return (a['size'] as int).compareTo(b['size'] as int);
-            case 'modified':
-              return (a['modified'] as String)
-                  .compareTo(b['modified'] as String);
-            case 'type':
-              return (a['type'] as String).compareTo(b['type'] as String);
-            default:
-              return 0;
-          }
-        });
-      }
-
-      // Apply limit if provided
-      if (limit != null && limit > 0 && files.length > limit) {
-        files = files.take(limit).toList();
-      }
-
-      return ActionResult.success(data: {
-        'path': path,
-        'files': files,
-        'count': files.length,
       });
-    } catch (e) {
-      return ActionResult.error('Failed to list files: $e');
-    }
-  }
-
-  /// Reads `length` bytes from `offset` without loading the rest of the file.
-  Future<List<int>> _readRange(File file, int offset, int length) async {
-    if (length == 0) return const <int>[];
-    final raf = await file.open();
-    try {
-      await raf.setPosition(offset);
-      return await raf.read(length);
-    } finally {
-      await raf.close();
-    }
-  }
 
   /// Reads the UTF-8 characters inside `length` bytes from `offset`.
   ///
@@ -449,15 +367,16 @@ class FileActionExecutor {
   /// widened to the character it starts on, so reading in parts always
   /// moves forward.
   Future<({int offset, List<int> bytes})> _readUtf8Range(
-    File file,
+    Future<List<int>> Function(int offset, int length) range,
     int offset,
     int length,
     int size,
   ) async {
-    // Up to three bytes past the range: enough to finish a character that
-    // starts inside it.
-    final windowLength = (length + 3).clamp(0, size - offset);
-    final window = await _readRange(file, offset, windowLength);
+    // Up to six bytes past the range. A range may open on the last three
+    // bytes of a character, and the one after it — the character the range is
+    // widened to when it holds none — takes up to four.
+    final windowLength = (length + 6).clamp(0, size - offset);
+    final window = await range(offset, windowLength);
 
     var start = 0;
     while (start < 3 && start < window.length && _isUtf8Tail(window[start])) {
@@ -489,15 +408,6 @@ class FileActionExecutor {
     if (lead & 0xF0 == 0xE0) return 3;
     if (lead & 0xF8 == 0xF0) return 4;
     return 1;
-  }
-
-  /// An integer parameter as a document may write it: a number or a
-  /// numeric string. Anything else reads as absent.
-  int? _intParam(Object? value) {
-    if (value is int) return value;
-    if (value is num) return value.toInt();
-    if (value is String) return int.tryParse(value.trim());
-    return null;
   }
 
   /// Get MIME type from file extension
@@ -556,13 +466,17 @@ class FileActionExecutor {
       );
 
   /// The bytes a write puts in the file: the content as bytes, base64 text
-  /// decoded (`encoding: base64`), or text under its encoding. Content that
+  /// decoded (`encoding: base64`), or text under its encoding, where an
+  /// object or an array is its JSON. Content that
   /// its encoding cannot carry fails with `INVALID_CONTENT`.
   static ({List<int>? bytes, ActionResult? error}) _bytesToWrite(
       dynamic content, String encoding) {
     if (content is List<int>) return (bytes: content, error: null);
-    final text = content.toString();
+    final text = PermissionChecker.textOfContent(content);
     try {
+      if (text == null) {
+        throw const FormatException('The content has no JSON form');
+      }
       if (encoding.toLowerCase() == 'base64') {
         return (bytes: base64.decode(base64.normalize(text)), error: null);
       }

@@ -27,11 +27,14 @@ class DragTargetFactory extends WidgetFactory {
 
     // Event handlers — canonical `onDrop` per spec, `onAccept` accepted as
     // Flutter-terminology alias.
-    final onDrop =
-        definition['onDrop'] ?? definition['onAccept'] ?? definition['drop'];
+    final onDrop = actionOf(
+        definition['onDrop'] ?? definition['onAccept'] ?? definition['drop'],
+        context);
     final canDrop = definition['canDrop'];
-    final onDragEnter = definition['onDragEnter'] ?? definition['dragEnter'];
-    final onDragLeave = definition['onDragLeave'] ?? definition['dragLeave'];
+    final onDragEnter = actionOf(
+        definition['onDragEnter'] ?? definition['dragEnter'], context);
+    final onDragLeave = actionOf(
+        definition['onDragLeave'] ?? definition['dragLeave'], context);
 
     return DragTarget<Object>(
       builder: (BuildContext dragContext, List<Object?> candidateData,

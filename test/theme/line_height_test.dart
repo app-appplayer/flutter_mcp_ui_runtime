@@ -146,8 +146,12 @@ void main() {
         ],
       });
       final rich = tester.widget<RichText>(find.byType(RichText).first);
-      final span = (rich.text as TextSpan).children!.first as TextSpan;
-      expect(span.style?.height, 2.0);
+      TextSpan? span;
+      rich.text.visitChildren((child) {
+        if (child is TextSpan && child.text == 'S') span = child;
+        return true;
+      });
+      expect(span?.style?.height, 2.0);
       runtime.destroy();
     });
 

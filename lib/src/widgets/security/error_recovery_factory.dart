@@ -8,12 +8,14 @@ import '../widget_factory.dart';
 /// Provides error-type-specific recovery handlers
 class ErrorRecoveryWidgetFactory extends WidgetFactory {
   @override
+  bool get appliesCommonInside => true;
+
+  @override
   Widget build(Map<String, dynamic> definition, RenderContext context) {
     final properties = extractProperties(definition);
 
     final child = properties['child'] as Map<String, dynamic>?;
-    final handlers =
-        properties['handlers'] as Map<String, dynamic>? ?? {};
+    final handlers = properties['handlers'] as Map<String, dynamic>? ?? {};
     final fallback = properties['fallback'] as Map<String, dynamic>?;
     final onError = actionOf(properties['onError'], context);
     final showDetails =
@@ -94,6 +96,15 @@ class _ErrorRecoveryWidgetState extends State<_ErrorRecoveryWidget> {
         // every useful onError writes state — which marks a listening ancestor
         // dirty mid-build and throws. Reporting the failure must not itself be
         // a second failure.
+        // Every failure is handed to the host, handled by the document or
+        // not (spec 06 §6.6.7).
+        widget.context.reportFailure(e.toString(),
+            action: 'errorRecovery',
+            handledByDocument: widget.onError != null ||
+                widget.fallbackDefinition != null ||
+                widget.handlers.isNotEmpty,
+            error: e,
+            stackTrace: st);
         if (widget.onError != null) {
           final message = _errorMessage;
           final stack = _errorStack;
@@ -137,52 +148,35 @@ class _ErrorRecoveryWidgetState extends State<_ErrorRecoveryWidget> {
           .renderWidget(widget.fallbackDefinition!, widget.context);
     }
 
-    // Default error UI — use M3 error container slots so the card
-    // reads as an error surface in both light and dark themes.
+    // With no fallback declared, what remains is what the document asked
+    // for by choosing this widget: the detail where `showDetails` is set,
+    // and the retry control. Its word comes from the host (spec 12 §12.11);
+    // the runtime assembles no error screen of its own.
     final cs = Theme.of(context).colorScheme;
-    return Card(
-      color: cs.errorContainer,
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.error_outline, color: cs.error, size: 32),
-            const SizedBox(height: 8),
-            Text(
-              'Something went wrong',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                color: cs.onErrorContainer,
-              ),
-            ),
-            if (widget.showDetails && _errorMessage != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                _errorMessage!,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: cs.onErrorContainer.withValues(alpha: 0.75),
-                ),
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ],
-            const SizedBox(height: 12),
-            ElevatedButton(
-              onPressed: () {
-                setState(() {
-                  _hasError = false;
-                  _errorType = null;
-                  _errorMessage = null;
-                  _errorStack = null;
-                });
-              },
-              child: const Text('Retry'),
-            ),
-          ],
+    final retry = widget.context.word('action.retry');
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (widget.showDetails && _errorMessage != null)
+          Text(
+            _errorMessage!,
+            style: TextStyle(fontSize: 12, color: cs.error),
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+          ),
+        TextButton.icon(
+          onPressed: () {
+            setState(() {
+              _hasError = false;
+              _errorType = null;
+              _errorMessage = null;
+              _errorStack = null;
+            });
+          },
+          icon: const Icon(Icons.refresh),
+          label: Text(retry),
         ),
-      ),
+      ],
     );
   }
 }

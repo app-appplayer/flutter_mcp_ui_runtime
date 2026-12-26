@@ -45,7 +45,7 @@ class BreadcrumbFactory extends WidgetFactory {
             selected: isLast,
             child: tappable
                 ? Builder(
-                    builder: (ctx) => InkWell(
+                    builder: (ctx) => WidgetFactory.tapTarget(InkWell(
                       onTap: () => _navigate(context, entry, onClick),
                       child: Text(
                         label,
@@ -53,7 +53,7 @@ class BreadcrumbFactory extends WidgetFactory {
                           color: Theme.of(ctx).colorScheme.primary,
                         ),
                       ),
-                    ),
+                    ), context),
                   )
                 : Text(
                     label,
@@ -86,7 +86,7 @@ class BreadcrumbFactory extends WidgetFactory {
 
     return Semantics(
       container: true,
-      label: 'Breadcrumb',
+      label: context.wordOrNull('a11y.breadcrumb'),
       child: Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: children),
     );
   }

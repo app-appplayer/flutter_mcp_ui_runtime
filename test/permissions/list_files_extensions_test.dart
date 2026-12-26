@@ -4,18 +4,17 @@
 
 import 'dart:io';
 
-import 'package:flutter_mcp_ui_runtime/src/actions/action_handler.dart';
-import 'package:flutter_mcp_ui_runtime/src/binding/binding_engine.dart';
+import 'package:flutter_mcp_ui_runtime/src/host/document_scope.dart';
+import 'package:flutter_mcp_ui_runtime/src/host/host_gate.dart';
 import 'package:flutter_mcp_ui_runtime/src/client_actions/executors/file_action_executor.dart';
 import 'package:flutter_mcp_ui_runtime/src/core/constants/client_action_types.dart';
 import 'package:flutter_mcp_ui_runtime/src/models/ui_definition.dart';
 import 'package:flutter_mcp_ui_runtime/src/permissions/permission_checker.dart';
-import 'package:flutter_mcp_ui_runtime/src/renderer/render_context.dart';
-import 'package:flutter_mcp_ui_runtime/src/renderer/renderer.dart';
-import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
-import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
-import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
+import 'package:flutter_mcp_ui_runtime/src/host/host_parts.dart';
+import 'package:flutter_mcp_ui_runtime/src/permissions/trust_level.dart';
 import 'package:flutter_test/flutter_test.dart';
+import '../support/host_parts/built_in_host_parts.dart';
+import '../support/built_in_calls.dart';
 
 void main() {
   late Directory root;
@@ -68,30 +67,30 @@ void main() {
 
   group('the listing', () {
     final executor = FileActionExecutor();
-    late RenderContext context;
-
-    setUp(() {
-      final stateManager = StateManager();
-      final bindingEngine = BindingEngine();
-      final actionHandler = ActionHandler();
-      context = RenderContext(
-        renderer: Renderer(
-          widgetRegistry: WidgetRegistry(),
-          bindingEngine: bindingEngine,
-          actionHandler: actionHandler,
-          stateManager: stateManager,
-        ),
-        stateManager: stateManager,
-        actionHandler: actionHandler,
-        themeManager: ThemeManager(),
-        bindingEngine: bindingEngine,
-        buildContext: null,
-      );
-    });
 
     Future<List<String>> names({List<String>? extensions}) async {
-      final result = await executor
-          .listFiles({'path': root.path}, context, extensions: extensions);
+      // Which files are listed is the policy's: the stock files part under
+      // the built-in policy, held to a declaration naming [extensions].
+      final policy = BuiltInPolicy()..manager.trustLevel = TrustLevel.full;
+      final action = <String, dynamic>{'path': root.path};
+      final request = hostActionOf(HostOperation(
+        ClientActionTypes.listFiles,
+        category: ClientPermissions.fileRead,
+        target: HostTarget(path: root.path),
+        params: action,
+        scope: DocumentScope.application(
+          declaration: PermissionsConfig.fromJson({
+            'file': {
+              'read': {
+                'paths': [root.path],
+                if (extensions != null) 'extensions': extensions,
+              },
+            },
+          }),
+        ),
+      ));
+      final result = await executor.listFiles(
+          action, BuiltInHostParts.all(policy: policy).files, request);
       expect(result.success, isTrue, reason: '${result.error}');
       final files = (result.data as Map)['files'] as List;
       return files.map((file) => (file as Map)['name'] as String).toList()

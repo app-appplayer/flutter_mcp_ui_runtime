@@ -3,10 +3,10 @@ import 'runtime_engine.dart';
 
 /// This package's version — the claim's `version_implementation` (§18.8).
 /// A test holds it equal to `pubspec.yaml`.
-const String runtimePackageVersion = '0.10.1';
+const String runtimePackageVersion = '0.11.0';
 
 /// The DSL version the claim is made at (§18.8 `version`).
-const String dslClaimVersion = '1.4';
+const String dslClaimVersion = '1.5';
 
 /// The advanced widget catalogue of spec §10.1 — what the Advanced Profile
 /// requires to parse and render (§18.5). A test holds it equal to §10.1.
@@ -127,7 +127,9 @@ class ConformanceClaim {
           RuntimeCapability.pdf,
           RuntimeCapability.map,
           RuntimeCapability.lottie,
+          RuntimeCapability.rive,
           RuntimeCapability.notification,
+          RuntimeCapability.speech,
         ])
           capability.name: capabilities.supports(capability),
       },
@@ -143,6 +145,7 @@ class ConformanceClaim {
   /// The §18.8 JSON object.
   Map<String, dynamic> toJson() => {
         'mcp_ui_dsl': {
+          'party': 'runtime',
           'profiles': [for (final profile in profiles) profile.label],
           'version': version,
           'implementation': implementation,

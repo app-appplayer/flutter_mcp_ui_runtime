@@ -757,8 +757,9 @@ void main() {
       await tester.pump();
 
       final clipRRect = tester.widget<ClipRRect>(find.byType(ClipRRect));
+      // `Start` / `End` corners follow the text direction of the place.
       expect(
-        clipRRect.borderRadius,
+        clipRRect.borderRadius.resolve(TextDirection.ltr),
         const BorderRadius.only(
           topLeft: Radius.circular(8),
           topRight: Radius.circular(16),

@@ -15,17 +15,24 @@ import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
 import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_mcp_ui_runtime/src/capabilities/runtime_capabilities.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 void main() {
   late StateManager stateManager;
   late RenderContext context;
 
+  // The host parts the widgets read; none unless a test installs them
+  // (spec 12 §12.11: the words are the host's).
+  RuntimeCapabilities parts = RuntimeCapabilities.none;
+
   setUp(() {
+    parts = RuntimeCapabilities.none;
     stateManager = StateManager()..initialize(<String, dynamic>{});
     final registry = WidgetRegistry();
     DefaultWidgets.registerAll(registry);
     final bindingEngine = BindingEngine();
-    final actionHandler = ActionHandler();
+    final actionHandler = ActionHandler()..capabilitiesSource = () => parts;
     context = RenderContext(
       renderer: Renderer(
         widgetRegistry: registry,
@@ -100,11 +107,20 @@ void main() {
   group('the day view', () {
     testWidgets('names the day, and says so when there is nothing on it',
         (tester) async {
+      parts = BuiltInHostParts.all();
       await pump(tester, calendar(view: 'day'));
 
       expect(find.text('No events'), findsOneWidget,
           reason: 'an empty day that draws an empty box reads as a day that '
               'failed to load');
+      expect(find.byIcon(Icons.event_available), findsOneWidget);
+    });
+
+    testWidgets('with no words part an empty day draws its mark alone',
+        (tester) async {
+      await pump(tester, calendar(view: 'day'));
+
+      expect(find.text('No events'), findsNothing);
       expect(find.byIcon(Icons.event_available), findsOneWidget);
     });
 

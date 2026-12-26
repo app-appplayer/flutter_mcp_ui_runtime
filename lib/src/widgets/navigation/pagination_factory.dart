@@ -51,7 +51,8 @@ class PaginationFactory extends WidgetFactory {
 
     return Semantics(
       container: true,
-      label: 'Page $current of $pageCount',
+      // Numbers only: the runtime adds no word to the position.
+      label: '$current / $pageCount',
       child: Wrap(
         crossAxisAlignment: WrapCrossAlignment.center,
         spacing: 4,
@@ -61,26 +62,28 @@ class PaginationFactory extends WidgetFactory {
             // Disabled at the ends rather than clamping silently, so the
             // control tells the truth about where the user is.
             onPressed: current > 1 ? () => goTo(current - 1) : null,
-            tooltip: 'Previous page',
+            tooltip: context.wordOrNull('pagination.previous'),
           ),
           for (final p in pages)
             if (p == null)
               const Text('…')
             else
-              _PageButton(
-                page: p,
-                selected: p == current,
-                onTap: () => goTo(p),
-              ),
+              WidgetFactory.tapTarget(
+                  _PageButton(
+                    page: p,
+                    selected: p == current,
+                    onTap: () => goTo(p),
+                  ),
+                  context),
           IconButton(
             icon: const Icon(Icons.chevron_right),
             onPressed: current < pageCount ? () => goTo(current + 1) : null,
-            tooltip: 'Next page',
+            tooltip: context.wordOrNull('pagination.next'),
           ),
           if (showTotal)
             Padding(
-              padding: const EdgeInsets.only(left: 8),
-              child: Text('$total items'),
+              padding: const EdgeInsetsDirectional.only(start: 8),
+              child: Text('$total'),
             ),
           if (showSizeChanger)
             DropdownButton<int>(
@@ -89,7 +92,7 @@ class PaginationFactory extends WidgetFactory {
                 for (final o in sizeOptions)
                   DropdownMenuItem(
                     value: (o as num).toInt(),
-                    child: Text('$o / page'),
+                    child: Text('$o'),
                   ),
               ],
               onChanged: (size) {
@@ -151,17 +154,17 @@ class _PageButton extends StatelessWidget {
     return Semantics(
       selected: selected,
       button: true,
-      label: 'Page $page',
+      // The number the button shows is its name; the runtime adds no word.
       child: InkWell(
         onTap: selected ? null : onTap,
         child: Container(
           constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-          alignment: Alignment.center,
           decoration: BoxDecoration(
             color: selected ? scheme.primaryContainer : null,
             borderRadius: BorderRadius.circular(4),
           ),
-          child: Text('$page'),
+          child: Center(
+              widthFactor: 1, heightFactor: 1, child: Text('$page')),
         ),
       ),
     );

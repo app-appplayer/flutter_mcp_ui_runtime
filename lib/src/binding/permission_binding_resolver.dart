@@ -5,12 +5,18 @@
 /// permissions are configured and available.
 library permission_binding_resolver;
 
+import 'package:flutter_mcp_ui_core/flutter_mcp_ui_core.dart'
+    show PermissionCategories;
+
+import '../host/host_parts.dart' show PermissionScope;
 import '../models/ui_definition.dart';
 import '../permissions/permission_checker.dart';
+import '../renderer/render_context.dart';
 import '../utils/mcp_logger.dart';
+import 'binding_source.dart';
 
 /// Resolves permission-related binding expressions
-class PermissionBindingResolver {
+class PermissionBindingResolver implements PathSource {
   final MCPLogger _logger = MCPLogger('PermissionBindingResolver');
 
   /// The declaration the bare form answers from.
@@ -18,7 +24,7 @@ class PermissionBindingResolver {
 
   /// Answers the status of a permission (spec 08 §8.4.5); set by the
   /// runtime to the permission manager in use.
-  String? Function(String permission, PermissionsConfig? page)? statusSource;
+  String? Function(String permission, PermissionScope scope)? statusSource;
 
   /// Set the permission checker
   void setChecker(PermissionChecker checker) {
@@ -34,12 +40,15 @@ class PermissionBindingResolver {
   ///
   /// Only a plain path is one: `{{permissions.file.read.status == 'granted'}}`
   /// is an expression that reads the path, and is evaluated as one.
-  bool isPermissionBinding(String expression) {
-    return expression.startsWith('{{permissions.') &&
-        expression.endsWith('}}') &&
-        _plainPath.hasMatch(expression.substring(2, expression.length - 2)) &&
-        handles(expression.substring(14, expression.length - 2).trim());
-  }
+  bool isPermissionBinding(String expression) =>
+      extractPath(expression) != null;
+
+  @override
+  bool owns(BindingPath path, RenderContext context) => handles(path.name);
+
+  @override
+  Object? read(BindingPath path, RenderContext context) =>
+      _resolvePermission(path.name, context.documentScope.permission);
 
   /// Whether [path] — what follows `permissions.` — names a permission. A
   /// document's own state under `permissions` (`permissions.canEdit`) is
@@ -48,32 +57,13 @@ class PermissionBindingResolver {
     final name = path.endsWith('.status')
         ? path.substring(0, path.length - '.status'.length)
         : path;
-    return _categories.contains(_canonical[name] ?? name);
+    return PermissionCategories.all.contains(_canonical[name] ?? name);
   }
-
-  static const Set<String> _categories = {
-    'file.read',
-    'file.write',
-    'network.http',
-    'network.websocket',
-    'system.exec',
-    'system.clipboard',
-    'system.notification',
-    'system.info',
-  };
-
-  static final RegExp _plainPath =
-      RegExp(r'^\s*[A-Za-z_]\w*(\.[A-Za-z_]\w*)*\s*$');
-
-  /// Resolves the part of a path after `permissions.`, on a page that
-  /// declares [page].
-  dynamic resolvePath(String path, {PermissionsConfig? page}) =>
-      _resolvePermission(path.trim(), page);
 
   /// Extract the permission path from an expression
   String? extractPath(String expression) {
-    if (!isPermissionBinding(expression)) return null;
-    return expression.substring(14, expression.length - 2).trim();
+    final path = BindingPath.ofBinding(expression, 'permissions')?.name;
+    return path != null && handles(path) ? path : null;
   }
 
   /// Resolve a permissions binding expression
@@ -86,24 +76,25 @@ class PermissionBindingResolver {
   /// - `permissions.clipboard` -> whether clipboard access is configured
   /// - `permissions.notification` -> whether notification is configured
   /// - `permissions.systemInfo` -> whether system info access is configured
-  dynamic resolve(String expression, {PermissionsConfig? page}) {
+  dynamic resolve(String expression, {PermissionScope? scope}) {
     final path = extractPath(expression);
     if (path == null) return null;
 
-    return _resolvePermission(path, page);
+    return _resolvePermission(path, scope);
   }
 
   /// Resolve a permission path: `<name>.status` to the permission's status
   /// (`granted`, `denied`, `pending`, `revoked`, `unavailable`), and a bare
   /// name to whether the document declares it.
-  dynamic _resolvePermission(String path, PermissionsConfig? page) {
+  dynamic _resolvePermission(String path, PermissionScope? scope) {
     if (path.endsWith('.status')) {
       final name = path.substring(0, path.length - '.status'.length);
-      return statusSource?.call(_canonical[name] ?? name, page) ??
+      return statusSource?.call(
+              _canonical[name] ?? name, scope ?? PermissionScope.none) ??
           'unavailable';
     }
 
-    final declared = PermissionsConfig.inEffect(_config, page);
+    final declared = scope == null ? _config : scope.declaration;
     if (declared == null) return false;
     switch (_canonical[path] ?? path) {
       case 'file.read':
@@ -122,6 +113,8 @@ class PermissionBindingResolver {
         return declared.notification == true;
       case 'system.info':
         return declared.systemInfo == true;
+      case 'system.microphone':
+        return declared.microphone == true;
       default:
         _logger.warning('Unknown permission path: $path');
         return false;
@@ -135,6 +128,7 @@ class PermissionBindingResolver {
     'clipboard': 'system.clipboard',
     'notification': 'system.notification',
     'systemInfo': 'system.info',
+    'microphone': 'system.microphone',
   };
 
   /// Get all supported permission binding paths
@@ -149,5 +143,7 @@ class PermissionBindingResolver {
         'notification',
         'systemInfo',
         'system.info',
+        'microphone',
+        'system.microphone',
       ];
 }

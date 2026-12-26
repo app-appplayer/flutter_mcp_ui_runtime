@@ -22,6 +22,7 @@ import 'package:flutter_mcp_ui_runtime/src/mcp_ui_runtime.dart';
 import 'package:flutter_mcp_ui_runtime/src/renderer/render_context.dart';
 import 'package:flutter_mcp_ui_runtime/src/widgets/widget_factory.dart';
 import 'package:flutter_test/flutter_test.dart';
+import '../support/host_parts/built_in_host_parts.dart';
 
 Map<String, dynamic> _page({
   Map<String, dynamic>? content,
@@ -561,7 +562,8 @@ void main() {
     });
 
     test('declared permissions reach the permission manager', () async {
-      final runtime = MCPUIRuntime(enableDebugMode: false);
+      final runtime = MCPUIRuntime(enableDebugMode: false)
+        ..engine.capabilities = BuiltInHostParts.all();
       await runtime.initialize(_page(extra: const {
         'version': '1.1',
         'permissions': {

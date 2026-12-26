@@ -16,18 +16,29 @@ import 'package:flutter_mcp_ui_runtime/src/runtime/default_widgets.dart';
 import 'package:flutter_mcp_ui_runtime/src/runtime/widget_registry.dart';
 import 'package:flutter_mcp_ui_runtime/src/state/state_manager.dart';
 import 'package:flutter_mcp_ui_runtime/src/theme/theme_manager.dart';
+import 'package:flutter_mcp_ui_runtime/src/capabilities/runtime_capabilities.dart';
+import 'package:flutter_mcp_ui_runtime/src/host/host_parts.dart';
+import 'package:flutter_mcp_ui_runtime/src/widgets/capability_absent.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+class _Failures implements FailureSink {
+  final List<HostFailure> seen = <HostFailure>[];
+
+  @override
+  void report(HostFailure failure) => seen.add(failure);
+}
 
 void main() {
   late StateManager stateManager;
   late RenderContext context;
+  late ActionHandler actionHandler;
 
   setUp(() {
     stateManager = StateManager()..initialize(<String, dynamic>{});
     final registry = WidgetRegistry();
     DefaultWidgets.registerAll(registry);
     final bindingEngine = BindingEngine();
-    final actionHandler = ActionHandler();
+    actionHandler = ActionHandler();
     context = RenderContext(
       renderer: Renderer(
         widgetRegistry: registry,
@@ -83,21 +94,33 @@ void main() {
               'not jump when a value arrives');
     });
 
-    testWidgets('a payload too long is refused in words, not truncated',
+    testWidgets('a payload too long is refused and reported, not truncated',
         (tester) async {
+      final failures = _Failures();
+      actionHandler.capabilitiesSource =
+          () => RuntimeCapabilities(failures: failures);
       await pump(tester, <String, dynamic>{
         'type': 'qrCode',
         'value': 'x' * 8000,
         'errorCorrection': 'high',
+        'size': 140,
       });
 
-      expect(find.textContaining('too long'), findsOneWidget,
+      expect(failures.seen.single.message, contains('too long'),
           reason: 'a truncated code scans cleanly and carries the wrong '
               'thing, which is worse than no code at all');
+      expect(failures.seen.single.action, 'qrCode');
+      expect(find.byType(Text), findsNothing,
+          reason: '12 §12.11 — what the runtime could not do is not drawn');
+      expect(tester.getSize(find.byType(Undrawn)), const Size(140, 140),
+          reason: 'the square keeps its place in the layout');
     });
 
     testWidgets('too little contrast is refused rather than emitted',
         (tester) async {
+      final failures = _Failures();
+      actionHandler.capabilitiesSource =
+          () => RuntimeCapabilities(failures: failures);
       await pump(tester, <String, dynamic>{
         'type': 'qrCode',
         'value': 'https://example.com',
@@ -105,7 +128,8 @@ void main() {
         'backgroundColor': '#888888',
       });
 
-      expect(find.textContaining('contrast'), findsOneWidget);
+      expect(failures.seen.single.message, contains('contrast'));
+      expect(find.byType(Text), findsNothing);
     });
 
     testWidgets('every error-correction spelling is accepted', (tester) async {

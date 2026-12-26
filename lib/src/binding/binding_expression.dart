@@ -116,6 +116,14 @@ class BindingExpression {
     return -1;
   }
 
+  /// [s] with `===` and `!==` outside string literals written `==` and `!=`:
+  /// comparison converts nothing, so they mean the same (03 §3.2).
+  static String _withoutStrictEquality(String s) => !s.contains('==')
+      ? s
+      : s.replaceAllMapped(
+          RegExp(r'''("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|([=!]=)='''),
+          (match) => match[1] ?? match[2]!);
+
   /// Internal recursive parser (does not set [source]).
   static BindingExpression _parse(String expression) {
     // Remove whitespace
@@ -293,6 +301,8 @@ class BindingExpression {
     };
 
     // Scan for operators outside parentheses and strings
+    baseExpr = _withoutStrictEquality(baseExpr);
+
     int parenDepth = 0;
     bool inString = false;
     String? stringDelimiter;
